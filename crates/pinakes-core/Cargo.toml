@@ -103,6 +103,11 @@ name = "e2e_stack"
 # Its unit tests (the live sample selection) run with the workspace's tests.
 test = true
 
+[[example]]
+name = "adapter_probe"
+# Its unit tests (what a recording keeps) run with the workspace's tests.
+test = true
+
 [features]
 # What the integration tests share with the unit tests (`test_support`, and setters no
 # production path calls). Only the dev-dependency below turns it on: never in the daemon.
