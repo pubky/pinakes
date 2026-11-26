@@ -70,6 +70,9 @@ pub struct Config {
     /// Hours a resource nothing ever referenced (one only previewed) is kept, at most `grace_days`.
     #[serde(skip)]
     pub preview_grace_hours: u32,
+    /// The rows one orphan cleanup batch deletes at most: each resource and its occurrences.
+    #[serde(skip)]
+    pub cleanup_cascade_rows: i64,
     /// New previews (`POST /v1/resolve` of a link the instance did not know) per hour, for the
     /// whole instance.
     #[serde(skip)]
@@ -379,6 +382,7 @@ impl Config {
             ingest: IngestConfig::default(),
             grace_days: 7,
             preview_grace_hours: 24,
+            cleanup_cascade_rows: crate::changes::CLEANUP_CASCADE_ROWS,
             preview_new_per_hour: 1000,
             preview_new_per_client_per_hour: 100,
             // The web route (and the event routes on it) fetches arbitrary hosts: twice the
@@ -1536,6 +1540,7 @@ impl Config {
             || !(1..=1024).contains(&self.ingest.max_label_bytes)
             || !(1..=2048).contains(&self.ingest.max_object_path_bytes)
             || self.grace_days > 3650
+            || !(100..=1_000_000).contains(&self.cleanup_cascade_rows)
             || !(1..=32).contains(&self.queue.max_failures)
             || self.queue.timeout_grace > 32
             || !(30..=3600).contains(&self.queue.lease_secs)
@@ -3119,6 +3124,8 @@ limits! {
     grace_days: u32 = |c| c.grace_days => [|c, v| c.grace_days = v],
     /// Hours a resource nothing ever referenced (one only previewed) is kept, at most `grace_days`.
     preview_grace_hours: u32 = |c| c.preview_grace_hours => [|c, v| c.preview_grace_hours = v],
+    /// Rows one orphan cleanup batch deletes at most (100–1000000): each resource and its occurrences, at least one resource.
+    cleanup_cascade_rows: i64 = |c| c.cleanup_cascade_rows => [|c, v| c.cleanup_cascade_rows = v],
     /// Resource refresh intervals by tier (seconds).
     refresh_resource_secs: [u64; 4] = |c| c.refresh.resource_secs => [|c, v| c.refresh.resource_secs = v],
     /// Container (calendar, feed) refresh intervals by tier (seconds).

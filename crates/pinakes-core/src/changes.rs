@@ -883,16 +883,30 @@ const CLEANUP_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 /// so is the rest of a run whose batch deadlocked twice.
 /// For tests: the daemon's maintenance runs `delete_orphans_within`.
 pub async fn delete_orphans(pool: &PgPool, grace_days: u32) -> Result<u64> {
-    delete_orphans_within(pool, grace_days, grace_days.saturating_mul(24), || false).await
+    delete_orphans_within(
+        pool,
+        grace_days,
+        grace_days.saturating_mul(24),
+        CLEANUP_CASCADE_ROWS,
+        || false,
+    )
+    .await
 }
+/// [`delete_orphans`]' default bound on what one batch deletes (`limits.cleanup_cascade_rows`).
+pub const CLEANUP_CASCADE_ROWS: i64 = 5000;
+/// What makes `r` an orphan past its grace ($1 days, $3 hours for one nothing ever referenced):
+/// nothing references it, no live derivation or venue holds it, and no job leases it.
+const ORPHAN: &str = "r.orphaned_at<now()-least($1*24,$3)*interval '1 hour' AND (r.orphaned_at=r.created_at OR r.orphaned_at<now()-$1*interval '1 day') AND NOT EXISTS(SELECT 1 FROM effective_reference f WHERE f.resource_id=r.id) AND NOT EXISTS(SELECT 1 FROM resource_derivation d JOIN resource p ON p.id=d.parent_id WHERE (d.child_id=r.id OR d.child_id IN(SELECT alias_id FROM resource_alias WHERE root_id=r.id)) AND (d.expires_at IS NULL OR d.expires_at>now()-$1*interval '1 day') AND (p.orphaned_at IS NULL OR p.orphaned_at>=now()-$1*interval '1 day' OR EXISTS(SELECT 1 FROM effective_reference f WHERE f.resource_id=p.id))) AND NOT EXISTS(SELECT 1 FROM resource v WHERE v.venue_id=r.id) AND NOT EXISTS(SELECT 1 FROM occurrence o WHERE o.venue_id=r.id) AND (r.lease_until IS NULL OR r.lease_until<now())";
 /// `delete_orphans`, with a resource nothing ever referenced (one only previewed) kept for
 /// `preview_grace_hours` instead, at most `grace_days`. Such a resource still has the orphan time
 /// it was created with; a reference clears it, and losing the last reference sets a later one.
-/// Between two batches it stops once `stop` says so (the daemon shutting down).
+/// A batch deletes at most `cascade_rows` rows (a resource and its occurrences), at least one
+/// resource. Between two batches it stops once `stop` says so (the daemon shutting down).
 pub async fn delete_orphans_within(
     pool: &PgPool,
     grace_days: u32,
     preview_grace_hours: u32,
+    cascade_rows: i64,
     stop: impl Fn() -> bool,
 ) -> Result<u64> {
     // 100 to a transaction: every other writer waits while one holds the write order exclusively,
@@ -903,10 +917,10 @@ pub async fn delete_orphans_within(
         // A batch that ends in a deadlock (a cycle the hints' locks do not cover, such as one
         // with a save) runs once more; a second leaves the rest for the next run.
         let batch = crate::hints::once_more_if_deadlocked("cleanup", || {
-            delete_orphan_batch(pool, grace_days, preview_grace_hours, 100)
+            delete_orphan_batch(pool, grace_days, preview_grace_hours, 100, cascade_rows)
         })
         .await;
-        let (batch, taken) = match batch {
+        let (batch, more) = match batch {
             Err(error) if crate::hints::deadlocked(&error) => {
                 tracing::warn!(error = %crate::resolver::log_error(&error), "orphan cleanup deadlocked twice; the rest waits for the next run");
                 break;
@@ -914,19 +928,46 @@ pub async fn delete_orphans_within(
             batch => batch?,
         };
         deleted += batch;
-        if taken < 100 || started.elapsed() >= CLEANUP_BUDGET || stop() {
+        if !more || started.elapsed() >= CLEANUP_BUDGET || stop() {
             break;
         }
         tokio::time::sleep(CLEANUP_PAUSE).await;
     }
     Ok(deleted)
 }
+/// One batch: the resources deleted, and whether more candidates may wait. The candidates are
+/// found before any lock (the search reads every reference), then taken in turn while what they
+/// delete with them (a feed's occurrences) stays within `cascade_rows`; under the locks only those
+/// are checked again and deleted.
 async fn delete_orphan_batch(
     pool: &PgPool,
     grace_days: u32,
     preview_grace_hours: u32,
     limit: i64,
-) -> Result<(u64, u64)> {
+    cascade_rows: i64,
+) -> Result<(u64, bool)> {
+    let candidates: Vec<(String, i64)> = sqlx::query_as(&format!(
+        "SELECT r.id,(SELECT count(*) FROM occurrence o WHERE o.resource_id=r.id) FROM resource r WHERE {ORPHAN} LIMIT $2"
+    ))
+    .bind(grace_days as f64)
+    .bind(limit)
+    .bind(preview_grace_hours as f64)
+    .fetch_all(pool)
+    .await?;
+    let mut picked = vec![];
+    let mut cascade = 0;
+    for (id, occurrences) in &candidates {
+        let cost = 1 + occurrences;
+        if !picked.is_empty() && cascade + cost > cascade_rows {
+            break;
+        }
+        cascade += cost;
+        picked.push(id.clone());
+    }
+    let more = candidates.len() as i64 == limit || picked.len() < candidates.len();
+    if picked.is_empty() {
+        return Ok((0, false));
+    }
     let mut tx = pool.begin().await?;
     // The hints' write locks first (`hints::lock`, in this order, before the write order, so
     // saves are not held while the cleanup waits for a pass): no hint pass or sweep writes the
@@ -936,13 +977,12 @@ async fn delete_orphan_batch(
     // Orphans are many resources' rows, and deleting them reaches their references, aliases and
     // links.
     crate::store::lock_writers(&mut tx, crate::store::WriteOrder::Exclusive).await?;
-    let rows=sqlx::query("SELECT r.id,r.resolver,r.ever_existed,d.doc FROM resource r JOIN resource_document d ON d.id=r.id WHERE r.orphaned_at<now()-least($1*24,$3)*interval '1 hour' AND (r.orphaned_at=r.created_at OR r.orphaned_at<now()-$1*interval '1 day') AND NOT EXISTS(SELECT 1 FROM effective_reference f WHERE f.resource_id=r.id) AND NOT EXISTS(SELECT 1 FROM resource_derivation d JOIN resource p ON p.id=d.parent_id WHERE (d.child_id=r.id OR d.child_id IN(SELECT alias_id FROM resource_alias WHERE root_id=r.id)) AND (d.expires_at IS NULL OR d.expires_at>now()-$1*interval '1 day') AND (p.orphaned_at IS NULL OR p.orphaned_at>=now()-$1*interval '1 day' OR EXISTS(SELECT 1 FROM effective_reference f WHERE f.resource_id=p.id))) AND NOT EXISTS(SELECT 1 FROM resource v WHERE v.venue_id=r.id) AND NOT EXISTS(SELECT 1 FROM occurrence o WHERE o.venue_id=r.id) AND (r.lease_until IS NULL OR r.lease_until<now()) FOR UPDATE OF r SKIP LOCKED LIMIT $2")
-        .bind(grace_days as f64).bind(limit).bind(preview_grace_hours as f64).fetch_all(&mut *tx).await?;
+    let rows = sqlx::query(&format!("SELECT r.id,r.resolver,r.ever_existed,d.doc FROM resource r JOIN resource_document d ON d.id=r.id WHERE r.id=ANY($2) AND {ORPHAN} ORDER BY r.id FOR UPDATE OF r SKIP LOCKED"))
+        .bind(grace_days as f64).bind(&picked).bind(preview_grace_hours as f64).fetch_all(&mut *tx).await?;
     // Their hint pairs cascade away with them. The hint rows are taken without waiting: an orphan
     // whose unit or pairs a hint pass holds is left for the next run (`same_recording::held`,
     // `same_event::held`). The recordings and units that named the others refill once the rows
     // are gone, in id order, so while the cleanup waits in a delete it holds none of their marks.
-    let taken = rows.len() as u64;
     let ids: Vec<String> = rows
         .iter()
         .map(|row| row.try_get("id"))
@@ -995,7 +1035,10 @@ async fn delete_orphan_batch(
     crate::same_recording::refill_namers(&mut tx, &recordings).await?;
     crate::same_event::refill_namers(&mut tx, &units).await?;
     tx.commit().await?;
-    Ok((rows.len() as u64, taken))
+    // A batch that deletes nothing (its candidates taken by writers meanwhile, or every one held
+    // by a hint pass) ends the run: the next one finds them again, where this one would only find
+    // the same candidates and take the write order again for them.
+    Ok((rows.len() as u64, more && !going.is_empty()))
 }
 /// The change lines one retention transaction deletes. Fixed: it bounds how long the sequence
 /// lock is held, whatever the backlog.

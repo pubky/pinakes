@@ -3129,3 +3129,82 @@ async fn a_curation_behind_an_exclusive_writer_answers_busy(pool: PgPool) {
         .unwrap();
     assert_eq!(response.status(), 204);
 }
+
+/// Units removed from groups in one statement (a feed deleted with its grouped occurrences) are
+/// handled once, for the statement (`group_member_deleted`): every member left in those groups is
+/// dirty with its grouping input cleared, the members that left keep theirs, and a group no unit
+/// is left in goes unless it is curated.
+#[sqlx::test(migrations = "../../migrations")]
+async fn units_removed_together_mark_the_members_left_once(pool: PgPool) {
+    let members = [
+        ("a1", "g1"),
+        ("a2", "g1"),
+        ("a3", "g1"),
+        ("b1", "g2"),
+        ("b2", "g2"),
+        ("c1", "g3"),
+        ("d1", "g4"),
+    ];
+    for (unit, group) in members {
+        for statement in [
+            "INSERT INTO resource(id,uri) VALUES(md5($1),'https://example.org/'||$1)",
+            "INSERT INTO \"group\"(id,curated) VALUES(md5($2),$2='g4') ON CONFLICT DO NOTHING",
+            "INSERT INTO group_unit(unit_id,resource_id,group_id) VALUES(md5($1),md5($1),md5($2))",
+            "INSERT INTO group_input(resource_id,fingerprint) VALUES(md5($1),'f')",
+        ] {
+            sqlx::query(statement)
+                .bind(unit)
+                .bind(group)
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    }
+    sqlx::query("DELETE FROM group_dirty")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM group_unit WHERE unit_id IN (md5('a1'),md5('b1'),md5('b2'),md5('c1'),md5('d1'))")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let named = |sql: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let names: Vec<String> = sqlx::query_scalar(sql).fetch_all(&pool).await.unwrap();
+            names
+        }
+    };
+    let ids = |names: &'static [&'static str]| {
+        let pool = pool.clone();
+        async move {
+            let ids: Vec<String> =
+                sqlx::query_scalar("SELECT md5(x) FROM unnest($1::text[]) x ORDER BY 1")
+                    .bind(names.to_vec())
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            ids
+        }
+    };
+    assert_eq!(
+        named("SELECT resource_id FROM group_dirty ORDER BY 1").await,
+        ids(&["a2", "a3"]).await
+    );
+    assert_eq!(
+        named("SELECT resource_id FROM group_input ORDER BY 1").await,
+        ids(&["a1", "b1", "b2", "c1", "d1"]).await
+    );
+    assert_eq!(
+        named("SELECT id FROM \"group\" ORDER BY 1").await,
+        ids(&["g1", "g4"]).await
+    );
+    // One pass for the statement, not one per unit.
+    let row_level: bool = sqlx::query_scalar(
+        "SELECT tgtype::int & 1 = 1 FROM pg_trigger WHERE tgname='group_member_deleted'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!row_level, "group_member_deleted runs once per row");
+}

@@ -352,7 +352,14 @@ pub async fn recompute_scores(tx: &mut Transaction<'_, Postgres>, ids: &[String]
 }
 /// One cleanup run, for tests: the daemon's maintenance runs `changes::delete_orphans_within`.
 pub async fn cleanup(pool: &PgPool, grace_days: u32, preview_grace_hours: u32) -> Result<u64> {
-    crate::changes::delete_orphans_within(pool, grace_days, preview_grace_hours, || false).await
+    crate::changes::delete_orphans_within(
+        pool,
+        grace_days,
+        preview_grace_hours,
+        crate::changes::CLEANUP_CASCADE_ROWS,
+        || false,
+    )
+    .await
 }
 /// Move the overdue resources among `ids` to the front of the queue. One already there keeps its
 /// place and its row is not written again. The rows moved.

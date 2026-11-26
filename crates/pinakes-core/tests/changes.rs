@@ -1380,6 +1380,7 @@ async fn maintenance_runs_without_an_idle_ingestion_tick(pool: PgPool) {
         pool.clone(),
         7,
         7 * 24,
+        5000,
         90,
         1000,
         Duration::from_millis(20),
@@ -1754,12 +1755,173 @@ async fn a_stopped_cleanup_ends_after_its_batch(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(
-        changes::delete_orphans_within(&pool, 7, 7 * 24, || true)
+        changes::delete_orphans_within(&pool, 7, 7 * 24, 5000, || true)
             .await
             .unwrap(),
         100
     );
     assert_eq!(changes::delete_orphans(&pool, 7).await.unwrap(), 150);
+}
+
+/// A full batch whose every orphan a hint pass holds (here their same-recording units, taken
+/// `FOR UPDATE` by another transaction) deletes nothing and ends the run: it does not take the
+/// same candidates and the write order again until its time runs out. (`stop` is asked between
+/// two batches only; a batch of fewer than 100 ends the run anyway.)
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_batch_whose_orphans_a_hint_pass_holds_ends_the_run(pool: PgPool) {
+    for n in 0..100 {
+        store::ensure_resource(&pool, &format!("https://example.org/held-orphan/{n}"))
+            .await
+            .unwrap();
+    }
+    for statement in [
+        "UPDATE resource SET created_at=now()-interval '40 days',orphaned_at=now()-interval '30 days'",
+        "INSERT INTO same_recording_unit(resource_id,fingerprint,title_key,artist_key) SELECT id,'f','take five','brubeck' FROM resource",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let mut pass = pool.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM same_recording_unit FOR UPDATE")
+        .execute(&mut *pass)
+        .await
+        .unwrap();
+    let batches = std::sync::atomic::AtomicUsize::new(1);
+    let deleted = changes::delete_orphans_within(&pool, 7, 7 * 24, 5000, || {
+        batches.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 3
+    })
+    .await
+    .unwrap();
+    pass.rollback().await.unwrap();
+    assert_eq!(
+        (deleted, batches.into_inner()),
+        (0, 1),
+        "deleted, batches run"
+    );
+    // Once the pass lets go, the next run deletes them.
+    assert_eq!(changes::delete_orphans(&pool, 7).await.unwrap(), 100);
+}
+
+/// The cleanup looks for its candidates before it takes the write order: with none, it ends
+/// without waiting for the order, while another session holds it exclusively (a long pass).
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_cleanup_with_no_orphans_never_waits_for_the_write_order(pool: PgPool) {
+    store::ensure_resource(&pool, "https://example.org/kept")
+        .await
+        .unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(pinakes_core::locks::WRITE_ORDER)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    let cleaned = tokio::time::timeout(
+        std::time::Duration::from_secs(3),
+        changes::delete_orphans(&pool, 7),
+    )
+    .await;
+    held.rollback().await.unwrap();
+    assert_eq!(
+        cleaned
+            .expect("the cleanup waited for the write order")
+            .unwrap(),
+        0
+    );
+}
+
+/// A cleanup batch deletes at most `limits.cleanup_cascade_rows` rows, each resource and its
+/// occurrences, so a few orphan feeds of many occurrences each go one batch at a time, each batch
+/// one hold of the write order; at least one resource goes, whatever it holds.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_cleanup_batch_is_bounded_by_what_it_deletes_with_it(pool: PgPool) {
+    for statement in [
+        "INSERT INTO resource(id,uri,created_at,orphaned_at) SELECT md5('f'||n),'https://example.org/f'||n,now()-interval '8 days',now()-interval '8 days' FROM generate_series(1,2) n",
+        "INSERT INTO occurrence(resource_id,uid,start_at,status) SELECT md5('f'||f),'u'||n,now()+n*interval '1 day','scheduled' FROM generate_series(1,2) f,generate_series(1,150) n",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let feeds = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM resource")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    // 151 rows each: two would be 302.
+    assert_eq!(
+        changes::delete_orphans_within(&pool, 7, 7 * 24, 200, || true)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(feeds().await, 1);
+    // A feed over the bound alone still goes; then the run has caught up.
+    assert_eq!(
+        changes::delete_orphans_within(&pool, 7, 7 * 24, 100, || false)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(feeds().await, 0);
+}
+
+/// One statement that deletes many of a feed's occurrences marks the feed once, as each row did:
+/// its group revision moves (once), it is dirty for grouping and for same-event hints, and the
+/// text index reads it again. Keys deleted together mark their resource once too.
+#[sqlx::test(migrations = "../../migrations")]
+async fn deleted_occurrences_and_keys_mark_their_resource_once(pool: PgPool) {
+    for statement in [
+        "INSERT INTO resource(id,uri,type,type_path) VALUES(md5('feed'),'https://example.org/feed','DataFeed',ARRAY['Thing','CreativeWork','Dataset','DataFeed'])",
+        "INSERT INTO occurrence(resource_id,uid,start_at,status) SELECT md5('feed'),'u'||n,now()+n*interval '1 day','scheduled' FROM generate_series(1,50) n",
+        "INSERT INTO resource_key(resource_id,key,source,via,expires_at) SELECT md5('feed'),'wikidata:Q'||n,'wikidata','wikidata',now()+interval '1 day' FROM generate_series(1,20) n",
+        "DELETE FROM group_dirty",
+        "DELETE FROM same_event_dirty",
+        "DELETE FROM search_index_queue",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let state = || async {
+        sqlx::query_as::<_, (i64, bool, bool, i64)>("SELECT (SELECT group_revision FROM resource WHERE id=md5('feed')),EXISTS(SELECT 1 FROM group_dirty WHERE resource_id=md5('feed')),EXISTS(SELECT 1 FROM same_event_dirty WHERE resource_id=md5('feed')),(SELECT count(*) FROM search_index_queue WHERE resource_id=md5('feed'))")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let (revision, ..) = state().await;
+    sqlx::query("DELETE FROM occurrence WHERE resource_id=md5('feed')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(state().await, (revision + 1, true, true, 1));
+    for statement in [
+        "DELETE FROM group_dirty",
+        "DELETE FROM same_event_dirty",
+        "DELETE FROM search_index_queue",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    sqlx::query("DELETE FROM resource_key WHERE resource_id=md5('feed')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Keys move grouping alone, as their row triggers did.
+    assert_eq!(state().await, (revision + 2, true, false, 0));
+    // A feed deleted with its occurrences (the cascade): nothing marks the resource gone, and
+    // the text index reads it again.
+    sqlx::query("INSERT INTO occurrence(resource_id,uid,start_at,status) SELECT md5('feed'),'v'||n,now()+n*interval '1 day','scheduled' FROM generate_series(1,20) n")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM group_dirty")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM resource WHERE id=md5('feed')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (dirty, queued): (bool, bool) = sqlx::query_as("SELECT EXISTS(SELECT 1 FROM group_dirty WHERE resource_id=md5('feed')),EXISTS(SELECT 1 FROM search_index_queue WHERE resource_id=md5('feed'))")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!((dirty, queued), (false, true));
 }
 
 /// A preview nothing referenced goes after the preview grace, but what it held (a calendar's

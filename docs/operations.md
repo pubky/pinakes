@@ -188,6 +188,7 @@ Set a limit in `[limits]` or as `PINAKES__LIMITS__<NAME>`. A value outside its r
 | `max_object_path_bytes` | `2048` | 1–2048 | Longest accepted Pubky object path (bytes). |
 | `grace_days` | `7` | 0–3650 | Days an unreferenced resource is kept before orphan cleanup. |
 | `preview_grace_hours` | `24` | 1–87600 | Hours a resource nothing ever referenced (one only previewed) is kept, at most `grace_days`. |
+| `cleanup_cascade_rows` | `5000` | 100–1000000 | Rows one orphan cleanup batch deletes at most: each resource and its occurrences (a feed's), at least one resource. Each batch holds every writer while it runs. |
 | `refresh_resource_secs` | `[604800, 172800, 21600, 3600]` | each 1–31536000 | Resource refresh intervals by [tier](#refresh-tiers) (seconds). |
 | `refresh_container_secs` | `[86400, 43200, 21600, 3600]` | each 1–31536000 | Container (calendar, feed) refresh intervals by tier (seconds). |
 | `refresh_cursor_secs` | `300` | 1–86400 | Cursor feed refresh interval (seconds). |
@@ -921,10 +922,12 @@ next poll waits `limits.poll_secs`, and the cards stay through the grace period.
 
 ### Cleanup
 
-The hourly cleanup deletes orphans in batches of 100, until it has caught up or for two minutes at most.
-It takes turns with the same-recording and same-event passes (one advisory lock per hint), so a batch
-waits for a hint read in progress. An orphan whose hint rows another transaction holds, and the rest of a
-run whose batch hit a database deadlock twice (logged), are left for the next run.
+The hourly cleanup deletes orphans in batches of at most 100 resources and `limits.cleanup_cascade_rows`
+rows (each resource and its occurrences), until it has caught up or for two minutes at most. It finds them
+before it takes any lock, and checks only those again under the write order, so other writers wait for the
+deletes alone. It takes turns with the same-recording and same-event passes (one advisory lock per hint),
+so a batch waits for a hint read in progress. An orphan whose hint rows another transaction holds, and the
+rest of a run whose batch hit a database deadlock twice (logged), are left for the next run.
 
 | Resource | Kept for |
 | --- | --- |
