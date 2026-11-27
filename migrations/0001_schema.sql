@@ -240,6 +240,12 @@ CREATE TABLE resource_score (
     updated_at timestamp with time zone NOT NULL,
     newest_at timestamp with time zone NOT NULL
 );
+-- A search page reads its best ranked resources first (`api::rank_prefix`): by the activity
+-- rank's base-2 logarithm at no instant (`api::RANK_KEY`, which orders scores as the decayed
+-- score does), by the newest reference, and the scores updated after a page's instant.
+CREATE INDEX resource_score_rank_idx ON resource_score USING btree ((ln(score)/ln(2.0::float8)+extract(epoch FROM (updated_at-'1970-01-01 00:00:00+00'::timestamptz))/2592000.0) DESC) WHERE score > 0;
+CREATE INDEX resource_score_newest_idx ON resource_score USING btree (newest_at DESC);
+CREATE INDEX resource_score_updated_idx ON resource_score USING btree (updated_at);
 
 -- Where the Nexus feed was read up to, per Nexus.
 CREATE TABLE feed_cursor (

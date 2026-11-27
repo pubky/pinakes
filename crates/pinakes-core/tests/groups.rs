@@ -1520,6 +1520,12 @@ async fn populated_collapse_and_hints_build_only_page_cards(pool: PgPool) {
         let (name,statement,types):(String,String,Vec<String>)=sqlx::query_as("SELECT name,statement,ARRAY(SELECT t::text FROM unnest(parameter_types) t) FROM pg_prepared_statements WHERE statement LIKE 'WITH eligible%' OR statement LIKE 'WITH filtered%'").fetch_one(&connection).await.unwrap();
         assert!(name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_'));
         let mut coords = [7.9, 47.0, 8.1, 47.006].into_iter();
+        // A page read from the best ranked resources names them (`api::rank_prefix`): here every
+        // resource, which reads the same page.
+        let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM resource ORDER BY id")
+            .fetch_all(&connection)
+            .await
+            .unwrap();
         let params: Vec<String> = types
             .iter()
             .map(|ty| match ty.as_str() {
@@ -1528,6 +1534,7 @@ async fn populated_collapse_and_hints_build_only_page_cards(pool: PgPool) {
                 }
                 "double precision" => coords.next().unwrap().to_string(),
                 "bigint" | "integer" => "21".into(),
+                "text[]" => format!("ARRAY['{}']::text[]", ids.join("','")),
                 _ => panic!("unexpected search parameter type {ty}"),
             })
             .collect();
