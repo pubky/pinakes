@@ -555,7 +555,7 @@ async fn the_first_import_downloads_checks_and_reads_the_dump(pool: PgPool) {
     assert_eq!(state.cards as usize, rows.len());
     assert_eq!(state.upstream_version.as_deref(), Some(DATE));
     assert_eq!(
-        state.current_as_of.unwrap().to_rfc3339(),
+        state.upstream_at.unwrap().to_rfc3339(),
         "2026-11-23T00:00:00+00:00"
     );
     assert_eq!(
@@ -870,7 +870,7 @@ async fn an_update_applies_the_recent_changes(pool: PgPool) {
     assert!(end > at(2) && end <= at(0), "{end}");
     assert_eq!(
         state
-            .current_as_of
+            .upstream_at
             .unwrap()
             .to_rfc3339_opts(chrono::SecondsFormat::Secs, true),
         end

@@ -218,7 +218,7 @@ impl PodcastIndex {
         .await?;
         job.set_position(json!({"version": version}));
         if let Some(at) = at {
-            job.set_current_as_of(at);
+            job.set_upstream_at(at);
         }
         Ok(())
     }

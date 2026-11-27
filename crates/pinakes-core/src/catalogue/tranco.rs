@@ -571,7 +571,7 @@ impl Tranco {
                 self.drop_off_list(job, day, &version).await?;
                 // As current as the list's own time (not its day's start: the lag would pass two
                 // days near the end of each day's cycle).
-                job.set_current_as_of(at);
+                job.set_upstream_at(at);
                 position = json!({"list": version, "day": day, "checked": now.to_rfc3339()});
             }
         }

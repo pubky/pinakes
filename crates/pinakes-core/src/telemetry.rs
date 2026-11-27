@@ -92,7 +92,7 @@ pub struct Metrics {
     /// Per catalogue (`catalogue::Catalogue`), each from the start: its cards, whether it is on
     /// in the daemon's configuration ([`Metrics::catalogue_switches`]), when its last full
     /// import and its last update finished (0: never), how far its cards are behind upstream
-    /// (`current_as_of`; 0 before its first finished import), its failed runs, and whether it
+    /// (`upstream_at`; 0 before its first finished import), its failed runs, and whether it
     /// waits for the large-import turn.
     pub catalogue_cards: IntGaugeVec,
     pub catalogue_enabled: IntGaugeVec,
@@ -584,7 +584,7 @@ impl Metrics {
             .iter()
             .cloned()
             .unzip();
-        let catalogues=sqlx::query("SELECT catalogue,cards,error_count,coalesce(extract(epoch FROM last_import_at),0)::bigint AS import,coalesce(extract(epoch FROM last_update_at),0)::bigint AS update,CASE WHEN last_import_at IS NULL OR current_as_of IS NULL THEN 0 ELSE greatest(extract(epoch FROM now()-current_as_of),0)::bigint END AS lag,(coalesce(strpos(waiting,$1),0)>0)::int::bigint AS turn,coalesce((nullif(position->'refused','null'::jsonb) IS NOT NULL AND nullif(position->'refused_source','null'::jsonb) IS NULL AND nullif(position->'refused_limit','null'::jsonb) IS NOT DISTINCT FROM to_jsonb(own.lim))::int,0)::bigint AS refused,(CASE WHEN jsonb_typeof(position->'import')='boolean' AND position->>'import'='true' THEN 1 ELSE 0 END)::bigint AS catching_up FROM catalogue_state LEFT JOIN unnest($2::text[],$3::bigint[]) AS own(name,lim) ON own.name=catalogue").bind(crate::catalogue::run::TURN).bind(&own_names).bind(&own_limits).fetch_all(pool).await?;
+        let catalogues=sqlx::query("SELECT catalogue,cards,error_count,coalesce(extract(epoch FROM last_import_at),0)::bigint AS import,coalesce(extract(epoch FROM last_update_at),0)::bigint AS update,CASE WHEN last_import_at IS NULL OR upstream_at IS NULL THEN 0 ELSE greatest(extract(epoch FROM now()-upstream_at),0)::bigint END AS lag,(coalesce(strpos(waiting,$1),0)>0)::int::bigint AS turn,coalesce((nullif(position->'refused','null'::jsonb) IS NOT NULL AND nullif(position->'refused_source','null'::jsonb) IS NULL AND nullif(position->'refused_limit','null'::jsonb) IS NOT DISTINCT FROM to_jsonb(own.lim))::int,0)::bigint AS refused,(CASE WHEN jsonb_typeof(position->'import')='boolean' AND position->>'import'='true' THEN 1 ELSE 0 END)::bigint AS catching_up FROM catalogue_state LEFT JOIN unnest($2::text[],$3::bigint[]) AS own(name,lim) ON own.name=catalogue").bind(crate::catalogue::run::TURN).bind(&own_names).bind(&own_limits).fetch_all(pool).await?;
         // A resource nothing ever referenced keeps the instant it was created as its orphan time;
         // a derived child and a venue are kept for their parent and event, not as previews. The
         // partial orphan index bounds the scan to orphans.
