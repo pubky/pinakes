@@ -10,8 +10,9 @@
 //!
 //! A case of a test's loop that needs a source asks `needs_*` with the case's name and skips the
 //! case only during a removal. A part of a test that runs only when a source is there (an extra
-//! check) asks `has_sources` or `has_also_on`, which never panic; a configuration helper sets a
-//! source's switch only after `switch_also_on`, which fails on a misspelled name. Every call's
+//! check) asks `has_sources` or `has_also_on` with the names written out, which never panic; a
+//! configuration helper sets a source's switch only after `switch_also_on`, which fails on a
+//! misspelled name. Every call's
 //! names, when they are one literal list, are checked against the registries by
 //! `guards_name_registered_sources`, so a misspelled name fails there too; every `needs_*` or
 //! `switch_also_on` call that goes without a name during a removal writes a line to
@@ -258,21 +259,39 @@ mod tests {
 
     /// The `if` or `let … else` statement whose block starts at `at` (`{`), when the block starts
     /// with a bare `return` or `continue`: (its start, its head, whether it returns). The head
-    /// starts after the `;`, `{` or `}` that ends the statement before, at the same brace depth,
-    /// so a closure's block inside the head (`find_map(|s| { … })`) is part of it.
+    /// starts after the `;`, `{` or `}` that ends the statement before (a block statement's `}`
+    /// too, unless an `else` or a struct pattern's `=` follows it), outside braces and
+    /// parentheses, so a closure's block inside the head (`find_map(|s| { … })`) is part of it.
     fn skip_head(text: &str, at: usize) -> Option<(usize, &str, bool)> {
         let body = text[at + 1..].trim_start();
         let returns = body.starts_with("return;") || body.starts_with("return Ok(());");
         if !returns && !body.starts_with("continue;") {
             return None;
         }
-        let mut depth = 0usize;
+        // Braces and parentheses (or brackets) open between here and the walk's place.
+        let (mut depth, mut nested) = (0usize, 0usize);
         let mut start = 0;
         for (i, c) in text[..at].char_indices().rev() {
             match c {
+                ')' | ']' => nested += 1,
+                '(' | '[' => nested = nested.saturating_sub(1),
+                // `} else` goes on with the statement (`if let … { … } else`, `let … = match … { … }
+                // else`), and so does a struct pattern's `} =` (`let Foo { … } = … else`).
+                '}' if depth == 0
+                    && nested == 0
+                    && !text[i + 1..at].trim_start().starts_with("else")
+                    && !text[i + 1..at].trim_start().starts_with('=') =>
+                {
+                    start = i + 1;
+                    break;
+                }
                 '}' => depth += 1,
                 '{' if depth > 0 => depth -= 1,
-                '{' | ';' if depth == 0 => {
+                '{' if depth == 0 => {
+                    start = i + 1;
+                    break;
+                }
+                ';' if depth == 0 && nested == 0 => {
                     start = i + 1;
                     break;
                 }
@@ -282,6 +301,18 @@ mod tests {
         let head = text[start..at].trim_start();
         (head.starts_with("if ") || head.starts_with("let "))
             .then(|| (at - head.len(), head, returns))
+    }
+
+    /// Whether `head` calls `has_sources` or `has_also_on` with names that are not one literal
+    /// list (a loop's ids): no check reads them, so a misspelled name would skip unseen.
+    fn unnamed_has(head: &str) -> bool {
+        ["has_sources(", "has_also_on("].iter().any(|guard| {
+            head.match_indices(guard).any(|(at, _)| {
+                let before = head[..at].chars().next_back();
+                !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    && names(&head[at + guard.len()..]).is_none()
+            })
+        })
     }
 
     /// The silent skips of one file's tests (`tests_ask_for_sources_through_needs`): each one's
@@ -298,7 +329,9 @@ mod tests {
             let own_check =
                 REGISTRY_READS.iter().any(|r| head.contains(r)) && !head.contains("needs_");
             let optional = returns && head.contains("has_") && !head.contains("needs_");
-            if own_check || optional {
+            // A case skipped on `has_*` is checked only when its names are one literal list.
+            let unchecked = !returns && !head.contains("needs_") && unnamed_has(head);
+            if own_check || optional || unchecked {
                 let head = head.split_whitespace().collect::<Vec<_>>().join(" ");
                 silent.push((start + head_at, head));
             }
@@ -350,6 +383,11 @@ mod tests {
             "if !REGISTRY.iter().any(|s| {\n    s.name() == \"x\"\n}) {\n    return;\n}",
             "for s in [\"x\"] {\n    if by_name(s).is_none() {\n        continue;\n    }\n}",
             "if !has_also_on(&[\"x\"]) {\n    return;\n}",
+            "for s in [\"x\"] {\n    if !has_also_on(&[s]) {\n        continue;\n    }\n}",
+            "for s in [1] {\n    go(s);\n}\nif by_name(\"x\").is_none() {\n    return;\n}",
+            "if needs_sources(&[\"a\"]) {\n    go();\n}\nif by_name(\"x\").is_none() {\n    return;\n}",
+            "if let Some(s) = by_name(\"x\") {\n    go(s);\n} else {\n    return;\n}",
+            "let Found { x } = by_name(\"x\") else {\n    return;\n};",
             "fn has(id: &str) -> bool {\n    registered().iter().any(|s| s.id() == id)\n}\n",
             "fn first() -> Option<&'static str> {\n    REGISTRY.first().map(|s| s.name())\n}\n",
         ];
@@ -359,7 +397,7 @@ mod tests {
         let asked = [
             "if !needs_sources(&[\"x\"]) {\n    return;\n}",
             "let Some(s) = needs_one(REGISTRY.iter().find_map(|s| {\n    Some(s)\n}), \"one\") else {\n    return;\n};",
-            "for s in [\"x\"] {\n    if !has_also_on(&[s]) {\n        continue;\n    }\n}",
+            "for s in [\"x\"] {\n    if !has_also_on(&[\"x\"]) {\n        continue;\n    }\n}",
             "fn first() -> Option<&'static str> {\n    needs_one(REGISTRY.first().map(|s| s.name()), \"one\")\n}\n",
             "if by_name(\"x\").is_none() {\n    return;\n}",
         ];

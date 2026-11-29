@@ -487,16 +487,18 @@ def verify(wt, kind, name, title, kept=(), nulls=()):
 
 # A test asks for what it needs through `test_support::needs_*`, which fails on a name the build
 # does not register: the tests whose guard names a source go with it. A part of a test that runs
-# only with a source asks `has_*`: that part goes with it.
-NEEDS = re.compile(r"\b(needs|has)_(?:sources|also_on|families|attributes)\(\s*&\[([^\]]*)\]")
+# only with a source asks `has_*`, and a configuration helper sets a source's switch only after
+# `switch_also_on`: that part, or that switch, goes with it.
+NEEDS = re.compile(r"\b(needs|has|switch)_(?:sources|also_on|families|attributes)\(\s*&\[([^\]]*)\]")
 
 
 def needing(wt, name):
     """`file:line test` for each test whose literal `needs_*` guard names `name` in the tree at
-    `wt` (the tests the removal deletes with the source), and `file:line test (a part)` for a
-    `has_*` part (the part goes). A name the removal takes that is not the source's own (a
-    family's also-on sources), or one in a list that is not literal, is found when the tests run:
-    each such test writes a line to `PINAKES_REMOVING_LOG`, which `check` returns."""
+    `wt` (the tests the removal deletes with the source), `file:line test (a part)` for a `has_*`
+    part (the part goes) and `file:line test (a switch)` for a `switch_also_on` switch. A name the
+    removal takes that is not the source's own (a family's also-on sources), or one in a list that
+    is not literal, is found when the tests run: each such test writes a line to
+    `PINAKES_REMOVING_LOG`, which `check` returns."""
     out = []
     for rel in list(files_under(wt, CORE + "src")) + list(files_under(wt, CORE + "tests")):
         if not rel.endswith(".rs") or rel.endswith("src/test_support.rs"):
@@ -506,7 +508,7 @@ def needing(wt, name):
             if '"%s"' % name in re.findall(r'"\w+"', m.group(2)):
                 fns = re.findall(r"\bfn (\w+)", text[: m.start()])
                 line = text.count("\n", 0, m.start()) + 1
-                part = " (a part)" if m.group(1) == "has" else ""
+                part = {"has": " (a part)", "switch": " (a switch)"}.get(m.group(1), "")
                 out.append(f"{rel}:{line} {fns[-1] if fns else '?'}{part}")
     return out
 
@@ -674,7 +676,7 @@ PINAKES_DELTA_KEY=
     CORE + "tests/fixtures/lookups/README.md": "Recorded answers.\n",
     CORE + "tests/alpha_beta.rs": "\n",
     # Another source's test that needs it: deleted with it (`needing`).
-    CORE + "tests/delta.rs": 'fn uses_both() {\n    if !needs_also_on(&["delta", "alpha_beta"]) {\n        return;\n    }\n    if has_sources(&["alpha_beta"]) {}\n}\n',
+    CORE + "tests/delta.rs": 'fn uses_both() {\n    if !needs_also_on(&["delta", "alpha_beta"]) {\n        return;\n    }\n    if has_sources(&["alpha_beta"]) {}\n    if switch_also_on(&["alpha_beta"]) {}\n}\n',
     "scripts/e2e": "#!/bin/sh\nexec node e2e/run.mjs\n",
     # The samples: the source's own file, a shared file, and another source's sample that joins
     # one of the source's and needs it (it leaves the run with the source).
@@ -837,7 +839,7 @@ def self_test():
                     f.write(before)
         left, _ = verify(wt, "sources", name, title, kept, nulls)
         assert not left, f"after the cases: {left}"
-        assert needing(tree, "alpha_beta") == [CORE + "tests/delta.rs:2 uses_both", CORE + "tests/delta.rs:5 uses_both (a part)"], needing(tree, "alpha_beta")
+        assert needing(tree, "alpha_beta") == [CORE + "tests/delta.rs:2 uses_both", CORE + "tests/delta.rs:5 uses_both (a part)", CORE + "tests/delta.rs:6 uses_both (a switch)"], needing(tree, "alpha_beta")
         assert needing(tree, "gamma") == [], needing(tree, "gamma")
         SPELLINGS_HANDOVER.pop("gamma")
         print("self-test ok (%d removals, %d leftovers named)" % (len(sources), len(cases)))

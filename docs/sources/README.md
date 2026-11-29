@@ -343,7 +343,7 @@ registry lines and the tests that need it, nothing else. `scripts/test` and `scr
   the build does not register fails the test, so a misspelled or renamed source never skips one
   silently. A case of a test's loop asks `needs_*` with its name too, and is skipped only during
   a removal. A part of a test that runs only with a source (an extra check) asks `has_sources`
-  or `has_also_on`, and a configuration helper sets a source's switch only after
+  or `has_also_on` with the names written out, and a configuration helper sets a source's switch only after
   `switch_also_on`, which fails on a misspelled name; such parts go with the source too. A test
   (`guards_name_registered_sources`) checks the names of every call written as a literal list
   against the registries; a test that returns early during a removal says so in
