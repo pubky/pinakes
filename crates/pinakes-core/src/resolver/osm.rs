@@ -428,7 +428,11 @@ impl OsmResolver {
             return Err(super::NotModified.into());
         }
         // A 429 is the operator's own quota at the upstream (it answers every job of the batch
-        // alike): the daemon's own wait (`quota`), which charges no link. A 5xx is charged.
+        // alike): the daemon's own wait (`quota`), which charges no link. A 5xx is a wait too
+        // (`http_5xx`), charging none.
+        // Not `resolver::busy`: this client paces the operator's Nominatim itself (`next`), so a
+        // shorter wait the server names (`Retry-After`, from a second) is kept rather than raised
+        // to a minute, and a 408 is the request's own failure.
         if status.as_u16() == 429 || status.is_server_error() {
             let seconds = retry_after(response.headers());
             *next = Instant::now() + Duration::from_secs(seconds);
