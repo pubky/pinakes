@@ -293,8 +293,8 @@ enabled = true
 
 # The Spotify app credentials spotify and spotify_isrc share (spotify_api.rs): set them through
 # PINAKES_SPOTIFY_CLIENT_ID and PINAKES_SPOTIFY_CLIENT_SECRET (see .env.example), or here.
-# Create the app at https://developer.spotify.com/dashboard: the account that owns it needs
-# Spotify Premium.
+# Create the app at https://developer.spotify.com/dashboard; the account that owns it
+# needs Spotify Premium.
 
 [spotify]
 # client_id = ""

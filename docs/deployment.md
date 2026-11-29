@@ -616,10 +616,10 @@ Follow these steps in order:
 8. **Monitoring.** Scrape the private `/metrics` with the admin token and load the
    [supplied rules](../ops/README.md). The admin listener is on loopback inside the container, so
    either run the scraper in the container's network namespace (`--network container:pinakes`,
-   target `127.0.0.1:9090`), or put both containers on a private network, pass
-   `--env PINAKES__ADMIN_LISTEN=0.0.0.0:9090` (the image's variable wins over the file), set
-   `admin_hosts` to the name the scraper uses, and don't publish port 9090
-   ([network and secrets](#network-and-secrets)).
+   target `127.0.0.1:9090`), or put both containers on a private network: add `--network <name>`
+   and `--env PINAKES__ADMIN_LISTEN=0.0.0.0:9090` (the image's variable wins over the file) to
+   step 6's `docker run`, set `admin_hosts` to the name the scraper uses, and don't publish port
+   9090 ([network and secrets](#network-and-secrets)).
 9. **Check the deployment.** After the first start and after each deploy:
    - `docker inspect --format '{{.State.Health.Status}}' pinakes` says `healthy`.
    - `curl --fail https://<public host>/v1/info` and `curl --fail 'https://<public host>/v1/search?limit=1'` answer.

@@ -10,7 +10,8 @@
 # The image sets both by environment variable (PINAKES__LISTEN, PINAKES__ADMIN_LISTEN), which wins;
 # they are repeated here so the file says what runs. Publish only 8090, behind the TLS proxy. 9090
 # is the private admin listener (metrics, operator info): never publish it. A metrics scraper in
-# another container needs it on a private network (docs/deployment.md, "Set up an instance").
+# another container shares this container's network namespace, or reaches it on a private network
+# (docs/deployment.md, "Set up an instance").
 listen = "0.0.0.0:8090"
 admin_listen = "127.0.0.1:9090"
 
