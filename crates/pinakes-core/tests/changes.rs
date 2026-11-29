@@ -848,6 +848,24 @@ async fn ops_artifacts_reference_registered_metrics(pool: PgPool) {
         serde_yaml_ng::from_str(include_str!("../../../ops/alerts.yml")).unwrap();
     let rules = yaml["groups"][0]["rules"].as_sequence().unwrap();
     assert!(rules.len() >= 10);
+    // Every alert has its row in the operations guide's Alerts table.
+    let guide = include_str!("../../../docs/operations.md");
+    let table = guide
+        .split("\n### Alerts\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n### ").next())
+        .expect("the Alerts table");
+    for rule in rules {
+        let alert = rule["alert"].as_str().unwrap();
+        assert!(
+            table.lines().filter_map(|l| l.strip_prefix("| ")).any(|l| l
+                .split(" | ")
+                .next()
+                .unwrap_or("")
+                .contains(&format!("`{alert}`"))),
+            "{alert} has no row in docs/operations.md's Alerts table"
+        );
+    }
     for rule in rules {
         for name in rule["expr"]
             .as_str()
