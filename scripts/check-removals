@@ -94,6 +94,7 @@ SHARED = [
         "pattern": re.compile(
             r"PINAKES_SPOTIFY_CLIENT_(ID|SECRET)|spotify_api|^\[spotify\]|^# client_(id|secret) = \"\"$"
             r"|^# --- Spotify -|^# both are needed|^# without either source"
+            r"|developer\.spotify\.com/dashboard|^# needs Spotify Premium"
         ),
         "files": {".env.example", "pinakes.example.toml"},
         "names": {"spotify", "spotify_isrc"},

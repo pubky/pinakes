@@ -332,8 +332,8 @@ enabled = true
 # Whole: 48.8 million cards, 70-90 GB of database, 40 GB free under catalogues.dir, a 26 GB dump
 # streamed twice a week, a first import of about an hour.
 # limit = 1000000: 1.4-1.8 GB of database, 16 GB free under catalogues.dir (16 KiB a card of the
-# limit), up to 4 GB streamed for each dump, 10-20 minutes. limit = 100000 (measured: 84,621
-# cards): 150 MB of database, 18 s.
+# limit), up to 4 GB streamed for each dump, 10-20 minutes. limit = 100000: about 0.2 GB of
+# database, up to 3 GB read for each dump.
 enabled = true
 # limit = 100000 # At most this many cards: the dump's first releases that fit.
 [catalogues.osm]
@@ -362,7 +362,7 @@ enabled = true
 [catalogues.tranco]
 # The homepages of Tranco's top million sites, read in the background
 # (docs/sources/tranco_catalogue.md). Settings: enabled (always whole). About 650,000 cards, about
-# 1.1 GB of database and 0.15 GB for the list (measured), nothing under catalogues.dir, the 22 MB
+# 1.1 GB of database, 0.15 GB for the list (measured), nothing under catalogues.dir, the 22 MB
 # list a day, each homepage and robots.txt once per 90 days (about 140 GB at first), the
 # homepages in about 46 hours after the large imports.
 enabled = true

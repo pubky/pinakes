@@ -9,7 +9,8 @@
 
 # The image sets both by environment variable (PINAKES__LISTEN, PINAKES__ADMIN_LISTEN), which wins;
 # they are repeated here so the file says what runs. Publish only 8090, behind the TLS proxy. 9090
-# is the private admin listener (metrics, operator info): keep it on loopback inside the container.
+# is the private admin listener (metrics, operator info): never publish it. A metrics scraper in
+# another container needs it on a private network (docs/deployment.md, "Set up an instance").
 listen = "0.0.0.0:8090"
 admin_listen = "127.0.0.1:9090"
 
@@ -28,7 +29,7 @@ nexus_reach_set = true
 # The public Nominatim (the default). With the OpenStreetMap catalogue on, the places it holds are
 # read from its cards; Nominatim is asked for the others and for event venues given as an
 # address. The public instance allows at most one request a second and needs the contact address
-# (PINAKES__HTTP__CONTACT). A hosted Nominatim later: its URL with the key goes in
+# (PINAKES__HTTP__CONTACT). For a hosted Nominatim, its URL with the key goes in
 # PINAKES__OSM__NOMINATIM_URL, and requests_per_second follows its plan.
 nominatim_url = "https://nominatim.openstreetmap.org"
 requests_per_second = 0.5

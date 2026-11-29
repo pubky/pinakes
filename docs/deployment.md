@@ -49,7 +49,8 @@ docker run --rm pinakes:local --help
 1. Copy a configuration to a path the container can mount: [`deploy/staging.toml`](../deploy/staging.toml)
    or [`deploy/production.toml`](../deploy/production.toml) ([staging and
    production](#staging-and-production)), or `pinakes.example.toml`. In the example, set `nexus_url`
-   and `osm.nominatim_url`, and switch off the sources you don't use.
+   (and `osm.nominatim_url` if you don't use the public Nominatim), and switch off the sources you
+   don't use.
 2. Create the environment file from [`.env.example`](../.env.example), readable only by its owner
    (`chmod 600`). Set `PINAKES__DATABASE_URL`, `PINAKES__ADMIN_TOKEN`, `PINAKES__HTTP__CONTACT` and
    any provider credentials there.
@@ -62,13 +63,13 @@ PostgreSQL, Nexus and Nominatim.
 ### Run the container
 
 Set `PINAKES_IMAGE` to a published version or digest, or to `pinakes:local` for a local build.
-The commands start the daemon with a read-only root file system, a named volume for the ODbL
-dump, and the public port published on the host's loopback only:
+The commands start the daemon with a read-only root file system, named volumes for the ODbL dump,
+the catalogue files and the text index, and the public port published on the host's loopback only:
 
 ```sh
 PINAKES_IMAGE=ghcr.io/pubky/pinakes:v0.1.0
 docker pull "$PINAKES_IMAGE"
-docker volume create pinakes-dumps
+for v in pinakes-dumps pinakes-catalogues pinakes-search-index; do docker volume create "$v"; done
 docker run --detach --name pinakes --restart unless-stopped \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:rw,noexec,nosuid,size=64m \
@@ -76,6 +77,8 @@ docker run --detach --name pinakes --restart unless-stopped \
   --env-file /absolute/path/pinakes.env \
   --mount type=bind,source=/absolute/path/pinakes.toml,target=/etc/pinakes/pinakes.toml,readonly \
   --mount type=volume,source=pinakes-dumps,target=/var/lib/pinakes/dumps \
+  --mount type=volume,source=pinakes-catalogues,target=/var/lib/pinakes/catalogues \
+  --mount type=volume,source=pinakes-search-index,target=/var/lib/pinakes/search-index \
   "$PINAKES_IMAGE" --config /etc/pinakes/pinakes.toml
 curl --fail http://127.0.0.1:8090/v1/info
 curl --fail 'http://127.0.0.1:8090/v1/search?limit=1'
@@ -611,7 +614,12 @@ Follow these steps in order:
 7. **TLS proxy.** Put it in front of the published port, and have it append the client's address
    to `X-Forwarded-For` ([network and secrets](#network-and-secrets)).
 8. **Monitoring.** Scrape the private `/metrics` with the admin token and load the
-   [supplied rules](../ops/README.md).
+   [supplied rules](../ops/README.md). The admin listener is on loopback inside the container, so
+   either run the scraper in the container's network namespace (`--network container:pinakes`,
+   target `127.0.0.1:9090`), or put both containers on a private network, pass
+   `--env PINAKES__ADMIN_LISTEN=0.0.0.0:9090` (the image's variable wins over the file), set
+   `admin_hosts` to the name the scraper uses, and don't publish port 9090
+   ([network and secrets](#network-and-secrets)).
 9. **Check the deployment.** After the first start and after each deploy:
    - `docker inspect --format '{{.State.Health.Status}}' pinakes` says `healthy`.
    - `curl --fail https://<public host>/v1/info` and `curl --fail 'https://<public host>/v1/search?limit=1'` answer.
