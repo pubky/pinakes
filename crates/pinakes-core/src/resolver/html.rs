@@ -319,6 +319,10 @@ impl Drop for Cancel {
 /// Run `parse` on the blocking pool once a parse permit is free, as one parse job: its parses
 /// share one worker and one budget (`Job`). The permit is held until `parse` returns, even when
 /// the caller has stopped waiting; from then on its parses fail at once and its worker is killed.
+/// A job that ended before `parse` returned (its caller gone, its deadline or budget passed, its
+/// worker dead, as a parse, a read of text or [`job_over`] found) gives the job's error, not what
+/// `parse` built: from its end on, every parse and every read of text failed, so a card built
+/// from it would miss a field without a word.
 pub async fn blocking<T, F>(parse: F) -> anyhow::Result<T>
 where
     T: Send + 'static,
@@ -337,11 +341,17 @@ where
     let permit = permit(parses).await?;
     let cancelled = Arc::new(AtomicBool::new(false));
     let _cancel = Cancel(cancelled.clone());
-    Ok(tokio::task::spawn_blocking(move || {
+    tokio::task::spawn_blocking(move || {
         let _permit = permit;
-        in_job(Job::new(PARSE_BUDGET, cancelled), parse)
+        in_job(Job::new(PARSE_BUDGET, cancelled), || {
+            let parsed = parse();
+            match JOB.with(|j| j.borrow().as_ref().and_then(|job| job.over)) {
+                Some(reason) => Err(TooComplex { reason }.into()),
+                None => Ok(parsed),
+            }
+        })
     })
-    .await?)
+    .await?
 }
 
 /// A permit of `parses`, waited for on the runtime.
@@ -406,14 +416,20 @@ fn in_job<T>(job: Job, f: impl FnOnce() -> T) -> T {
 }
 
 /// Whether this thread's parse job is over (its caller gone, its deadline passed, its worker
-/// dead): work in the job besides parsing (a feed's prefix) checks it and stops. False outside a
-/// job.
+/// dead): work in the job besides parsing (a feed's prefix) checks it and stops. A job found
+/// over here ends as a parse would end it (logged once, its reason kept), so its result is the
+/// job's error ([`blocking`]). False outside a job.
 pub fn job_over() -> bool {
     JOB.with(|j| {
-        j.borrow().as_ref().is_some_and(|job| {
+        j.borrow_mut().as_mut().is_some_and(|job| {
+            if job.over.is_none() {
+                if job.cancelled.load(Ordering::SeqCst) {
+                    job.end_with(CALLER_GONE, "");
+                } else if Instant::now() >= job.deadline {
+                    job.end_with(WALL_DEADLINE, "");
+                }
+            }
             job.over.is_some()
-                || job.cancelled.load(Ordering::SeqCst)
-                || Instant::now() >= job.deadline
         })
     })
 }
@@ -2728,6 +2744,42 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert_eq!(parses.available_permits(), 1);
+    }
+
+    /// A job that ends before its parse returns gives the job's error, not the parse's value: a
+    /// field read after the end (here a description's text, refused once the wall deadline has
+    /// passed) is not dropped from a card that is stored anyway. A job within its limits, and
+    /// one whose tree was refused at the node cap (the job goes on), give the value.
+    #[tokio::test]
+    async fn a_job_that_ends_before_its_parse_returns_gives_its_error() {
+        let parses = Arc::new(Semaphore::new(1));
+        let read = || scan_text("<p>a description</p>");
+        let live = blocking_with(&parses, read).await.unwrap();
+        assert_eq!(live.as_deref(), Some("a description"));
+        let late = blocking_with(&parses, move || {
+            JOB.with(|j| j.borrow_mut().as_mut().unwrap().deadline = Instant::now());
+            (Some("a name"), read())
+        })
+        .await
+        .unwrap_err();
+        let late = late.downcast_ref::<TooComplex>().expect("too complex");
+        assert_eq!(late.reason, "the wall deadline");
+        let capped = blocking_with(&parses, move || {
+            let refused = JOB.with(|j| j.borrow_mut().as_mut().unwrap().node_cap("<p>"));
+            (refused.is::<TooComplex>(), read())
+        })
+        .await
+        .unwrap();
+        assert_eq!(capped, (true, Some("a description".to_owned())));
+        // Work that only asks whether the job is over (a feed's prefix) ends it too.
+        let asked = blocking_with(&parses, move || {
+            JOB.with(|j| j.borrow_mut().as_mut().unwrap().deadline = Instant::now());
+            crate::resolver::cards::feed_prefix("<rss><channel><item>", 10)
+        })
+        .await
+        .unwrap_err();
+        let asked = asked.downcast_ref::<TooComplex>().expect("too complex");
+        assert_eq!(asked.reason, "the wall deadline");
     }
 
     /// While no permit is free (another test's parses hold them all), a paused test waits for
