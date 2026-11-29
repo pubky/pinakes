@@ -2906,8 +2906,9 @@ mod tests {
         assert!(toml::from_str::<Config>("[event]\nsame_event_hint = true\n").is_err());
     }
     /// Every TOML block of docs/deployment.md is a configuration this build loads, as the file
-    /// loader does (the defaults, then the block), with no retired key, and the catalogue
-    /// choices the `[catalogues]` blocks document hold: a renamed or retired key fails here.
+    /// loader does (the defaults, then the block), with no retired key, and the small regional
+    /// profile's catalogue choices hold: a renamed or retired key fails here. The staging and
+    /// production files are checked in `the_deploy_configurations_load`.
     #[test]
     fn the_deployment_guide_s_configurations_load() {
         let path =
@@ -2950,29 +2951,102 @@ mod tests {
                     assert_eq!(catalogues.musicbrainz.limit, Some(100_000));
                     assert!(!catalogues.openalex.enabled && !catalogues.podcastindex.enabled);
                 }
-                "europe/switzerland" => {
-                    assert_eq!(catalogues.wikidata.limit, Some(1_000_000));
-                    assert_eq!(catalogues.musicbrainz.limit, Some(1_000_000));
-                }
-                "planet" => {
-                    assert_eq!(catalogues.wikidata.limit, None);
-                    assert_eq!(catalogues.musicbrainz.limit, None);
-                    assert_eq!(catalogues.openalex.min_citations, 50);
-                    // "These are the defaults": every catalogue key as a configuration without a
-                    // `[catalogues]` section has it.
-                    assert_eq!(
-                        serde_json::to_value(catalogues).unwrap(),
-                        serde_json::to_value(&Config::default().catalogues).unwrap()
-                    );
-                }
                 other => panic!("a TOML block of docs/deployment.md with region {other}"),
             }
             assert!(catalogues.enabled && catalogues.software.enabled && catalogues.tranco.enabled);
         }
-        regions.sort();
+        assert_eq!(regions, ["europe/luxembourg"]);
+    }
+    /// The shipped configurations load through the file loader (`Config::load`: the defaults,
+    /// the file, the environment, validation), where an unknown or misspelt key stops startup,
+    /// with no retired key and no secret, and hold the staging and production choices
+    /// docs/deployment.md describes.
+    #[test]
+    fn the_deploy_configurations_load() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let load = |name: &str, deploy: bool| {
+            let path = root.join(name);
+            let config =
+                Config::load(Some(&path)).unwrap_or_else(|e| panic!("{name} does not load: {e:#}"));
+            assert!(
+                config.ignored.is_empty(),
+                "{name}: retired keys {:?}",
+                config.ignored
+            );
+            if !deploy {
+                return config;
+            }
+            // Secrets, the database URL and the contact come from the environment file, never
+            // from the deploy files.
+            let text = std::fs::read_to_string(&path).unwrap();
+            let file: toml::Value = toml::from_str(&text).unwrap();
+            fn keys(value: &toml::Value, out: &mut Vec<String>) {
+                if let Some(table) = value.as_table() {
+                    for (key, value) in table {
+                        out.push(key.clone());
+                        keys(value, out);
+                    }
+                }
+            }
+            let mut names = Vec::new();
+            keys(&file, &mut names);
+            for secret in [
+                "database_url",
+                "admin_token",
+                "contact",
+                "token",
+                "key",
+                "secret",
+                "client_id",
+                "client_secret",
+                "api_key",
+            ] {
+                assert!(!names.iter().any(|n| n == secret), "{name} sets {secret}");
+            }
+            config
+        };
+        load("pinakes.example.toml", false);
+        let staging = load("deploy/staging.toml", true);
+        let production = load("deploy/production.toml", true);
+        for (config, nexus) in [
+            (&staging, "https://nexus.staging.pubky.app"),
+            (&production, "https://nexus.pubky.app"),
+        ] {
+            assert_eq!(config.nexus_url, nexus);
+            assert!(config.nexus_reach_set);
+            assert_eq!(config.listen, "0.0.0.0:8090");
+            assert_eq!(config.admin_listen, "127.0.0.1:9090");
+            // The public Nominatim at its allowance.
+            assert_eq!(
+                &*config.osm.nominatim_url,
+                "https://nominatim.openstreetmap.org"
+            );
+            assert_eq!(config.osm.requests_per_second, 0.5);
+            assert_eq!(config.osm.dump_dir, "/var/lib/pinakes/dumps");
+            assert_eq!(config.search.index_dir, "/var/lib/pinakes/search-index");
+            assert_eq!(config.catalogues.dir, "/var/lib/pinakes/catalogues");
+            assert!(config.api.trusted_proxies.is_empty());
+            let c = &config.catalogues;
+            assert!(c.enabled);
+            assert!(c.wikidata.enabled && c.musicbrainz.enabled && c.osm.enabled);
+            assert!(c.openalex.enabled && c.podcastindex.enabled);
+            assert!(c.tranco.enabled && c.software.enabled);
+            assert_eq!(c.openalex.min_citations, 50);
+        }
+        let c = &staging.catalogues;
+        assert_eq!(c.osm.region, "europe/switzerland");
+        assert_eq!(c.wikidata.limit, Some(1_000_000));
+        assert_eq!(c.musicbrainz.limit, Some(1_000_000));
+        // Production imports every catalogue whole: the defaults, but for the image's directory.
+        let c = &production.catalogues;
+        assert_eq!(c.osm.region, "planet");
+        assert_eq!(c.wikidata.limit, None);
+        assert_eq!(c.musicbrainz.limit, None);
+        let mut whole = Config::default().catalogues;
+        whole.dir = c.dir.clone();
         assert_eq!(
-            regions,
-            ["europe/luxembourg", "europe/switzerland", "planet"]
+            serde_json::to_value(c).unwrap(),
+            serde_json::to_value(&whole).unwrap()
         );
     }
     #[test]

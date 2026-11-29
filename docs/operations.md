@@ -722,9 +722,10 @@ reference can change. Their clients follow no redirect and don't apply the DNS p
 private-address refusal, so protect their URLs and DNS. A Nominatim `Retry-After` is held to an hour at
 most. A failed Nexus poll is retried after `limits.poll_secs`.
 
-Staging and production use a self-hosted or hosted Nominatim
-([deployment](deployment.md#nominatim)); the public one is for a small development run only. Pinakes
-asks Nominatim for object lookups and structured venue searches. It never proxies place search,
+The public Nominatim, a self-hosted or a hosted one all work
+([deployment](deployment.md#nominatim)); with the OpenStreetMap catalogue on, the places it holds are
+read from their cards instead of Nominatim. Pinakes asks Nominatim for object lookups and structured
+venue searches. It never proxies place search,
 autocomplete or reverse geocoding.
 
 A Nominatim 429 is the operator's own quota and charges no link. A 401 or 403 is counted as a refused

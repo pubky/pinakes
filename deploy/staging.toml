@@ -1,0 +1,102 @@
+# Pinakes on staging: the whole configuration file, mounted read-only into the container at
+# /etc/pinakes/pinakes.toml (docs/deployment.md, "Staging and production").
+#
+# Only the keys below differ from the defaults or are set on purpose; every other key keeps its
+# default (pinakes.example.toml lists them, docs/operations.md explains each). Unknown keys stop
+# startup. This file holds no secret: the database URL, the admin token, the contact address and the
+# provider keys come from the environment file (.env.example at the repository root), and the
+# environment wins over this file.
+
+# The image sets both by environment variable (PINAKES__LISTEN, PINAKES__ADMIN_LISTEN), which wins;
+# they are repeated here so the file says what runs. Publish only 8090, behind the TLS proxy. 9090
+# is the private admin listener (metrics, operator info): keep it on loopback inside the container.
+listen = "0.0.0.0:8090"
+admin_listen = "127.0.0.1:9090"
+
+# The staging Nexus. Pinakes reads its /v1 routes: the resource feed, the batch view and the
+# viewers' following and friends lists.
+nexus_url = "https://nexus.staging.pubky.app"
+# Search's reach=wot_2 and boost=wot_2 read the viewer's reach set. This needs a Nexus that serves
+# /v1/user/{id}/reach-set: from one that answers 404 there, every set is empty, so reach=wot_2
+# finds nothing. false answers those searches 501 without asking the Nexus.
+nexus_reach_set = true
+
+# Every source, card resolver and also-on source stays on, as by default. A keyed source starts once
+# its key is in the environment file.
+
+[osm]
+# The public Nominatim (the default). With the OpenStreetMap catalogue on, the places it holds are
+# read from its cards; Nominatim is asked for the others and for event venues given as an
+# address. The public instance allows at most one request a second and needs the contact address
+# (PINAKES__HTTP__CONTACT). A hosted Nominatim later: its URL with the key goes in
+# PINAKES__OSM__NOMINATIM_URL, and requests_per_second follows its plan.
+nominatim_url = "https://nominatim.openstreetmap.org"
+requests_per_second = 0.5
+# The ODbL dump (osm_place.ndjson.gz), served at /v1/dumps/. A kept volume of about 50 MB (two
+# copies of Switzerland's dump; estimate). The image sets the same path.
+dump_dir = "/var/lib/pinakes/dumps"
+
+[search]
+# The text index: about 9 GB, 18 GB during `reindex` (estimate). Derived data, rebuilt from the
+# database when missing; local disk. The image sets the same path.
+index_dir = "/var/lib/pinakes/search-index"
+
+[api]
+# The reverse proxies in front of the public listener (addresses or networks). From one of them
+# the client address is the right-most X-Forwarded-For entry that is not a listed proxy; empty:
+# the connecting address, and the header is never read.
+# Set this to the TLS proxy's address as the daemon sees it, such as ["172.17.0.1"] for Docker's
+# default bridge gateway, and have the proxy append the client address to X-Forwarded-For. While it
+# is empty, every client behind the proxy shares one per-address budget.
+trusted_proxies = []
+
+# Catalogues: the staging profile. One region of OpenStreetMap, the first million items of
+# Wikidata and MusicBrainz, the other catalogues whole. In all (estimates, docs/deployment.md,
+# "What each instance needs"): PostgreSQL about 40-50 GB of data (provision 1.5 times that), the
+# text index above, about 30-35 GB free under catalogues.dir, 8 vCPU, 48 GB of RAM, and a first
+# import of about 3-3.5 hours. The importers start once the contact address is set.
+[catalogues]
+enabled = true
+# Downloads and temporary files, one directory per catalogue: a volume of about 30-35 GB, writable
+# by UID 10001, no backup needed. The image sets the same path.
+dir = "/var/lib/pinakes/catalogues"
+
+[catalogues.wikidata]
+# The first million items of the dump, read as a stream (nothing downloaded): 2-4 GB of database,
+# 3.4 GB streamed once, 30-45 minutes (estimates). Whole: 35-45 GB, a 104 GB download.
+enabled = true
+limit = 1000000
+
+[catalogues.musicbrainz]
+# At most a million cards: 1.4-1.8 GB of database, up to 4 GB streamed for each dump (twice a
+# week), 16 GB free under catalogues.dir for an update, 10-20 minutes (estimates). Whole: 70-90 GB.
+enabled = true
+limit = 1000000
+
+[catalogues.osm]
+# Switzerland from Geofabrik's extracts: 400,838 places, 0.56 GB of database (measured), the 552 MB
+# extract every 30 days and a change file a day, a few minutes. The planet: about 49 GB and a 96 GB
+# download (estimates).
+enabled = true
+region = "europe/switzerland"
+
+[catalogues.openalex]
+# Works cited more than 50 times (the default): about 15 million cards, 28-32 GB of database,
+# 675 GB read from S3 for each full import (nothing kept on disk), about 2 hours (estimates).
+enabled = true
+min_citations = 50
+
+[catalogues.podcastindex]
+# Whole (no size setting): about 4.8 million feeds, 8-10.5 GB of database, 1.9 GB a week, 12 GiB
+# free under catalogues.dir while a run reads it (estimates).
+enabled = true
+
+[catalogues.tranco]
+# Whole: the homepages of Tranco's top million sites, about 1.25 GB of database; the 22 MB list a
+# day, the homepages over about two days after the large imports (estimates).
+enabled = true
+
+[catalogues.software]
+# Whole: every crate, F-Droid app and Flathub application, about 400,000 cards and 0.5 GB of
+# database, about 0.6 GB of files a day (estimates).
+enabled = true

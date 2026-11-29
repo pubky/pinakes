@@ -842,13 +842,14 @@ if '--raw' in sys.argv or '--dry-run' in sys.argv:
         # Where an image name is published, pulled or documented. Sources (the Docker Hub source)
         # and their fixtures and e2e samples may name Docker Hub links.
         def publishes(path):
-            return (path.startswith(('.github/', 'scripts/', 'ops/', 'e2e/'))
+            return (path.startswith(('.github/', 'scripts/', 'ops/', 'e2e/', 'deploy/'))
                     and '/fixtures/' not in path and not path.startswith('e2e/samples')
                     or path in ('Dockerfile', '.dockerignore', 'README.md', '.env.example',
                                 'pinakes.example.toml', 'docs/deployment.md', 'docs/operations.md')
                     or re.search(r'(^|/)(docker-)?compose[^/]*\.ya?ml$', path))
         checked = [p for p in tracked if p and publishes(p) and (ROOT / p).is_file()]
         self.assertIn('docs/deployment.md', checked)
+        self.assertIn('deploy/production.toml', checked)
         self.assertIn('.github/workflows/ci.yml', checked)
         for path in checked:
             text = (ROOT / path).read_text(errors='replace')

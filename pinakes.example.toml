@@ -34,8 +34,10 @@ pkarr_relays = ["https://pkarr.pubky.app", "https://pkarr.pubky.org"]
 enabled = true
 
 # Referenced OSM objects, including aliases; no search/reverse-geocoding proxy.
-# The public Nominatim is for a small development run; deployments use their own URL. A hosted
-# Nominatim's URL carries its key: set it as PINAKES__OSM__NOMINATIM_URL in the environment file.
+# The public Nominatim at 0.5 requests a second suits a deployment with the OSM catalogue on (the
+# places it holds are read from its cards) and a contact set (docs/deployment.md, "Nominatim"). A
+# hosted Nominatim's URL carries its key: set it as PINAKES__OSM__NOMINATIM_URL in the environment
+# file, and requests_per_second to its plan.
 [osm]
 enabled = true
 nominatim_url = "https://nominatim.openstreetmap.org"
@@ -120,6 +122,7 @@ enabled = true
 [sources.github]
 enabled = true
 # token = "" # A fine-grained token (public repositories, read-only): off without one.
+# Free at https://github.com/settings/personal-access-tokens/new; prefer PINAKES_GITHUB_TOKEN.
 [sources.gitlab]
 enabled = true
 [sources.gleif]
@@ -181,6 +184,7 @@ enabled = true
 [sources.stack_exchange]
 enabled = true
 # key = "" # An app key from stackapps.com (not a secret): 10,000 requests a day instead of 300.
+# Free at https://stackapps.com/apps/oauth/register (its Key, not its client secret).
 [sources.stacker_news]
 enabled = true
 [sources.substack]
@@ -236,6 +240,7 @@ websocket = true # Nostr relays: one relay hint, after both HTTP indexers miss.
 # appear in /v1/info.
 # [event.adapters.platforms.ticketmaster]
 # key = "" # Supply through protected config or PINAKES__EVENT__ADAPTERS__PLATFORMS__TICKETMASTER__KEY.
+# A free Discovery API consumer key from https://developer.ticketmaster.com/.
 # [event.adapters.platforms.resident_advisor]
 # enabled = true # Unofficial GraphQL, fragile and off by default.
 
@@ -265,25 +270,31 @@ derive_links = true # Off: keys and facts only; no derived links on cards, nor j
 # base_url = "https://musicbrainz.org/ws/2" # A mirror's web service, for every MusicBrainz read.
 # Podcast Index is asked only with a key and secret: supply them through
 # PINAKES__PODCAST_INDEX__KEY and PINAKES__PODCAST_INDEX__SECRET (see .env.example).
+# Podcast Index's pair is free at https://api.podcastindex.org/signup.
 # [also_on.sources.discogs]
 # token = "" # A Discogs personal access token: images on Discogs cards.
 # key = "" # Or a Discogs app's consumer key and secret (PINAKES_DISCOGS_CONSUMER_KEY and
 # secret = "" # PINAKES_DISCOGS_CONSUMER_SECRET): the same. The token wins when both are set.
+# Discogs credentials are free at https://www.discogs.com/settings/developers.
 
 # The tidal source asks TIDAL only with a client ID and secret: supply them through
-# PINAKES_TIDAL_CLIENT_ID and PINAKES_TIDAL_CLIENT_SECRET (see .env.example).
+# PINAKES_TIDAL_CLIENT_ID and PINAKES_TIDAL_CLIENT_SECRET (see .env.example). A TIDAL app is free
+# at https://developer.tidal.com/.
 
 [tidal]
 country = "US" # The TIDAL catalogue's country (ISO 3166-1 alpha-2, upper case).
 
 # The tmdb source asks TMDB only with a credential: supply it through TMDB_API_KEY (see
-# .env.example). enabled = false switches it off with the key set.
+# .env.example). enabled = false switches it off with the key set. Free: the API Read Access
+# Token from https://www.themoviedb.org/settings/api.
 
 [tmdb]
 enabled = true
 
 # The Spotify app credentials spotify and spotify_isrc share (spotify_api.rs): set them through
 # PINAKES_SPOTIFY_CLIENT_ID and PINAKES_SPOTIFY_CLIENT_SECRET (see .env.example), or here.
+# Create the app at https://developer.spotify.com/dashboard: the account that owns it needs
+# Spotify Premium.
 
 [spotify]
 # client_id = ""
@@ -291,7 +302,14 @@ enabled = true
 
 # Catalogues: open catalogues imported in bulk, one card per item (docs/operations.md,
 # Catalogues). Each is on by default; enabled = false here switches all of them off. A catalogue
-# switched off starts no importer; its rows stay until `pinakesd catalogue drop <name>`.
+# switched off starts no importer; its rows stay until `pinakesd catalogue drop <name>`. No
+# importer starts until [http] contact is set.
+# Sizes below are rough estimates from docs/deployment.md ("Sizes", "Small regional profile",
+# "Staging and production"); "measured" marks a measured figure. The text index takes 360-380 B a
+# card in every catalogue. All catalogues whole: about 126 million cards, 190-230 GB of database, a
+# 48 GB text index and 15-25 hours of large imports, one at a time. Ready-made profiles:
+# deploy/staging.toml (one region, limited Wikidata and MusicBrainz) and deploy/production.toml
+# (everything whole).
 [catalogues]
 enabled = true
 # Downloads and temporary files. Relative to the working directory; the container image sets
@@ -299,35 +317,59 @@ enabled = true
 dir = "catalogues"
 [catalogues.wikidata]
 # Every Wikidata item with a Wikipedia article, from the weekly JSON dump
-# (docs/sources/wikidata_catalogue.md).
+# (docs/sources/wikidata_catalogue.md). Settings: enabled, limit.
+# Whole: 21.4 million cards, 35-45 GB of database, 129 GB free under catalogues.dir for the 104 GB
+# dump (downloaded once, then API requests), a first import of 4-5 hours.
+# limit = 1000000: 2-4 GB of database, 1 GB free under catalogues.dir, 3.4 GB streamed once,
+# 30-45 minutes. limit = 100000 (measured): 395 MB of database, 340 MB streamed, 181 s.
 enabled = true
 # Import at most this many items (a small instance): the dump is then read as a stream up to the
 # limit, nothing downloaded. Unset imports all (a 104 GB download into catalogues.dir).
 # limit = 100000
 [catalogues.musicbrainz]
 # Every artist, release group and recording of MusicBrainz's JSON dumps
-# (docs/sources/musicbrainz_catalogue.md).
+# (docs/sources/musicbrainz_catalogue.md). Settings: enabled, limit.
+# Whole: 48.8 million cards, 70-90 GB of database, 40 GB free under catalogues.dir, a 26 GB dump
+# streamed twice a week, a first import of about an hour.
+# limit = 1000000: 1.4-1.8 GB of database, 16 GB free under catalogues.dir (16 KiB a card of the
+# limit), up to 4 GB streamed for each dump, 10-20 minutes. limit = 100000 (measured: 84,621
+# cards): 150 MB of database, 18 s.
 enabled = true
 # limit = 100000 # At most this many cards: the dump's first releases that fit.
 [catalogues.osm]
 # OpenStreetMap's named places and useful points, from the planet file or a region's extract
-# (docs/sources/osm_catalogue.md).
+# (docs/sources/osm_catalogue.md). Settings: enabled, region.
+# The planet: about 35 million cards, about 49 GB of database, 215 GB free under catalogues.dir
+# (the 96 GB file and a 115 GB node index), the file every 90 days and a change file a day (about
+# 130 MB), up to 15 hours plus the download, about 4 GB in osm.dump_dir (two copies).
+# region = "europe/switzerland" (measured): 400,838 cards, 0.56 GB of database, the 552 MB extract
+# every 30 days, 2 GB free under catalogues.dir and then three times the file, 596 s after the
+# download (debug build), about 50 MB in osm.dump_dir (two copies; estimate).
 enabled = true
 region = "planet" # Or a region of Geofabrik's extracts, e.g. "europe/switzerland". The planet is a 96 GB download and a 115 GB node index: a small instance takes a region.
 [catalogues.openalex]
 # Works of OpenAlex's snapshot cited more than min_citations times
-# (docs/sources/openalex_catalogue.md).
+# (docs/sources/openalex_catalogue.md). Settings: enabled, min_citations.
+# With min_citations = 50: about 15 million cards, 28-32 GB of database, nothing under
+# catalogues.dir, 675 GB read from S3 for each full import, about 2 hours.
 enabled = true
 min_citations = 50 # Works cited more than this many times.
 [catalogues.podcastindex]
 # Every live feed of Podcast Index's weekly database (docs/sources/podcastindex_catalogue.md).
+# Settings: enabled (always whole). About 4.8 million cards, 8-10.5 GB of database, 12 GiB free
+# under catalogues.dir, a 1.9 GB download a week, 15-30 minutes.
 enabled = true
 [catalogues.tranco]
 # The homepages of Tranco's top million sites, read in the background
-# (docs/sources/tranco_catalogue.md).
+# (docs/sources/tranco_catalogue.md). Settings: enabled (always whole). About 650,000 cards, about
+# 1.1 GB of database and 0.15 GB for the list (measured), nothing under catalogues.dir, the 22 MB
+# list a day, each homepage and robots.txt once per 90 days (about 140 GB at first), the
+# homepages in about 46 hours after the large imports.
 enabled = true
 [catalogues.software]
 # Every crate, F-Droid app and Flathub application (docs/sources/software_catalogue.md).
+# Settings: enabled (always whole). About 400,000 cards, about 0.5 GB of database, 512 MiB free
+# under catalogues.dir, about 0.6 GB of files a day, about a minute (measured).
 enabled = true
 
 [api]
