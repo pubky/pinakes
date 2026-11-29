@@ -414,11 +414,22 @@ pub(crate) async fn standing(
 /// recordings, a recording's original album): over MusicBrainz's cap it settles nothing (`None`:
 /// the duplicate walk is [`Standing::Unclear`] and each recording stands for itself, an ISRC that
 /// cannot be checked gives no key, the album fact is absent), never an error that would empty the
-/// source's run. Any other error is the read's own.
+/// source's run. Any other error is the read's own. An over-cap read is logged and counted
+/// (`pinakes_also_on_service_errors_total{service="musicbrainz",class="too_large"}`), so the
+/// cards it left a part out of can be told.
 fn secondary<T>(read: Result<T>) -> Result<Option<T>> {
     match read {
         Ok(value) => Ok(Some(value)),
-        Err(error) if crate::resolver::egress::over_cap(&error) => Ok(None),
+        Err(error) if crate::resolver::egress::over_cap(&error) => {
+            let class = crate::resolver::error_class(&error);
+            crate::telemetry::also_on_service_error("musicbrainz", class);
+            tracing::warn!(
+                service = "musicbrainz",
+                class,
+                "a MusicBrainz read besides the subject's own is over its cap; its part is left out"
+            );
+            Ok(None)
+        }
         Err(error) => Err(error),
     }
 }
@@ -568,7 +579,9 @@ pub(crate) async fn duplicates_found(
 ) -> Result<Found> {
     let mut entities: Vec<musicbrainz::Entity> = vec![];
     for id in std::iter::once(standing).chain(members.iter().map(String::as_str)) {
-        let Some(entity) = musicbrainz::entity(&cx.egress, base, MbKind::Recording, id).await?
+        // A member's record over MusicBrainz's cap is unknown too.
+        let Some(Some(entity)) =
+            secondary(musicbrainz::entity(&cx.egress, base, MbKind::Recording, id).await)?
         else {
             return Ok(Found::default());
         };
@@ -1345,6 +1358,8 @@ mod tests {
             egress,
             config: Default::default(),
         };
+        let counted = || crate::telemetry::also_on_service_errors("musicbrainz", "too_large");
+        let before = counted();
         assert_eq!(isrc_recording(&cx, "ZZCAP2600082").await.unwrap(), None);
         let found = duplicates_found(
             &cx,
@@ -1371,6 +1386,35 @@ mod tests {
             asked.contains(&album) && asked.contains(&other),
             "{asked:?}"
         );
+        // Each over-cap read is counted: the ISRC lookup alone, and the album's in the set.
+        assert!(counted() >= before + 2, "{before} -> {}", counted());
+        // A member whose own record is over the cap is unknown: the set gives nothing, and the
+        // run goes on.
+        let capped = "00000000-0000-4000-8000-000000000083";
+        let (egress, _) = crate::sources::fixture::egress(vec![
+            (
+                &standing_url,
+                200,
+                "application/json",
+                record(standing, &["ZZCAP2600081"]),
+            ),
+            (&entity(capped), 200, "!too-large", vec![]),
+        ]);
+        let cx = Context {
+            egress,
+            config: Default::default(),
+        };
+        let found = duplicates_found(
+            &cx,
+            base,
+            standing,
+            &[capped.to_owned()],
+            "ZZCAP2600081",
+            Level::Track,
+        )
+        .await
+        .unwrap();
+        assert!(found.keys.is_empty() && found.facts.is_empty(), "{found:?}");
     }
 
     /// The four lookups by ISRC or barcode cover the same cards: another service's track or

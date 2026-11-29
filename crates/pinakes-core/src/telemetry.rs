@@ -801,6 +801,12 @@ pub fn also_on_service_error(service: &'static str, class: &'static str) {
         .with_label_values(&[service, class])
         .inc();
 }
+/// The failed requests counted for `service` and `class` so far ([`also_on_service_error`]).
+pub fn also_on_service_errors(service: &str, class: &str) -> u64 {
+    ALSO_ON_SERVICE_ERRORS
+        .with_label_values(&[service, class])
+        .get()
+}
 /// Also-on runs that keyed a MusicBrainz recording another source keys differently on the same
 /// resource (or two in one run), by source: both keys stay, and the resource joins no recording
 /// group (a group holds one). Every producer keys the recording that stands for a set of

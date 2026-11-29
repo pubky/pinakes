@@ -615,7 +615,10 @@ A read that cuts stops as soon as it reaches its cap, so a sender that stalls th
 When a MusicBrainz or Wikidata answer is over its cap, the also-on sources record only what the link's
 URL proves (a MusicBrainz page its MBID or ISRC, a Wikidata item its Q-id) and don't retry it.
 Wikidata items verified together that are over the cap together are read one by one, and a
-MusicBrainz page's card is read from the page.
+MusicBrainz page's card is read from the page. A MusicBrainz read besides the subject's own (another
+recording of a duplicate set, an ISRC's recordings, an original album), for an also-on source or a
+MusicBrainz ISRC page's card, over its cap leaves out only its part: it is logged at warn and counted in
+`pinakes_also_on_service_errors_total{service="musicbrainz",class="too_large"}`.
 
 ### HTML parsing
 
