@@ -130,3 +130,94 @@ pub async fn release(
         .await?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A real deadlock (`40P01`) of two connections that each hold an advisory lock and wait for
+    /// the other's, as the error of a step: the one whose check finds the cycle (a second after
+    /// its wait began) gets it; the other looks only after a minute.
+    async fn deadlock(pool: &PgPool) -> anyhow::Error {
+        let patient = sqlx::postgres::PgPoolOptions::new()
+            .max_connections(1)
+            .connect_with(
+                (*pool.connect_options())
+                    .clone()
+                    .options([("deadlock_timeout", "60s")]),
+            )
+            .await
+            .unwrap();
+        let mut first = patient.begin().await.unwrap();
+        let mut second = pool.begin().await.unwrap();
+        for (tx, key) in [(&mut first, 1), (&mut second, 2)] {
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(key as i64)
+                .execute(&mut **tx)
+                .await
+                .unwrap();
+        }
+        let waiting = tokio::spawn(async move {
+            sqlx::query("SELECT pg_advisory_xact_lock(2)")
+                .execute(&mut *first)
+                .await
+                .map(|_| first)
+        });
+        tokio::time::timeout(Duration::from_secs(20), async {
+            while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock'")
+                .fetch_one(pool)
+                .await
+                .unwrap()
+                == 0
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("the first connection waits");
+        let error = sqlx::query("SELECT pg_advisory_xact_lock(1)")
+            .execute(&mut *second)
+            .await
+            .unwrap_err();
+        drop(second);
+        waiting.await.unwrap().unwrap().rollback().await.unwrap();
+        anyhow::Error::new(error).context("a step")
+    }
+
+    /// A step that ends in a deadlock runs once more: the second run's answer stands, and a
+    /// second deadlock is returned after two runs, for the caller to leave the work for the next
+    /// run. Any other failure is returned after one run.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_deadlocked_step_runs_once_more_and_a_second_is_returned(pool: PgPool) {
+        let error = deadlock(&pool).await;
+        assert!(deadlocked(&error), "{error:#}");
+        assert!(!deadlocked(&anyhow::anyhow!("another failure")));
+        let (pool, runs) = (&pool, &AtomicUsize::new(0));
+        let once = once_more_if_deadlocked("a step", move || async move {
+            match runs.fetch_add(1, Ordering::SeqCst) {
+                0 => Err(deadlock(pool).await),
+                n => Ok(n),
+            }
+        })
+        .await;
+        assert_eq!((once.unwrap(), runs.load(Ordering::SeqCst)), (1, 2));
+        let runs = &AtomicUsize::new(0);
+        let twice = once_more_if_deadlocked("a step", move || async move {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Err::<(), _>(deadlock(pool).await)
+        })
+        .await
+        .unwrap_err();
+        assert!(deadlocked(&twice), "{twice:#}");
+        assert_eq!(runs.load(Ordering::SeqCst), 2);
+        let runs = &AtomicUsize::new(0);
+        let other = once_more_if_deadlocked("a step", move || async move {
+            runs.fetch_add(1, Ordering::SeqCst);
+            Err::<(), _>(anyhow::anyhow!("another failure"))
+        })
+        .await;
+        assert!(other.is_err());
+        assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+}

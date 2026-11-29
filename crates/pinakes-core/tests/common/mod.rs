@@ -633,6 +633,20 @@ pub fn deezer_answer(path: &str) -> Vec<u8> {
     .unwrap()
 }
 
+/// A pool of connections to `pool`'s database that look for a deadlock only once a lock wait has
+/// lasted `after` (`deadlock_timeout`, which the tests' superuser may set): in a cycle with
+/// another connection, that one's check, a second after its wait began, finds it first.
+pub async fn deadlock_check_after(pool: &sqlx::PgPool, after: &str) -> sqlx::PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(2)
+        .connect_with(
+            (*pool.connect_options())
+                .clone()
+                .options([("deadlock_timeout", after)]),
+        )
+        .await
+        .unwrap()
+}
 /// A pool of one connection to `pool`'s database named `name` (`application_name`), for a test
 /// that pauses that connection alone (`pause_deletes`).
 pub async fn named_connection(pool: &sqlx::PgPool, name: &str) -> sqlx::PgPool {
