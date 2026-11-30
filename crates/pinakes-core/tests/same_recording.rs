@@ -1473,14 +1473,14 @@ async fn the_orphan_cleanup_marks_the_namers_after_its_deletes(pool: PgPool) {
         .execute(&mut *writer)
         .await
         .unwrap();
-    let deleting = {
-        let pool = pool.clone();
-        tokio::spawn(async move { changes::delete_orphans(&pool, 7).await })
-    };
+    // The cleanup's connections look for a deadlock only after a minute: a cycle with the writer
+    // is always the writer's to find, never the cleanup's, whose retry would hide it.
+    let cleanup = common::deadlock_check_after(&pool, "60s").await;
+    let deleting = tokio::spawn(async move { changes::delete_orphans(&cleanup, 7).await });
     common::lock_waiters_reach(&pool, 1, "the cleanup").await;
     // The writer marks a recording that named the orphan, as a refill does, and waits for no one:
-    // it gives up after half a second, before the deadlock detector's first check (a second),
-    // whose retry would hide the wait.
+    // it gives up after half a second (and its own deadlock check, after a second, would fail
+    // it too).
     sqlx::query("SET LOCAL lock_timeout='500ms'")
         .execute(&mut *writer)
         .await
@@ -1508,6 +1508,74 @@ async fn the_orphan_cleanup_marks_the_namers_after_its_deletes(pool: PgPool) {
             .await
             .unwrap();
     assert!(fingerprint.starts_with("refill:"), "{fingerprint}");
+}
+
+/// An orphan cleanup whose batch deadlocks twice stops there: it returns what it deleted
+/// (nothing here), not an error that would fail the whole hourly run, and the next run deletes
+/// the orphan. A writer holds the orphan's fact while the cleanup waits in the delete, then asks
+/// for the write order the cleanup holds (one cycle), then, while the cleanup's second try waits
+/// for the write order, for the recording hint's lock that try holds (another). The writer's
+/// connection looks for a deadlock only after a minute, so the cleanup is the one that finds
+/// each: its check runs a second after its wait began, and the writer closes each cycle within
+/// milliseconds of that wait (looked for every 5 ms).
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_orphan_cleanup_that_deadlocks_twice_stops_cleanly(pool: PgPool) {
+    let orphan = store::ensure_resource(&pool, "https://example.org/deadlocked-orphan")
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO resource_fact(resource_id,name,value,source,seen_at,expires_at) VALUES($1,'artist','The Dave Brubeck Quartet','musicbrainz',now(),now()+interval '1 day')")
+        .bind(&orphan)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE resource SET created_at=now()-interval '30 days',orphaned_at=now()-interval '30 days' WHERE id=$1")
+        .bind(&orphan)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let patient = common::deadlock_check_after(&pool, "60s").await;
+    let mut writer = patient.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM resource_fact WHERE resource_id=$1 FOR UPDATE")
+        .bind(&orphan)
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    let deleting = {
+        let pool = pool.clone();
+        tokio::spawn(async move { changes::delete_orphans(&pool, 7).await })
+    };
+    common::lock_waiters_reach(&pool, 1, "the cleanup").await;
+    for (lock, key, what) in [
+        (
+            "SELECT pg_advisory_xact_lock_shared($1)",
+            pinakes_core::locks::WRITE_ORDER,
+            "the cleanup's second try",
+        ),
+        (
+            "SELECT pg_advisory_xact_lock($1)",
+            pinakes_core::locks::SAME_RECORDING,
+            "",
+        ),
+    ] {
+        tokio::time::timeout(
+            Duration::from_secs(20),
+            sqlx::query(lock).bind(key).execute(&mut *writer),
+        )
+        .await
+        .expect("the cleanup's deadlock check frees the writer")
+        .unwrap();
+        if !what.is_empty() {
+            common::lock_waiters_reach(&pool, 1, what).await;
+        }
+    }
+    writer.commit().await.unwrap();
+    let deleted = tokio::time::timeout(Duration::from_secs(20), deleting)
+        .await
+        .expect("the cleanup ends")
+        .unwrap()
+        .expect("two deadlocks are no error");
+    assert_eq!(deleted, 0);
+    assert_eq!(changes::delete_orphans(&pool, 7).await.unwrap(), 1);
 }
 
 /// A refill that finds its unit held passes it over and leaves a mark in its place, which

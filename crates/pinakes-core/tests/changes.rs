@@ -848,6 +848,24 @@ async fn ops_artifacts_reference_registered_metrics(pool: PgPool) {
         serde_yaml_ng::from_str(include_str!("../../../ops/alerts.yml")).unwrap();
     let rules = yaml["groups"][0]["rules"].as_sequence().unwrap();
     assert!(rules.len() >= 10);
+    // Every alert has its row in the operations guide's Alerts table.
+    let guide = include_str!("../../../docs/operations.md");
+    let table = guide
+        .split("\n### Alerts\n")
+        .nth(1)
+        .and_then(|rest| rest.split("\n### ").next())
+        .expect("the Alerts table");
+    for rule in rules {
+        let alert = rule["alert"].as_str().unwrap();
+        assert!(
+            table.lines().filter_map(|l| l.strip_prefix("| ")).any(|l| l
+                .split(" | ")
+                .next()
+                .unwrap_or("")
+                .contains(&format!("`{alert}`"))),
+            "{alert} has no row in docs/operations.md's Alerts table"
+        );
+    }
     for rule in rules {
         for name in rule["expr"]
             .as_str()
@@ -1802,7 +1820,9 @@ async fn what_a_preview_held_keeps_the_full_grace_after_it_goes(pool: PgPool) {
 
 /// A venue two days old (past the preview grace of a day, inside the full grace) that its event's
 /// save drops keeps the full grace counted from its creation, as one whose holder is deleted
-/// does: whether the card named it or one of a calendar's occurrences did.
+/// does: whether the card named it or one of a calendar's occurrences did, one a single save
+/// named that occurrence retention drops later, one a card cleared for good (`changes::clear`)
+/// or a re-extraction's reset drops.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_venue_its_event_drops_keeps_the_full_grace(pool: PgPool) {
     use pinakes_core::event::{calendar, Venue};
@@ -1837,8 +1857,20 @@ async fn a_venue_its_event_drops_keeps_the_full_grace(pool: PgPool) {
         doc
     };
     let mut kept = vec![];
-    for case in ["card", "occurrence", "holder-deleted"] {
-        let event = format!("https://example.org/{case}/event");
+    for case in [
+        "card",
+        "occurrence",
+        "retained",
+        "cleared",
+        "holder-deleted",
+        "reextracted",
+    ] {
+        // A web page on an OpenStreetMap host is reset by a re-extraction.
+        let event = if case == "reextracted" {
+            format!("https://www.openstreetmap.org/{case}/event")
+        } else {
+            format!("https://example.org/{case}/event")
+        };
         let event_id = store::ensure_resource(&pool, &event).await.unwrap();
         let venue = store::ensure_resource(&pool, &format!("https://example.org/{case}/venue"))
             .await
@@ -1891,6 +1923,53 @@ async fn a_venue_its_event_drops_keeps_the_full_grace(pool: PgPool) {
                         .unwrap();
                 assert_eq!(named, vec![None], "the occurrence names no venue now");
             }
+            "retained" => {
+                // One save names the venue (the stored card named nothing yet); the occurrence
+                // ends past its retention and goes without another save.
+                let doc = calendar_at(&event, Some(&venue), now);
+                store::save_document(&pool, &event_id, 0, &doc)
+                    .await
+                    .unwrap();
+                sqlx::query("UPDATE occurrence SET status='cancelled',start_at=now()-interval '60 days',end_at=now()-interval '60 days' WHERE resource_id=$1")
+                    .bind(&event_id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                changes::retain(&pool, 30).await.unwrap();
+                let left: i64 =
+                    sqlx::query_scalar("SELECT count(*) FROM occurrence WHERE resource_id=$1")
+                        .bind(&event_id)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(left, 0, "the occurrence is gone");
+            }
+            "cleared" | "reextracted" => {
+                // The card names the venue (written without a save, which would mark it), then
+                // is cleared for good or reset.
+                sqlx::query("UPDATE resource SET resolver='web',venue_id=$2 WHERE id=$1")
+                    .bind(&event_id)
+                    .bind(&venue)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                store::cleanup(&pool, 7, 24).await.unwrap();
+                assert!(exists(venue.clone()).await, "a held venue stays");
+                if case == "cleared" {
+                    changes::clear(&pool, &event_id, 0, "too_complex")
+                        .await
+                        .unwrap();
+                } else {
+                    queue::reextract(&pool, &["web".to_owned()]).await.unwrap();
+                }
+                let named: Option<String> =
+                    sqlx::query_scalar("SELECT venue_id FROM resource WHERE id=$1")
+                        .bind(&event_id)
+                        .fetch_one(&pool)
+                        .await
+                        .unwrap();
+                assert_eq!(named, None, "{case}");
+            }
             _ => {
                 // An event that lost its last reference past the grace holds it, and is deleted.
                 sqlx::query("UPDATE resource SET orphaned_at=now()-interval '30 days', venue_id=$2 WHERE id=$1")
@@ -1910,7 +1989,10 @@ async fn a_venue_its_event_drops_keeps_the_full_grace(pool: PgPool) {
         vec![
             ("card", true),
             ("occurrence", true),
-            ("holder-deleted", true)
+            ("retained", true),
+            ("cleared", true),
+            ("holder-deleted", true),
+            ("reextracted", true)
         ],
         "a two-day-old venue keeps the 7-day grace however it was let go"
     );

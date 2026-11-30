@@ -189,6 +189,9 @@ impl Resolver for PubkyResolver {
                     doc.status = Status::Unreachable;
                     return Ok(doc);
                 }
+                // Not `resolver::busy`: a homeserver is the link's own server, as a web page's
+                // host is, so its 5xx is the link's failure (charged, as a page's is), not a
+                // shared service that is busy for now.
                 status => {
                     return Err(anyhow::Error::new(ErrorClass(if status >= 500 {
                         "http_5xx"

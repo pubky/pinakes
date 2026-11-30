@@ -580,7 +580,8 @@ pub fn registered() -> &'static [Arc<dyn Source>] {
 /// shows again when switched on. A change regroups what its rows name (the table's trigger), and
 /// the cards holding its keys or facts are due at once: what it gave a card itself (a title's
 /// name, a type) leaves, or comes back, at that read (`media::outdated` keeps a 304 from holding
-/// it). A final card is read once too. The cards no refresh reads are seen to by [`unhint`] (after
+/// it). A final card is read once too, unless it is too complex to parse (`too_complex`, which only
+/// a re-extraction revives). The cards no refresh reads are seen to by [`unhint`] (after
 /// the start, [`unhint_after_start`], and in every maintenance pass), which a change here makes run
 /// (`also_on_unhint_due`). The rows of a source this build no longer has are read as before. Run at
 /// startup, before the workers.
@@ -609,7 +610,8 @@ pub async fn configure(pool: &PgPool, config: &Config) -> Result<()> {
         // Many resources' rows, in no particular order.
         crate::store::lock_writers(&mut tx, crate::store::WriteOrder::Exclusive).await?;
         // A final card is read once too (its next save makes it final again): a switch is rare.
-        let due = sqlx::query("UPDATE resource SET final=false,next_attempt_at=now(),refresh_at=now(),priority_at=coalesce(priority_at,now()) WHERE id IN (SELECT resource_id FROM resource_key WHERE source=ANY($1) UNION SELECT resource_id FROM resource_fact WHERE source=ANY($1)) AND NOT dead_letter")
+        // Not one too complex to parse: it has no card, and only a re-extraction revives it.
+        let due = sqlx::query("UPDATE resource SET final=false,next_attempt_at=now(),refresh_at=now(),priority_at=coalesce(priority_at,now()) WHERE id IN (SELECT resource_id FROM resource_key WHERE source=ANY($1) UNION SELECT resource_id FROM resource_fact WHERE source=ANY($1)) AND NOT dead_letter AND last_error IS DISTINCT FROM 'too_complex'")
             .bind(&changed)
             .execute(&mut *tx)
             .await?
@@ -649,16 +651,21 @@ pub async fn unhint_after_start(pool: PgPool) {
 /// (`changes::rewrite`), in batches of [`REFILL_BATCH`]. The sources are those switched off
 /// (`also_on_source_off`). Its scans run only when such cards may have changed since its last
 /// completed run (`also_on_unhint_due` moved: a switch, or such a card became final or
-/// dead-lettered); then that run is recorded (`also_on_unhint_done`). The cards made due and
+/// dead-lettered); then that run is recorded (`also_on_unhint_done`). The marker moves before
+/// the card's transaction commits, so a run that read it may scan before the card is seen: a
+/// marker is recorded once after one run (`is_called` false) and settled by the next
+/// (`is_called` true), which scans again and finds such a card. The cards made due and
 /// rewritten.
 pub async fn unhint(pool: &PgPool) -> Result<(u64, u64)> {
     const FINAL: &str = "final AND NOT dead_letter AND osm_id IS NULL AND doc->'hinted_by' ?| $1";
-    let (due, done): (i64, i64) = sqlx::query_as("SELECT (SELECT last_value+is_called::int FROM also_on_unhint_due),(SELECT last_value FROM also_on_unhint_done)")
+    let (due, done, settled): (i64, i64, bool) = sqlx::query_as("SELECT (SELECT last_value+is_called::int FROM also_on_unhint_due),last_value,is_called FROM also_on_unhint_done")
         .fetch_one(pool)
         .await?;
-    if due == done {
+    if due == done && settled {
         return Ok((0, 0));
     }
+    // The second run for one marker settles it; a marker that moved is recorded once more.
+    let settles = due == done;
     let off: Vec<String> = sqlx::query_scalar("SELECT source FROM also_on_source_off")
         .fetch_all(pool)
         .await?;
@@ -666,8 +673,9 @@ pub async fn unhint(pool: &PgPool) -> Result<(u64, u64)> {
     let off = off.as_slice();
     let record = || async {
         // What moved meanwhile is read at the next start.
-        sqlx::query("SELECT setval('also_on_unhint_done',$1)")
+        sqlx::query("SELECT setval('also_on_unhint_done',$1,$2)")
             .bind(due)
+            .bind(settles)
             .execute(pool)
             .await
     };

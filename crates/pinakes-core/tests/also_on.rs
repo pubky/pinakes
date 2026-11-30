@@ -4341,7 +4341,9 @@ impl pinakes_core::resolver::Resolver for Scripted {
 /// after the listeners): a final one is read once, and takes its page's own name; a
 /// dead-lettered one, which no read reaches until a new reference, loses the name from its
 /// stored card and stays dead-lettered, not due. A final card that holds a source's facts is read
-/// once when that source is switched on. Nothing moved since the last run: no card is read.
+/// once when that source is switched on. The run after one that read the cards reads them once
+/// more (a card whose change committed while the first read ran is found); nothing moved since
+/// that second run: no card is read.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_switched_off_source_s_name_leaves_a_card_no_read_reaches(pool: PgPool) {
     use pinakes_core::{also_on::Fact, also_on::SourceOptions, config::QueueConfig, queue};
@@ -4472,13 +4474,25 @@ async fn a_switched_off_source_s_name_leaves_a_card_no_read_reaches(pool: PgPool
                 "the switched-off source's name leaves the dead-lettered card"
             );
             assert_eq!((dead, fin, due), (true, false, false));
-            // The name back, with nothing moved (no switch, no card turned final or
-            // dead-lettered): a start reads no card, so it stays.
-            sqlx::query("UPDATE resource SET name='The Crown',doc=jsonb_set(jsonb_set(doc,'{name}','\"The Crown\"'),'{hinted_by}','{\"titles\":\"written\"}') WHERE id=$1")
-                .bind(&id)
-                .execute(&pool)
-                .await
-                .unwrap();
+            let name_back = || {
+                let (pool, id) = (pool.clone(), id.clone());
+                async move {
+                    sqlx::query("UPDATE resource SET name='The Crown',doc=jsonb_set(jsonb_set(doc,'{name}','\"The Crown\"'),'{hinted_by}','{\"titles\":\"written\"}') WHERE id=$1")
+                    .bind(&id)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                }
+            };
+            // The name back with the marker as the last run read it, as on a card whose
+            // change moved the marker before it committed and committed while that run read:
+            // the next start reads the cards once more and takes it out.
+            name_back().await;
+            assert_eq!(start(false).await, (0, 1));
+            assert_eq!(card().await.0, None);
+            // The name back again, with nothing moved since (no switch, no card turned final
+            // or dead-lettered): a start reads no card, so it stays.
+            name_back().await;
             assert_eq!(start(false).await, (0, 0));
             assert_eq!(card().await.0.as_deref(), Some("The Crown"));
             // It turns dead-lettered again (the marker moves): the next maintenance pass, not
@@ -4518,6 +4532,84 @@ async fn a_switched_off_source_s_name_leaves_a_card_no_read_reaches(pool: PgPool
         // Another start with nothing moved reads no card.
         assert_eq!(start(false).await, (0, 0), "{state}");
     }
+}
+
+/// The also-on worker counts a pass that fails (here its database is gone) in
+/// `pinakes_background_failures_total{loop="also_on"}`, so a worker that fails every pass shows.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_failed_also_on_pass_is_counted(pool: PgPool) {
+    let failures = || pinakes_core::telemetry::background_failures("also_on");
+    let before = failures();
+    let mut config = Config::default();
+    config.also_on.enabled = true;
+    pool.close().await;
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let sources: Vec<Arc<dyn Source>> = vec![Fake::new("titles")];
+    let worker = tokio::spawn(also_on::run(pool, cx(config), sources, shutdown));
+    for _ in 0..200 {
+        if failures() > before {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    stop.send(true).unwrap();
+    worker.await.unwrap();
+    assert!(failures() > before, "{before} -> {}", failures());
+}
+
+/// A switch makes a final card that holds the source's rows due once, but not one too complex to
+/// parse (`too_complex`): it has no card to change, and only a re-extraction revives it.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_switch_leaves_a_card_too_complex_to_parse_final(pool: PgPool) {
+    use pinakes_core::also_on::SourceOptions;
+    if !needs_also_on(&["titles"]) {
+        return;
+    }
+    let config = |on: bool| {
+        let mut config = Config::default();
+        config.also_on.sources.insert(
+            "titles".into(),
+            SourceOptions {
+                enabled: Some(on),
+                ..Default::default()
+            },
+        );
+        config
+    };
+    also_on::configure(&pool, &config(true)).await.unwrap();
+    let mut ids = vec![];
+    for (n, last_error) in [None, Some("too_complex")].into_iter().enumerate() {
+        let uri = format!("https://www.netflix.com/title/8100567{n}");
+        let id = store::ensure_resource(&pool, &uri).await.unwrap();
+        sqlx::query("INSERT INTO resource_fact(resource_id,name,value,source,seen_at,expires_at) VALUES($1,'title','The Crown','titles',now(),now()+interval '1 day')")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query(
+            "UPDATE resource SET final=true,next_attempt_at='infinity',last_error=$2 WHERE id=$1",
+        )
+        .bind(&id)
+        .bind(last_error)
+        .execute(&pool)
+        .await
+        .unwrap();
+        ids.push(id);
+    }
+    also_on::configure(&pool, &config(false)).await.unwrap();
+    let mut states = vec![];
+    for id in &ids {
+        states.push(
+            sqlx::query_as::<_, (bool, bool)>(
+                "SELECT final,next_attempt_at<=now() FROM resource WHERE id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        );
+    }
+    assert_eq!(states, [(false, true), (true, false)]);
 }
 
 /// What a switched-off source gave a card itself (here the `titles` source's name for a Netflix

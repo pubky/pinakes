@@ -615,7 +615,10 @@ A read that cuts stops as soon as it reaches its cap, so a sender that stalls th
 When a MusicBrainz or Wikidata answer is over its cap, the also-on sources record only what the link's
 URL proves (a MusicBrainz page its MBID or ISRC, a Wikidata item its Q-id) and don't retry it.
 Wikidata items verified together that are over the cap together are read one by one, and a
-MusicBrainz page's card is read from the page.
+MusicBrainz page's card is read from the page. A MusicBrainz read besides the subject's own (another
+recording of a duplicate set, an ISRC's recordings, an original album), for an also-on source or a
+MusicBrainz ISRC page's card, over its cap leaves out only its part: it is logged at warn and counted in
+`pinakes_also_on_service_errors_total{service="musicbrainz",class="too_large"}`.
 
 ### HTML parsing
 
@@ -1502,14 +1505,16 @@ shows them at once. TMDB also counts as switched off while it has no credential;
 its credentials doesn't run, and its stored rows show until they expire.
 
 When a source is switched, the resources that its keys and keyed links name are regrouped. Cards that hold
-its keys or facts are due at once, final ones included, unless they are dead-lettered, so what it wrote into a
+its keys or facts are due at once, final ones included, unless they are dead-lettered or too complex to parse
+(`too_complex`, which only `pinakesd reextract` revives), so what it wrote into a
 card (a title's name and description, a type) changes as the queue reaches them; a final card is read once
 and is final again after. After a start, once the listeners serve, a final card that still holds what a
 switched-off source wrote is read once the same way, and a dead-lettered card, which no read reaches until a
 new reference, loses the name, description and stream that source wrote into it; a type it gave stays until
 the card is read again. Every hourly maintenance pass does the same. The step reads the cards only after a
-switch, or after such a card became final or dead-lettered; a failure is logged and the next pass or start
-tries again. A card records the findings it
+switch, or after such a card became final or dead-lettered, and once more at the next pass or start (so a
+card whose change committed while the first read ran is found); a failure is logged and the next pass or
+start tries again. A card records the findings it
 carries (`hinted_by`); one whose finding is off, expired or changed is read in full, so a 304 never keeps
 it.
 
@@ -2227,6 +2232,9 @@ setup, the alert rules (`ops/alerts.yml`) and the Grafana dashboard (`ops/grafan
 | `SearchIndexClosed`, `SearchIndexStalled` | warning | The [text index](#text-index) has not opened for 30 minutes (an unwritable `search.index_dir`, a failing build), or has not read its queue for 10 (counted from its open, so passes that fail from the start fire it too); the log says why. Text searches read Postgres alone, or miss newer changes. |
 | `TextSearchBusy` | warning | [Text index](#text-index): over ten text searches an instance answered 503 in ten minutes, for ten minutes; with a catalogue on, the searches without text that read catalogue cards take the same turns and count there too. Raise `limits.search_index_searches` on a host with more cores, or find what makes searches slow. |
 | `HeavySearchBusy` | warning | Over ten facet, trending or related searches an instance answered 503 in ten minutes, for ten minutes (`pinakes_search_heavy_busy_total`): every turn of `limits.search_heavy_searches` was taken for `limits.search_heavy_wait_ms`. Raise `limits.search_heavy_searches` (at most 8) or the wait, or find the client address that sends them (`reason="share"`: one address held half the turns). |
+| `CatalogueNeedsContact`, `CatalogueFirstImportStalled` | warning | `pinakesd catalogue status`: a catalogue that is on has had no importer for an hour (set `http.contact`, or switch it off), or has finished no import in two days (it waits for free disk, the large-import turn or `http.contact`; [an import that keeps waiting](#an-import-that-keeps-waiting)). |
+| `MapClustersBusy` | warning | Over ten map cluster counts answered 503 in ten minutes, for ten minutes: every turn was taken, a client held its share, or views too wide for their filter ran past `limits.map_cluster_timeout_ms` ([API](api.md#map-clusters)). |
+| `BackgroundLoopFailing`, `HintSweepFailing`, `MaintenanceStepFailing`, `OdblDumpFailing` | warning | A background loop keeps failing (`pinakes_background_failures_total{loop}`, `ops/README.md`); its warning log line names the error. A loop that has failed and finished no pass for 25 minutes (grouping, also-on, the hint passes, catalogue joins and extras, the search fold), an hourly hint sweep for an hour and a quarter, a [maintenance](#maintenance) step three passes in a row (two after a start), the [ODbL dump](#odbl-dump) for 25 minutes. |
 | `CatalogueCardsRejected`, `CatalogueCardsRemoved` | warning | [Importer rules](#importer-rules): a catalogue's runs rejected over a tenth of the cards they read in an hour (a dump format change, an importer bug: the debug log names the rejected cards), or removed over a tenth of the catalogue in a day (check upstream; a full import under half its cards fails instead). |
 
 A new key needs a restart.

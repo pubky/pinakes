@@ -72,8 +72,9 @@ came from a news sitemap. An item without a title makes no card.
 
 An RSS title, an Atom text of `type="text"` (the default) and a news sitemap title are plain text:
 what looks like markup in them stays as written (`Using <title> in HTML`). An RSS description and
-an Atom text of `type="html"` or `type="xhtml"` are HTML: their tags are taken out, an inline tag
-splitting no word (`H<sub>2</sub>O` is `H2O`). Both are read on one line.
+an Atom text of `type="html"`, `"text/html"`, `"xhtml"` or `"application/xhtml+xml"` are HTML: their
+tags are taken out, an inline tag splitting no word (`H<sub>2</sub>O` is `H2O`). Both are read on one
+line.
 
 An RSS item's image is the first of its child elements that is one of these:
 
