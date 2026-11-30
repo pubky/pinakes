@@ -1512,14 +1512,14 @@ async fn the_orphan_cleanup_marks_the_namers_after_its_deletes(pool: PgPool) {
 
 /// An orphan cleanup whose batch deadlocks twice stops there: it returns what it deleted
 /// (nothing here), not an error that would fail the whole hourly run, and the next run deletes
-/// the orphan. A writer holds the orphan's fact while the cleanup waits in the delete, then asks
-/// for the write order the cleanup holds (one cycle), then, while the cleanup's second try waits
-/// for the write order, for the recording hint's lock that try holds (another). The writer's
-/// connection looks for a deadlock only after a minute, so the cleanup is the one that finds
-/// each: its check runs a second after its wait began, and the writer closes each cycle within
-/// milliseconds of that wait (looked for every 5 ms).
+/// the orphan. Each try is held just before its delete (past its hint locks and the write order)
+/// while a writer that holds the orphan's fact waits for the write order; let go, the try's
+/// delete waits for the fact and closes the cycle. Its own deadlock check, a second after that
+/// wait began, finds it every time (the writer's looks only after a minute), however slow the
+/// host: no step races a timer.
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_orphan_cleanup_that_deadlocks_twice_stops_cleanly(pool: PgPool) {
+    use pinakes_core::locks::WRITE_ORDER;
     let orphan = store::ensure_resource(&pool, "https://example.org/deadlocked-orphan")
         .await
         .unwrap();
@@ -1533,6 +1533,41 @@ async fn an_orphan_cleanup_that_deadlocks_twice_stops_cleanly(pool: PgPool) {
         .execute(&pool)
         .await
         .unwrap();
+    // The cleanup's n-th delete of resources waits while advisory lock HELD+n is held.
+    const HELD: i64 = 7_390_000;
+    for statement in [
+        "CREATE SEQUENCE test_cleanup_try".to_owned(),
+        format!("CREATE FUNCTION test_hold_cleanup() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF current_setting('application_name')='held-cleanup' THEN PERFORM pg_advisory_xact_lock_shared({HELD}+nextval('test_cleanup_try')); END IF; RETURN NULL; END $$"),
+        "CREATE TRIGGER test_hold_cleanup BEFORE DELETE ON resource FOR EACH STATEMENT EXECUTE FUNCTION test_hold_cleanup()".to_owned(),
+    ] {
+        sqlx::query(&statement).execute(&pool).await.unwrap();
+    }
+    let holder = common::one_connection(&pool).await;
+    sqlx::query("SELECT pg_advisory_lock($1),pg_advisory_lock($2)")
+        .bind(HELD + 1)
+        .bind(HELD + 2)
+        .execute(&holder)
+        .await
+        .unwrap();
+    // Until advisory lock `key` has a waiter in this database.
+    let waits_for = |key: i64, what: &'static str| {
+        let pool = pool.clone();
+        async move {
+            tokio::time::timeout(Duration::from_secs(20), async {
+                while sqlx::query_scalar::<_, i64>("SELECT count(*) FROM pg_locks l JOIN pg_database d ON d.oid=l.database WHERE d.datname=current_database() AND l.locktype='advisory' AND NOT l.granted AND ((l.classid::bigint<<32)|l.objid::bigint)=$1")
+                    .bind(key)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+                    == 0
+                {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            })
+            .await
+            .unwrap_or_else(|_| panic!("{what} never waited"));
+        }
+    };
     let patient = common::deadlock_check_after(&pool, "60s").await;
     let mut writer = patient.begin().await.unwrap();
     sqlx::query("SELECT 1 FROM resource_fact WHERE resource_id=$1 FOR UPDATE")
@@ -1540,41 +1575,46 @@ async fn an_orphan_cleanup_that_deadlocks_twice_stops_cleanly(pool: PgPool) {
         .execute(&mut *writer)
         .await
         .unwrap();
-    let deleting = {
-        let pool = pool.clone();
-        tokio::spawn(async move { changes::delete_orphans(&pool, 7).await })
-    };
-    common::lock_waiters_reach(&pool, 1, "the cleanup").await;
-    for (lock, key, what) in [
-        (
-            "SELECT pg_advisory_xact_lock_shared($1)",
-            pinakes_core::locks::WRITE_ORDER,
-            "the cleanup's second try",
-        ),
-        (
-            "SELECT pg_advisory_xact_lock($1)",
-            pinakes_core::locks::SAME_RECORDING,
-            "",
-        ),
+    let cleanup = common::named_connection(&pool, "held-cleanup").await;
+    let deleting = tokio::spawn(async move { changes::delete_orphans(&cleanup, 7).await });
+    for (n, what) in [
+        (1, "the cleanup's first try"),
+        (2, "the cleanup's second try"),
     ] {
-        tokio::time::timeout(
-            Duration::from_secs(20),
-            sqlx::query(lock).bind(key).execute(&mut *writer),
-        )
-        .await
-        .expect("the cleanup's deadlock check frees the writer")
-        .unwrap();
-        if !what.is_empty() {
-            common::lock_waiters_reach(&pool, 1, what).await;
-        }
+        waits_for(HELD + n, what).await;
+        // The writer waits for the write order the held try holds (a session lock, so it can
+        // give it back for the next try and keep the fact).
+        let asking = tokio::spawn(async move {
+            sqlx::query("SELECT pg_advisory_lock_shared($1)")
+                .bind(WRITE_ORDER)
+                .execute(&mut *writer)
+                .await
+                .unwrap();
+            writer
+        });
+        waits_for(WRITE_ORDER, "the writer").await;
+        sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(HELD + n)
+            .execute(&holder)
+            .await
+            .unwrap();
+        writer = tokio::time::timeout(Duration::from_secs(20), asking)
+            .await
+            .expect("the try's deadlock check frees the writer")
+            .unwrap();
+        sqlx::query("SELECT pg_advisory_unlock_shared($1)")
+            .bind(WRITE_ORDER)
+            .execute(&mut *writer)
+            .await
+            .unwrap();
     }
-    writer.commit().await.unwrap();
     let deleted = tokio::time::timeout(Duration::from_secs(20), deleting)
         .await
         .expect("the cleanup ends")
         .unwrap()
         .expect("two deadlocks are no error");
     assert_eq!(deleted, 0);
+    writer.commit().await.unwrap();
     assert_eq!(changes::delete_orphans(&pool, 7).await.unwrap(), 1);
 }
 

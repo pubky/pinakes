@@ -247,7 +247,7 @@ resolver limits apply to pubky and to each card route.
 
 | Limit | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `request_timeout_secs` | `30` | 8–600 | Seconds a request may take on either listener before it is answered 504. An MCP tool call has two seconds less for all its reads together. |
+| `request_timeout_secs` | `30` | 8–600 | Seconds a request may take on either listener before it is answered 504. An MCP tool call has two seconds less for all its reads together. A search answered 504, or whose client left, still runs to its end on its own connection (each statement within the pool's 5 s), holding its turn. |
 | `shutdown_grace_secs` | `30` | 1–600 | Seconds a stopping daemon gives open requests, running jobs and background passes. |
 | `reach_timeout_secs` | `5` | 1–60 | Nexus reach deadline per search, and for all of an MCP `social` call's Nexus reads (seconds). Must be more than two seconds below `request_timeout_secs`. |
 | `reach_cost` | `6` | 2–100 | Budget units a search costs for each of `reach` and `boost`. |
@@ -342,8 +342,8 @@ resolver limits apply to pubky and to each card route.
 
 ## Database
 
-Supported: PostgreSQL 16 (tested in CI; 17 tested once manually; 18 expected to work, untested)
-with PostGIS 3.4+ and `pg_trgm`. The daemon opens at most 20
+Supported: PostgreSQL 16 (tested in CI; 17 passes the full test suite, run by hand; 18 expected to
+work, untested) with PostGIS 3.4+ and `pg_trgm`. The daemon opens at most 20
 connections for its workers and background passes and at most 10 for the API, whose statements
 time out after five seconds.
 
@@ -934,9 +934,10 @@ run whose batch hit a database deadlock twice (logged), are left for the next ru
 | A venue of a card or an occurrence | As long as something names it |
 
 A child or venue whose holder is deleted, and a venue its card or occurrence stops naming, keeps the
-full grace counted from its creation, never the preview grace. A card or occurrence never names a
-deleted venue: the database refuses it. A reading that records an event's venue holds the venue for
-the event's save (its grace counted again from then), so the cleanup does not delete it in between.
+full grace, never the preview grace: counted from its creation, or for a venue from the last reading
+that recorded it, whichever is later. A card or occurrence never names a deleted venue: the database
+refuses it. A reading that records an event's venue holds the venue for the event's save (its grace
+counted again from then), so the cleanup does not delete it in between.
 With `limits.grace_days` 0 nothing holds it: a save whose venue the cleanup deleted meanwhile fails
 like any failed save and is retried, and the next reading records the venue again.
 

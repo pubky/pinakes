@@ -94,8 +94,8 @@ a backup. [How Pinakes works](docs/design.md) explains every step and its rules.
 You need:
 
 - Rust 1.98.1 (`rust-toolchain.toml` selects it);
-- PostgreSQL 16 (tested in CI; 17 tested once manually; 18 expected to work, untested) with
-  PostGIS 3.4 or newer and `pg_trgm`. On Ubuntu, install
+- PostgreSQL 16 (tested in CI; 17 passes the full test suite, run by hand; 18 expected to work,
+  untested) with PostGIS 3.4 or newer and `pg_trgm`. On Ubuntu, install
   `postgresql-16 postgresql-16-postgis-3 postgresql-contrib-16`, from the
   [PGDG repository](https://www.postgresql.org/download/linux/ubuntu/) if your distribution lacks
   version 16;
@@ -182,7 +182,9 @@ replace the file's value. The [API-key guide](docs/api-keys.md) explains each cr
 ## Test
 
 ```sh
-# The role needs CREATEDB and permission to create the PostGIS extension.
+# The role needs CREATEDB and permission to create the PostGIS extension, and may set
+# deadlock_timeout (a superuser, or granted SET ON PARAMETER deadlock_timeout): the deadlock
+# tests set it on their connections.
 export DATABASE_URL='postgresql:///postgres?host=/var/run/postgresql'
 scripts/test
 ```

@@ -80,7 +80,10 @@ pub(crate) const CLAIMABLE: &str = concat!(
 /// `resource_claim_order_idx`, up to the batch, and the batch is the first of those: read for
 /// all routes at once, every due row of them would be sorted on each claim. Each route locks up to
 /// a batch of rows; those not taken are free again when the statement ends, and a claim running
-/// beside it meanwhile skips them.
+/// beside it meanwhile skips them. A link never read that waits out a retry sorts before every
+/// refresh, but its due time is checked on its index entry: a read in claim order passes such
+/// rows in the index alone (60,000 of them before 20,000 due refreshes: about 1,500 pages, 10 to
+/// 20 ms on PostgreSQL 16).
 static CLAIM: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
     format!(
         "UPDATE resource SET lease_until=now()+$2*interval '1 second', generation=generation+1 \
@@ -2431,7 +2434,8 @@ mod tests {
     /// (`resource_claim_order_idx` cannot bound `next_attempt_at`), so it reads by due time
     /// (`resource_queue_idx`). 20,000 `web` rows due tomorrow, 3 due now; the pages its scans of
     /// `resource` read themselves (their subplans' set aside) are counted: about 300 in claim
-    /// order, a few by due time.
+    /// order, a few by due time. The plan is the planner's choice: CI runs PostgreSQL 16
+    /// (`scripts/ci/setup-postgres`), and 17 chooses the same.
     #[sqlx::test(migrations = "../../migrations")]
     async fn a_claim_with_few_rows_due_reads_few_rows(pool: PgPool) {
         fn blocks(plan: &serde_json::Value) -> f64 {
@@ -2523,7 +2527,8 @@ mod tests {
     /// whose derivation has ended (500 nothing references, 500 referenced through an alias
     /// alone). `work_mem` is at its smallest, as it is next to a production table: the
     /// references do not fit a hash the planner could build in one pass, so its plan is the
-    /// probe each row gets.
+    /// probe each row gets. The plan is the planner's choice: CI runs PostgreSQL 16
+    /// (`scripts/ci/setup-postgres`), and 17 chooses the same.
     #[sqlx::test(migrations = "../../migrations")]
     async fn the_reference_probe_reads_an_index(pool: PgPool) {
         // Seeded on one connection without triggers: what they keep up (grouping, scores) plays

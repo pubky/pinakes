@@ -791,16 +791,38 @@ impl SessionLock {
     }
     pub async fn release(self) {
         let mut connection = self.connection.lock().await;
-        let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+        let unlocked = sqlx::query_scalar::<_, bool>("SELECT pg_advisory_unlock($1)")
             .bind(self.key)
-            .execute(&mut *connection)
+            .fetch_one(&mut *connection)
             .await;
+        #[cfg(test)]
+        if matches!(unlocked, Ok(true)) {
+            released::count(self.key);
+        }
+        let _ = unlocked;
         drop(connection);
         // The last holder closes the connection; a check still holding a clone drops it later,
         // which closes it too.
         if let Ok(connection) = Arc::try_unwrap(self.connection) {
             let _ = connection.into_inner().close().await;
         }
+    }
+}
+/// For tests: the session locks this thread gave back by their key ([`SessionLock::release`]), so
+/// a test can tell a lock given back from one left to its connection's close, which the server
+/// sees a moment later.
+#[cfg(test)]
+pub(crate) mod released {
+    use std::{cell::RefCell, collections::HashMap};
+    thread_local! {
+        static RELEASED: RefCell<HashMap<i64, usize>> = RefCell::default();
+    }
+    pub(super) fn count(key: i64) {
+        RELEASED.with(|r| *r.borrow_mut().entry(key).or_default() += 1);
+    }
+    /// The locks of `key` this thread has given back so far.
+    pub(crate) fn of(key: i64) -> usize {
+        RELEASED.with(|r| r.borrow().get(&key).copied().unwrap_or(0))
     }
 }
 /// One check of a lock's session ([`SessionLock::check`]).
@@ -1138,6 +1160,26 @@ async fn large_import_under_way(
 /// plan one, wait for the large-import turn and the free disk it needs, run it to its end and
 /// record it. A failure leaves the run and its cursor for the next step.
 pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
+    // The large-import turn, while this step holds it. Every way out gives it back, awaited: a
+    // lock left to its dropped connection ends only when the server sees the connection close,
+    // so the next step (another region's import, another catalogue) could find it still taken.
+    let mut large = None;
+    let next = step_holding(importer, ctx, &mut large).await;
+    if let Some(lock) = large.take() {
+        // Bounded: a lock whose session stopped answering (`turn_lost`) is left to its
+        // connection's close.
+        let _ = tokio::time::timeout(RELEASE_WAIT, lock.release()).await;
+    }
+    next
+}
+/// The longest a step waits to give the large-import turn back.
+const RELEASE_WAIT: Duration = Duration::from_secs(5);
+/// [`step`], with the large-import turn in `large` while it holds it.
+async fn step_holding(
+    importer: &dyn Importer,
+    ctx: &Context,
+    large: &mut Option<SessionLock>,
+) -> Result<Next> {
     let catalogue = importer.catalogue();
     let pool = &ctx.pool;
     let state = store::ensure_state(pool, catalogue).await?;
@@ -1157,7 +1199,6 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
     };
     // One large full import at a time: the lock while one runs, and the state rows for one that
     // was cut off and has not finished.
-    let mut large = None;
     if run == Run::Import && catalogue.large() {
         let Some(lock) = SessionLock::try_take(pool, crate::locks::CATALOGUE_LARGE_IMPORT).await?
         else {
@@ -1165,13 +1206,12 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
             set_waiting(pool, catalogue, &why).await?;
             return Ok(Next::Wait(ctx.pace.turn));
         };
+        *large = Some(lock);
         if let Some(other) = large_import_under_way(pool, catalogue, resumed.is_some()).await? {
-            lock.release().await;
             let why = format!("{other}'s full import is under way and has not finished; {TURN}");
             set_waiting(pool, catalogue, &why).await?;
             return Ok(Next::Wait(ctx.pace.turn));
         }
-        large = Some(lock);
     }
     let dir = ctx.config.catalogues.work_dir(catalogue);
     let disk = || Failure::new("disk").at(dir.display().to_string());
@@ -1187,7 +1227,7 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
             gigabytes(free)
         );
         set_waiting(pool, catalogue, &why).await?;
-        if let Some(lock) = large {
+        if let Some(lock) = large.take() {
             lock.release().await;
         }
         return Ok(Next::Wait(ctx.pace.disk));
@@ -1278,15 +1318,12 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
                 generation_cards: job.state.generation_cards,
                 phase: job.state.phase.clone(),
             });
-            return abandon(
-                pool, catalogue, run, job.asked, position, before, large, error,
-            )
-            .await;
+            return abandon(pool, catalogue, run, job.asked, position, before, error).await;
         }
         Err(error) => match error.downcast::<Waits>() {
             Ok(Waits(why)) => {
                 set_waiting(pool, catalogue, &why).await?;
-                if let Some(lock) = large {
+                if let Some(lock) = large.take() {
                     lock.release().await;
                 }
                 return Ok(Next::Wait(ctx.pace.disk));
@@ -1326,10 +1363,7 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
         if let Err(error) = job.check_shrink().await {
             if error.is::<Abandoned>() {
                 let position = job.position.take();
-                return abandon(
-                    pool, catalogue, run, job.asked, position, None, large, error,
-                )
-                .await;
+                return abandon(pool, catalogue, run, job.asked, position, None, error).await;
             }
             return Err(error);
         }
@@ -1351,7 +1385,7 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
     .bind(&scope)
     .execute(pool)
     .await?;
-    if let Some(lock) = large {
+    if let Some(lock) = large.take() {
         lock.release().await;
     }
     info_or_debug!(
@@ -1368,13 +1402,12 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
     Ok(Next::Again)
 }
 /// End a run that was abandoned ([`Abandoned`]: what it read can't be applied) or that found its
-/// version refused before ([`StillRefused`]): its run, cursor and `waiting` are cleared, the
-/// large-import turn is freed, and `position` (the importer's, with its refusal) is kept. A full
+/// version refused before ([`StillRefused`]): its run, cursor and `waiting` are cleared (the
+/// step then frees the large-import turn), and `position` (the importer's, with its refusal) is kept. A full
 /// import abandoned answers its request only when it was the import asked for (`asked`): a
 /// request made while it ran stands. `before` (a run that read nothing) puts back the generation,
 /// its count and the phase the step began with. `error` is returned for the task to record (a
 /// [`StillRefused`] is recorded as no failure).
-#[allow(clippy::too_many_arguments)]
 async fn abandon(
     pool: &PgPool,
     catalogue: Catalogue,
@@ -1382,7 +1415,6 @@ async fn abandon(
     asked: bool,
     position: Option<serde_json::Value>,
     before: Option<Before>,
-    large: Option<SessionLock>,
     error: anyhow::Error,
 ) -> Result<Next> {
     let (generation, generation_cards, phase) = match before {
@@ -1401,9 +1433,6 @@ async fn abandon(
         .bind(phase)
         .execute(pool)
         .await?;
-    if let Some(lock) = large {
-        lock.release().await;
-    }
     if error.is::<Abandoned>() {
         tracing::info!(
             catalogue = catalogue.name(),
@@ -1725,6 +1754,21 @@ pub async fn record_failure(pool: &PgPool, catalogue: Catalogue, error: &str) ->
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A wait's reason is cut to the 1 KiB the state row holds, at a character's edge: a long one
+    /// (a path, a version list) is stored, not refused.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_long_wait_reason_is_cut_to_what_the_state_holds(pool: PgPool) {
+        set_waiting(&pool, Catalogue::Wikidata, &"é".repeat(600))
+            .await
+            .unwrap();
+        let waiting: String =
+            sqlx::query_scalar("SELECT waiting FROM catalogue_state WHERE catalogue='wikidata'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(waiting, "é".repeat(512));
+    }
 
     /// A wait keeps its start in the state row: through failed steps between its waits (a disk
     /// wait broken by failures still reaches the alert's hours) and for a task started again (a

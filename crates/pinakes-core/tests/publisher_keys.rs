@@ -36,9 +36,10 @@ fn recorded_fixtures_hold_no_publisher_keys() {
     );
 }
 
-/// Every shape is found in plain and gzip files without its value being printed, `--write`
-/// leaves the text around it, `--stdin` scrubs the same way, and an adapter body is renamed to
-/// its new SHA-256 with its `responses.json` row.
+/// Every shape is found in plain, gzip and bzip2 files without its value being printed, `--write`
+/// leaves the text around it (a compressed body written back compressed), `--stdin` scrubs the
+/// same way, and an adapter body is renamed to its new SHA-256 with its `responses.json` row. A
+/// body compressed another way is refused, never scanned as its compressed bytes.
 #[test]
 fn every_publisher_key_shape_is_found_and_replaced() {
     use sha2::Digest;
@@ -101,6 +102,9 @@ fn every_publisher_key_shape_is_found_and_replaced() {
     let row = serde_json::json!([{"uri": "https://example.org/", "path": format!("{digest}.gz"),
         "sha256": digest, "blake3": "0", "bytes": page.len()}]);
     fs::write(adapters.join("responses.json"), row.to_string()).unwrap();
+    let mut bz = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::best());
+    bz.write_all(page.as_bytes()).unwrap();
+    fs::write(temp.join("dump.json.bz2"), bz.finish().unwrap()).unwrap();
 
     let named = format!("{:x}", sha2::Sha256::digest(page.as_bytes()));
     fs::write(
@@ -113,6 +117,7 @@ fn every_publisher_key_shape_is_found_and_replaced() {
     let report = String::from_utf8_lossy(&check.stdout).into_owned()
         + &String::from_utf8_lossy(&check.stderr);
     assert!(report.contains("page.html") && report.contains(&format!("{digest}.gz")));
+    assert!(report.contains("dump.json.bz2"), "{report}");
     for name in [
         "google_api_key",
         "aws_key_id",
@@ -140,6 +145,16 @@ fn every_publisher_key_shape_is_found_and_replaced() {
     for value in &values {
         assert!(!scrubbed.contains(value.as_str()), "{value} kept");
     }
+    let mut unpacked = String::new();
+    std::io::Read::read_to_string(
+        &mut bzip2::read::BzDecoder::new(fs::File::open(temp.join("dump.json.bz2")).unwrap()),
+        &mut unpacked,
+    )
+    .unwrap();
+    assert_eq!(
+        unpacked, scrubbed,
+        "the bzip2 body is scrubbed and stays bzip2"
+    );
     for kept in [
         "staticmap?center=1,2&amp;key=REDACTED\"",
         "X-Amz-Credential=REDACTED%2F20261016%2Fus-east-1&X-Amz-Signature=REDACTED\n",
@@ -188,6 +203,13 @@ fn every_publisher_key_shape_is_found_and_replaced() {
     assert_eq!(rows[0]["sha256"], new);
     assert_eq!(rows[0]["bytes"], scrubbed.len());
     assert!(rows[0].get("blake3").is_none());
+    // A body compressed another way is refused, by name.
+    let other = temp.join("other");
+    fs::create_dir_all(&other).unwrap();
+    fs::write(other.join("dump.json.xz"), b"\xfd7zXZ\0").unwrap();
+    let refused = run(&["--check", other.to_str().unwrap()], None);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("dump.json.xz"));
     fs::remove_dir_all(temp).unwrap();
 }
 

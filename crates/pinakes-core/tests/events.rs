@@ -1025,6 +1025,74 @@ async fn event_units_pagination_occurrence_route_and_venue(pool: PgPool) {
             .unwrap();
     assert_eq!(kinds, [("tag".to_owned(), 3)]);
 }
+/// A reading that records a geocoded venue holds it for the event's save: a venue row whose
+/// orphan time is past the grace (no reading named it for a month) has its grace counted again
+/// from this reading, so the cleanup between the reading and the save keeps it.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_geocoded_venue_is_held_for_the_event_s_save(pool: PgPool) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/search",
+        get(|| async {
+            axum::Json(json!([{"osm_type":"node","osm_id":123,"lat":"46.0051","lon":"8.9528","category":"amenity","type":"cafe","name":"Plan B","namedetails":{"name":"Plan B"},"address":{"road":"Via Nassa","house_number":"5","city":"Lugano","postcode":"6900","country_code":"ch"}}]))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = pinakes_core::event::service::EventService {
+        pool: pool.clone(),
+        config: EventConfig::default(),
+        osm: Arc::new(
+            OsmResolver::new(
+                pool.clone(),
+                OsmConfig {
+                    nominatim_url: format!("http://{addr}").into(),
+                    requests_per_second: 1000.0,
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        ),
+    };
+    let reading = |uri: &str| {
+        let mut doc = ResourceMeta::new(uri, "jsonld", 3600);
+        page::jsonld(
+            &mut doc,
+            &json!({"@type":"Event","name":"Meetup","startDate":"2026-12-20T18:00:00","location":{"@type":"Place","name":"Plan B","address":{"streetAddress":"Via Nassa 5","addressLocality":"Lugano","postalCode":"6900","addressCountry":"CH"}}}),
+            &uri.parse().unwrap(),
+        );
+        doc
+    };
+    let uri = "https://example.org/held-venue-event";
+    let mut first = reading(uri);
+    service.venue(&mut first).await.unwrap();
+    let venue = first.event.venue.unwrap().resource_id.unwrap();
+    // Nothing named the venue for a month: past the grace.
+    sqlx::query("UPDATE resource SET created_at=now()-interval '30 days',orphaned_at=now()-interval '30 days' WHERE id=$1")
+        .bind(&venue)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut doc = reading(uri);
+    service.venue(&mut doc).await.unwrap();
+    assert_eq!(
+        doc.event.venue.as_ref().unwrap().resource_id.as_deref(),
+        Some(venue.as_str())
+    );
+    let recent: bool = sqlx::query_scalar(
+        "SELECT orphaned_at>now()-interval '1 minute' FROM resource WHERE id=$1",
+    )
+    .bind(&venue)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(recent, "the reading counts the venue's grace again");
+    store::cleanup(&pool, 7, 24).await.unwrap();
+    let id = store::ensure_resource(&pool, uri).await.unwrap();
+    store::save_document(&pool, &id, 0, &doc).await.unwrap();
+    server.abort();
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn venue_geocoding_single_match_threshold_and_osm_storage_boundary(pool: PgPool) {
     let hits = Arc::new(AtomicUsize::new(0));
