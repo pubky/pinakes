@@ -267,3 +267,45 @@ async fn only_a_search_that_found_no_plain_read_gets_its_units_back(pool: PgPool
     lock.rollback().await.unwrap();
     assert_eq!((first, second), (503, 429));
 }
+
+/// A page whose best ranked resources first are read slowly and miss (here a score updated after
+/// the page's instant with `limits.search_prefix_late` 0, read behind a 1.5 s lock on
+/// `resource_score`) still gets its whole `limits.search_heavy_wait_ms` for a plain read: the
+/// wait starts at its first wait, not before its reads. Every plain read is taken until 2.5 s;
+/// with a 2 s wait from the miss it answers, with one from the search's start it could not.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_slow_prefix_miss_still_gets_its_whole_plain_wait(pool: PgPool) {
+    let _counted = COUNTED.lock().await;
+    let id = pinakes_core::store::ensure_resource(&pool, "https://late.example/")
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO resource_score(resource_id,score,updated_at,newest_at) VALUES($1,1,now()+interval '1 day',now())")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut config = Config::from_value(json!({"api": {"requests_per_minute": 10_000}, "limits": {
+        "search_plain_reads": 1,
+        "search_heavy_wait_ms": 2000,
+        "search_prefix_late": 0,
+    }}))
+    .unwrap();
+    config.catalogues.enabled = false;
+    let state = AppState::new(pool.clone(), config).unwrap();
+    let plain = state.hold_plain_read().unwrap();
+    let app = api::router(state);
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE resource_score IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let freed = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        lock.rollback().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        drop(plain);
+    });
+    let answer = status_of(&app, "/v1/search").await;
+    freed.await.unwrap();
+    assert_eq!(answer.0, 200, "{answer:?}");
+}

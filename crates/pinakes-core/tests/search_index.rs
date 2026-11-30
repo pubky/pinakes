@@ -868,18 +868,19 @@ async fn one_character_inside_names_is_read_by_postgres(pool: PgPool) {
     assert_eq!(status_of(&app, "/v1/search?q=%E2%82%AC").await.0, 200);
 }
 
-/// A text the index leaves to Postgres keeps its text turn for the read, and a heavy one (here
-/// with a facet) waits for its heavy turn no longer than that turn's budget, which the read needs:
-/// with every heavy turn taken it answers 503 within the 300 ms budget, not after the 2 s heavy
-/// wait.
+/// Every search takes its turns in one order, heavy then text, so no two hold each other's: with
+/// every heavy turn taken, a heavy search with one character of text (which keeps a text turn for
+/// its Postgres read) and a heavy search without text (which reads catalogue cards under a text
+/// turn) both wait for a heavy turn holding no text turn, so a plain text search still runs; once
+/// the heavy turn is free, both answer.
 #[sqlx::test(migrations = "../../migrations")]
-async fn a_held_text_turn_bounds_the_wait_for_a_heavy_turn(pool: PgPool) {
+async fn every_search_takes_its_heavy_turn_before_a_text_turn(pool: PgPool) {
     let _counted = BUSY_COUNTED.lock().await;
     card(&pool, 1, "Price € list", "A page.", "money", 1).await;
     let index = SearchIndex::in_memory();
     let config = Config::from_value(serde_json::json!({"limits": {
         "search_heavy_searches": 1,
-        "search_heavy_wait_ms": 2000,
+        "search_heavy_wait_ms": 8000,
     }}))
     .unwrap();
     let mut state = AppState::new(pool.clone(), config).unwrap();
@@ -887,13 +888,53 @@ async fn a_held_text_turn_bounds_the_wait_for_a_heavy_turn(pool: PgPool) {
     let held = state.hold_heavy_search().unwrap();
     let app = api::router(state);
     common::get(&app, "/v1/search?q=price").await;
-    index.set_bounds(1, Duration::from_millis(300));
-    let started = std::time::Instant::now();
-    let (status, retry) = status_of(&app, "/v1/search?q=%E2%82%AC&facet=type").await;
-    let waited = started.elapsed();
-    assert_eq!((status, retry.as_deref()), (503, Some("1")));
-    assert!(waited < Duration::from_millis(1500), "{waited:?}");
+    index.set_bounds(1, Duration::from_secs(2));
+    let heavy = |peer: &'static str, path: &'static str| {
+        let app = app.clone();
+        tokio::spawn(async move { common::get_from(&app, peer, path).await.0 })
+    };
+    let one_character = heavy("127.0.0.4:1", "/v1/search?q=%E2%82%AC&facet=type");
+    let without_text = heavy("127.0.0.5:1", "/v1/search?facet=type");
+    // Both wait for the heavy turn.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!one_character.is_finished() && !without_text.is_finished());
+    assert_eq!(status_of(&app, "/v1/search?q=price").await.0, 200);
     drop(held);
+    assert_eq!(one_character.await.unwrap(), 200);
+    assert_eq!(without_text.await.unwrap(), 200);
+}
+
+/// A text search that found no heavy turn after the text index read its candidates is charged in
+/// full; one with one character of text (it takes its heavy turn before any read) and one
+/// without text get their heavy units back. A 12-unit search within a 14-unit budget: one busy
+/// answer and 429, or two busy answers in a row.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_busy_text_search_after_its_index_read_costs_in_full(pool: PgPool) {
+    let _counted = BUSY_COUNTED.lock().await;
+    card(&pool, 1, "Price € list", "A page.", "money", 1).await;
+    let index = SearchIndex::in_memory();
+    let facets = "facet=type,tags,host,category";
+    for (path, answers) in [
+        (format!("/v1/search?q=price&{facets}"), [503, 429]),
+        (format!("/v1/search?q=%E2%82%AC&{facets}"), [503, 503]),
+        (format!("/v1/search?{facets}"), [503, 503]),
+    ] {
+        let config = Config::from_value(serde_json::json!({
+            "api": {"requests_per_minute": 14},
+            "limits": {"facet_cost": 3, "search_heavy_searches": 1, "search_heavy_wait_ms": 100},
+        }))
+        .unwrap();
+        let mut state = AppState::new(pool.clone(), config).unwrap();
+        state.search_index = index.clone();
+        let held = state.hold_heavy_search().unwrap();
+        let app = api::router(state);
+        let mut got = vec![];
+        for _ in 0..2 {
+            got.push(status_of(&app, &path).await.0);
+        }
+        assert_eq!(got, answers, "{path}");
+        drop(held);
+    }
 }
 
 /// A text the index leaves to Postgres keeps its turn for the Postgres read, which stops with the

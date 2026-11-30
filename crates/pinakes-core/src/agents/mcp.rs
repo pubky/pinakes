@@ -102,7 +102,7 @@ impl Failure {
             400 => "fix the argument the error names",
             404 => "unknown here: nobody referenced it on Pubky, or it has not been read; try `card` with resolve: true, or `search` by q or key",
             429 => "over a per-IP limit: wait `retry_after_s` seconds (a minute when absent), then ask fewer, larger questions",
-            503 if self.error.contains("search ran past its time") => "the search's read ran past its time (a wide filter over many links): narrow its filters before asking again, or wait `retry_after_s` seconds",
+            503 if self.error.contains("search ran past its time") => "the search's read ran past its time (it matched many links): narrow the search (a filter, or a tighter one) before asking again, or wait `retry_after_s` seconds",
             503 if self.error.contains("search is busy") => "the instance's searches of this kind are all taken (a text search, one with `facet`, `sort=trending` or `related`, or a filtered one Postgres reads whole): wait `retry_after_s` seconds and ask again, or ask without `facet`, `sort=trending` or `related`",
             503 => "not available for now (the instance's new previews for this hour are taken): wait `retry_after_s` seconds; a link the index knows still reads",
             501 => "this instance does not serve that: for `wot_2`, use `following` or `friends`",
@@ -1628,7 +1628,7 @@ mod tests {
         );
         assert!(hint.contains("previews"), "{hint}");
         // A busy search is told it is a busy search, not a preview's; one that ran past its time
-        // is told to narrow its filters.
+        // is told to narrow the search.
         for error in [
             "search is busy, try again shortly",
             "text search is busy, try again shortly",
@@ -1652,7 +1652,7 @@ mod tests {
                 "{error}: {hint}"
             );
             assert_eq!(
-                hint.contains("narrow its filters"),
+                hint.contains("narrow the search"),
                 error == crate::api::SEARCH_RAN_PAST,
                 "{error}: {hint}"
             );

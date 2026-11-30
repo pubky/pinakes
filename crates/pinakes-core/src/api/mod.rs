@@ -2972,11 +2972,24 @@ async fn within_turn<T>(
         None => Some(read.await),
     }
 }
+/// One of `turns` for `client`, waited for until the search's waits for its turns end
+/// (`until`, set at its first wait to `wait` from then).
+async fn take_turn(
+    turns: &Arc<crate::search_index::Turns>,
+    client: Option<std::net::IpAddr>,
+    until: &mut Option<tokio::time::Instant>,
+    wait: Duration,
+) -> Result<crate::search_index::Turn, &'static str> {
+    let deadline = *until.get_or_insert_with(|| tokio::time::Instant::now() + wait);
+    turns.take(client, deadline).await
+}
 /// The 503 of a search with no free turn (a heavy search's, a plain read's): asked again a second
 /// later, one is likely free. It read nothing ([`not_run`]).
 fn search_busy() -> Response {
-    not_run(busy_search("search is busy, try again shortly"))
+    not_run(busy_search(SEARCH_BUSY))
 }
+/// The message of a search's 503 for want of a turn.
+const SEARCH_BUSY: &str = "search is busy, try again shortly";
 /// The 503 of a search whose read ran past the pool's statement timeout ([`search_timed_out`]):
 /// asked again as it is, it likely runs as long. It read, so its units stay spent.
 fn search_ran_past() -> Response {
@@ -2984,7 +2997,7 @@ fn search_ran_past() -> Response {
 }
 /// The message of [`search_ran_past`]'s 503.
 pub(crate) const SEARCH_RAN_PAST: &str =
-    "search ran past its time: narrow its filters, or try again shortly";
+    "search ran past its time: narrow the search, or try again shortly";
 /// A search's 503 with `message` and `Retry-After: 1`.
 fn busy_search(message: &str) -> Response {
     let mut response = ApiError(StatusCode::SERVICE_UNAVAILABLE, message.into()).into_response();
@@ -3690,9 +3703,21 @@ async fn search_in_turn(
     let sort = effective_sort(&q);
     let trending = sort == Some("trending");
     // A heavy search: facets, which count the whole matching set; trending, which counts every
-    // reference in its window; related. It takes its turn once the text index has given its
-    // candidates (below), so it never holds one while it waits for the index.
+    // reference in its window; related. It takes one of `limits.search_heavy_searches` turns for
+    // the rest of the request, so such searches never hold the whole API pool: with none free
+    // within `limits.search_heavy_wait_ms` (or its client past its share while others wait) it
+    // answers 503. Every search takes its turns in one order, heavy then text: a text search
+    // whose text turn is released after the index stage takes its heavy turn then, so it holds
+    // none while it waits for the index; one that keeps its text turn for its Postgres read (one
+    // character, which the index leaves to Postgres) takes its heavy turn first.
     let heavy = trending || q.related.is_some() || facets_asked(q.facet.as_deref())?.any();
+    // A search's waits for its turns (heavy, plain read) end together: at most
+    // `limits.search_heavy_wait_ms` from its first wait (set there).
+    let mut turns_wait_until: Option<tokio::time::Instant> = None;
+    let turns_wait = Duration::from_millis(state.config.search.heavy_wait_ms);
+    let client_ip = client.as_ref().map(|axum::Extension(ClientAddr(ip))| *ip);
+    // Held to the end of the search (a binding, not `_`).
+    let mut _heavy_turn = None;
     // `related`: the resource's root (an alias reads as it).
     let related: Option<String> = match &q.related {
         Some(id) => Some(
@@ -3740,6 +3765,23 @@ async fn search_in_turn(
         .map(str::to_owned)
         .collect();
     let cards_allowed = !catalogues.is_empty() && catalogue_cards_allowed(&q, sort);
+    if heavy && text_route.is_some_and(|t| t.trim().chars().count() == 1) {
+        // It read nothing yet: a busy answer gives its heavy units back.
+        match take_turn(
+            &state.heavy_searches,
+            client_ip,
+            &mut turns_wait_until,
+            turns_wait,
+        )
+        .await
+        {
+            Ok(turn) => _heavy_turn = Some(turn),
+            Err(reason) => {
+                crate::telemetry::search_heavy_busy(reason);
+                return Ok(search_busy());
+            }
+        }
+    }
     // Held to the end of the search (a binding, not `_`, so it is not dropped at once).
     let mut _postgres_turn = None;
     // The end of that turn's budget: the Postgres read it holds the turn for stops there.
@@ -3790,30 +3832,28 @@ async fn search_in_turn(
         }
         None => None,
     };
-    // A heavy search takes one of `limits.search_heavy_searches` turns for the rest of the
-    // request, so such searches never hold the whole API pool: with none free within
-    // `limits.search_heavy_wait_ms` (or its client past its share while others wait) it answers
-    // 503. That wait and a plain read's below share one deadline, so a search waits at most that
-    // long for its turns. Held to the end of the search (a binding, not `_`).
-    let turns_wait_until =
-        tokio::time::Instant::now() + Duration::from_millis(state.config.search.heavy_wait_ms);
-    let _heavy_turn = if heavy {
-        let client = client.as_ref().map(|axum::Extension(ClientAddr(ip))| *ip);
-        // A search that holds a text turn (one character the index leaves to Postgres) waits no
-        // longer than that turn's budget, which its reads need.
-        let until = postgres_deadline
-            .map(tokio::time::Instant::from_std)
-            .map_or(turns_wait_until, |budget| budget.min(turns_wait_until));
-        match state.heavy_searches.take(client, until).await {
-            Ok(turn) => Some(turn),
+    // The other heavy searches take their heavy turn here, after the index stage.
+    if heavy && _heavy_turn.is_none() {
+        match take_turn(
+            &state.heavy_searches,
+            client_ip,
+            &mut turns_wait_until,
+            turns_wait,
+        )
+        .await
+        {
+            Ok(turn) => _heavy_turn = Some(turn),
             Err(reason) => {
                 crate::telemetry::search_heavy_busy(reason);
-                return Ok(search_busy());
+                // A text search has had its index stage read: it is charged in full.
+                return Ok(if text_route.is_some() {
+                    busy_search(SEARCH_BUSY)
+                } else {
+                    search_busy()
+                });
             }
         }
-    } else {
-        None
-    };
+    }
     // The catalogue cards among the candidates, or without text the best known of those the
     // filters let in, read as units (`CardUnit`).
     let card_units: CardUnits = match (&candidates, cards_allowed) {
@@ -3989,8 +4029,14 @@ async fn search_in_turn(
             if let Some(tx) = snapshot.take() {
                 tx.commit().await?;
             }
-            let client = client.as_ref().map(|axum::Extension(ClientAddr(ip))| *ip);
-            match state.plain_reads.take(client, turns_wait_until).await {
+            match take_turn(
+                &state.plain_reads,
+                client_ip,
+                &mut turns_wait_until,
+                turns_wait,
+            )
+            .await
+            {
                 Ok(turn) => _plain_turn = Some(turn),
                 Err(reason) => {
                     crate::telemetry::search_plain_busy(reason);
