@@ -1755,6 +1755,21 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    /// A wait's reason is cut to the 1 KiB the state row holds, at a character's edge: a long one
+    /// (a path, a version list) is stored, not refused.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_long_wait_reason_is_cut_to_what_the_state_holds(pool: PgPool) {
+        set_waiting(&pool, Catalogue::Wikidata, &"é".repeat(600))
+            .await
+            .unwrap();
+        let waiting: String =
+            sqlx::query_scalar("SELECT waiting FROM catalogue_state WHERE catalogue='wikidata'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(waiting, "é".repeat(512));
+    }
+
     /// A wait keeps its start in the state row: through failed steps between its waits (a disk
     /// wait broken by failures still reaches the alert's hours) and for a task started again (a
     /// daemon restart); another reason starts it again, and a step that runs removes it. The
