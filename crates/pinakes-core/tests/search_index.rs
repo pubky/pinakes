@@ -868,6 +868,34 @@ async fn one_character_inside_names_is_read_by_postgres(pool: PgPool) {
     assert_eq!(status_of(&app, "/v1/search?q=%E2%82%AC").await.0, 200);
 }
 
+/// A text the index leaves to Postgres keeps its text turn for the read, and a heavy one (here
+/// with a facet) waits for its heavy turn no longer than that turn's budget, which the read needs:
+/// with every heavy turn taken it answers 503 within the 300 ms budget, not after the 2 s heavy
+/// wait.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_held_text_turn_bounds_the_wait_for_a_heavy_turn(pool: PgPool) {
+    let _counted = BUSY_COUNTED.lock().await;
+    card(&pool, 1, "Price € list", "A page.", "money", 1).await;
+    let index = SearchIndex::in_memory();
+    let config = Config::from_value(serde_json::json!({"limits": {
+        "search_heavy_searches": 1,
+        "search_heavy_wait_ms": 2000,
+    }}))
+    .unwrap();
+    let mut state = AppState::new(pool.clone(), config).unwrap();
+    state.search_index = index.clone();
+    let held = state.hold_heavy_search().unwrap();
+    let app = api::router(state);
+    common::get(&app, "/v1/search?q=price").await;
+    index.set_bounds(1, Duration::from_millis(300));
+    let started = std::time::Instant::now();
+    let (status, retry) = status_of(&app, "/v1/search?q=%E2%82%AC&facet=type").await;
+    let waited = started.elapsed();
+    assert_eq!((status, retry.as_deref()), (503, Some("1")));
+    assert!(waited < Duration::from_millis(1500), "{waited:?}");
+    drop(held);
+}
+
 /// A text the index leaves to Postgres keeps its turn for the Postgres read, which stops with the
 /// turn's budget (its `statement_timeout`, not the pool's 5 s): held up past it (here by a lock on
 /// `resource`), the search answers 503 with `Retry-After: 1`, counted as `budget`.

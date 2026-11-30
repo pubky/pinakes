@@ -1137,7 +1137,7 @@ letters and digits; anything else, such as a URL, gets a general message. Other 
 | 400 | `collapse=group` while groups are off (`groups.enabled = false`) |
 | 501 | `reach=wot_2` or `boost=wot_2` on an instance whose Nexus serves no reach set |
 | 502 | Nexus failed, or did not answer in time, while reading a `reach` or `boost` set |
-| 503 | A text search found no free turn of the text index, ran past its time, or its client runs its share of turns already ([Text search](#text-search)); or a facet, trending or related search found none of its turns ([Rate budget](#rate-budget)); `Retry-After: 1` |
+| 503 | A text search found no free turn of the text index, ran past its time, or its client runs its share of turns already ([Text search](#text-search)); or a facet, trending or related search found none of its turns, or a search Postgres reads whole found no plain read ([Rate budget](#rate-budget)); or a read ran past the statement timeout (`search ran past its time`: narrow the filters); `Retry-After: 1` |
 
 ### Text search
 
@@ -3404,7 +3404,7 @@ no catalogue card, such as `category` or `sort=recent`; a page with no filter wh
 resources did not hold the page; a facet, trending or related search read that way) also takes one of
 `limits.search_plain_reads` (6) turns, waited for the same way and within the same
 `limits.search_heavy_wait_ms` as a heavy turn (one wait for both): with none, it answers 503 with
-`Retry-After: 1` and, having read nothing, gets its facet, trending and related units back. A page
+`Retry-After: 1` and gets its facet, trending and related units back (none of those reads ran). A page
 whose read runs past the statement timeout (5 s), its first ranked rows' read included, answers 503
 with `Retry-After: 1` too, and costs in full.
 

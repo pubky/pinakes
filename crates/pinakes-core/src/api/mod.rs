@@ -3799,7 +3799,12 @@ async fn search_in_turn(
         tokio::time::Instant::now() + Duration::from_millis(state.config.search.heavy_wait_ms);
     let _heavy_turn = if heavy {
         let client = client.as_ref().map(|axum::Extension(ClientAddr(ip))| *ip);
-        match state.heavy_searches.take(client, turns_wait_until).await {
+        // A search that holds a text turn (one character the index leaves to Postgres) waits no
+        // longer than that turn's budget, which its reads need.
+        let until = postgres_deadline
+            .map(tokio::time::Instant::from_std)
+            .map_or(turns_wait_until, |budget| budget.min(turns_wait_until));
+        match state.heavy_searches.take(client, until).await {
             Ok(turn) => Some(turn),
             Err(reason) => {
                 crate::telemetry::search_heavy_busy(reason);
