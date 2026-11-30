@@ -8,8 +8,9 @@
 //!
 //! Every join is exact: a key read from the service that owns it, compared byte for byte (after
 //! the key's own normalisation). No title or name matching.
+pub(crate) use crate::forms::digits;
+use crate::forms::{encode, encode_path, plain};
 use anyhow::{bail, Result};
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use std::fmt;
 use url::Url;
 
@@ -177,11 +178,6 @@ pub fn search_key(namespace: &str, value: &str) -> Option<String> {
     Some(key.0)
 }
 
-/// Positive decimal digits without a leading zero, at most 20 (an ID).
-pub(crate) fn digits(value: &str) -> bool {
-    plain(value, 20, |c| c.is_ascii_digit()) && !value.starts_with('0')
-}
-
 /// The body of a response, `None` for a status that means "no such object", or an error.
 fn body<'a>(status: u16, body: &'a [u8], missing: &[u16]) -> Result<Option<&'a [u8]>> {
     match status {
@@ -189,27 +185,6 @@ fn body<'a>(status: u16, body: &'a [u8], missing: &[u16]) -> Result<Option<&'a [
         s if missing.contains(&s) => Ok(None),
         s => bail!("unexpected status {s}"),
     }
-}
-
-/// Characters kept as they are in a path segment or query value.
-const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
-/// As `COMPONENT`, keeping `/` (a DOI or a repository path).
-const PATH: &AsciiSet = &COMPONENT.remove(b'/');
-
-fn encode(value: &str) -> String {
-    utf8_percent_encode(value, COMPONENT).to_string()
-}
-fn encode_path(value: &str) -> String {
-    utf8_percent_encode(value, PATH).to_string()
-}
-
-/// A plain identifier: non-empty, at most `max` bytes, and only the characters `ok` allows.
-fn plain(value: &str, max: usize, ok: impl Fn(char) -> bool) -> bool {
-    !value.is_empty() && value.len() <= max && value.chars().all(ok)
 }
 
 /// Whether a link's query only picks a tab or marks where the link was shared from (`tab`,

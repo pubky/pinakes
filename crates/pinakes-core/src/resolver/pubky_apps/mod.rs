@@ -289,7 +289,7 @@ fn fill(object: &Object, clients: &[Client]) -> Vec<OpenIn> {
                 if value.is_empty() {
                     return None;
                 }
-                url.replace_range(start..=end, &encode(value));
+                url.replace_range(start..=end, &crate::forms::encode(value));
             }
             Some(OpenIn {
                 client: c.client.into(),
@@ -297,16 +297,6 @@ fn fill(object: &Object, clients: &[Client]) -> Vec<OpenIn> {
             })
         })
         .collect()
-}
-/// A value for a client link's path or query: everything but letters, digits and `-._~`
-/// percent-encoded.
-pub(crate) fn encode(value: &str) -> String {
-    const SET: &percent_encoding::AsciiSet = &percent_encoding::NON_ALPHANUMERIC
-        .remove(b'-')
-        .remove(b'.')
-        .remove(b'_')
-        .remove(b'~');
-    percent_encoding::utf8_percent_encode(value, SET).collect()
 }
 /// The client links of an object by its URI alone: what a card shows before its object is read.
 pub fn open_in(uri: &str) -> Vec<OpenIn> {

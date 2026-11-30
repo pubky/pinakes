@@ -252,8 +252,7 @@ fn role(section: &str) -> Option<Role> {
 
 /// `20260106` as `2026-01-06`.
 fn date(value: &str) -> Option<String> {
-    let d = chrono::NaiveDate::parse_from_str(value.trim(), "%Y%m%d").ok()?;
-    Some(d.format("%Y-%m-%d").to_string())
+    super::kit::compact_date(value.trim())
 }
 
 fn add(parties: &mut Vec<Party>, party: Party) {
@@ -680,6 +679,23 @@ mod tests {
     }
     fn base(uri: &str) -> ResourceMeta {
         ResourceMeta::new(uri, "sec", 3600)
+    }
+
+    /// A header's date (`FILING-DATE`, `PERIOD`), with the white space around it dropped.
+    #[test]
+    fn a_headers_date() {
+        for (given, kept) in [
+            ("20260106", Some("2026-01-06")),
+            (" 20260106", Some("2026-01-06")),
+            ("20260106\r", Some("2026-01-06")),
+            ("\t20260106 \n", Some("2026-01-06")),
+            ("2026-01-06", None),
+            ("20261306", None),
+            ("", None),
+            ("  ", None),
+        ] {
+            assert_eq!(date(given).as_deref(), kept, "{given:?}");
+        }
     }
 
     #[test]

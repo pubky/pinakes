@@ -71,7 +71,7 @@ pub fn card(
         .filter(|t| !t.is_empty());
     let published = v["time"]
         .as_i64()
-        .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+        .and_then(super::kit::unix_seconds)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
     for (key, value) in [
         ("author", by),
@@ -358,6 +358,35 @@ mod tests {
             "https://news.ycombinator.com/",
         ] {
             assert!(!HackerNews.reads(uri), "{uri}");
+        }
+    }
+
+    /// An item's time is Unix seconds as a number: its `published`, in whole seconds with `Z`.
+    /// A time given any other way (a string, a fraction) is none.
+    #[test]
+    fn an_items_time_is_a_number_of_seconds() {
+        let published = |time: Value| {
+            let body = serde_json::json!({"id": 1, "type": "story", "title": "T", "time": time});
+            let doc = card(base(1), 1, 200, body.to_string().as_bytes())
+                .unwrap()
+                .unwrap();
+            doc.attributes.get("published").cloned()
+        };
+        assert_eq!(
+            published(serde_json::json!(1175714200)).as_deref(),
+            Some("2007-04-04T19:16:40Z")
+        );
+        assert_eq!(
+            published(serde_json::json!(0)).as_deref(),
+            Some("1970-01-01T00:00:00Z")
+        );
+        for time in [
+            serde_json::json!("1175714200"),
+            serde_json::json!(1175714200.5),
+            serde_json::json!(null),
+            serde_json::json!(i64::MAX),
+        ] {
+            assert_eq!(published(time.clone()), None, "{time}");
         }
     }
 

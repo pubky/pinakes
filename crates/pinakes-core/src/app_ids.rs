@@ -3,10 +3,7 @@
 //! lookup family, so a link that is no app on one is no app on the other (a store's own pages
 //! never become apps).
 
-/// A plain value: non-empty, at most `max` bytes, every character allowed by `ok`.
-fn plain(value: &str, max: usize, ok: impl Fn(char) -> bool) -> bool {
-    !value.is_empty() && value.len() <= max && value.chars().all(ok)
-}
+use crate::forms::{digits, plain};
 
 /// An Android package (Google Play and F-Droid): dot-separated segments of letters, digits and
 /// `_`, each starting with a letter.
@@ -58,7 +55,7 @@ pub fn fdroid_link(url: &url::Url) -> Option<String> {
 
 /// An App Store ID: digits, no leading zero.
 pub fn app_store_id(value: &str) -> bool {
-    plain(value, 20, |c| c.is_ascii_digit()) && !value.starts_with('0')
+    digits(value)
 }
 
 /// A Flathub app ID: a reverse-DNS name of at least three non-empty parts of letters, digits,

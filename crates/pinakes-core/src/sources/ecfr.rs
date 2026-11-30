@@ -43,12 +43,6 @@ fn section(value: &str) -> Option<String> {
             .all(|b| b.is_ascii_alphanumeric() || b"-.()".contains(&b));
     ok.then_some(value)
 }
-/// A link's date as `YYYY-MM-DD`. The parser also reads `2020-1-1` and `+2020-01-01`: the date
-/// kept is the parsed one written out, so each day has one root.
-fn date(value: &str) -> Option<String> {
-    let date = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
-    Some(date.format("%Y-%m-%d").to_string())
-}
 
 impl Target {
     /// `https://www.ecfr.gov/{current|on/YYYY-MM-DD}/title-{t}/…/section-{s}` or `…/part-{p}`.
@@ -62,7 +56,8 @@ impl Target {
         let segments: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
         let (date, rest) = match segments.as_slice() {
             ["current", rest @ ..] => (None, rest),
-            ["on", on, rest @ ..] => (Some(date(on)?), rest),
+            // The date as it is written out (`kit::iso_date`), so each day has one root.
+            ["on", on, rest @ ..] => (Some(super::kit::iso_date(on)?), rest),
             _ => return None,
         };
         let title = title(rest.first()?.strip_prefix("title-")?)?;

@@ -296,7 +296,7 @@ pub fn card(
         author: plain(&q["owner"]["display_name"]),
         published: q["creation_date"]
             .as_i64()
-            .and_then(|t| chrono::DateTime::from_timestamp(t, 0))
+            .and_then(super::kit::unix_seconds)
             .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true)),
         closed_reason: plain(&q["closed_reason"]),
         duplicate_of: links,

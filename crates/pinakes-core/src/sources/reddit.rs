@@ -103,11 +103,8 @@ fn count(v: &Value) -> Option<String> {
 }
 /// A time Reddit gives as Unix seconds, often with a fraction (`1776700800.0`).
 fn published(v: &Value) -> Option<String> {
-    use chrono::TimeZone;
     let seconds = super::kit::float(v)?;
-    chrono::Utc
-        .timestamp_opt(seconds as i64, 0)
-        .single()
+    super::kit::unix_seconds(seconds as i64)
         .map(|t| t.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
 /// A Reddit image URL (`thumbnail` is `self`, `default` or `nsfw` when there is none).
@@ -371,6 +368,32 @@ mod tests {
 
     fn read(file: &str) -> Value {
         serde_json::from_slice(&crate::sources::fixture::read("reddit", file)).unwrap()
+    }
+
+    /// Reddit's time is Unix seconds, often with a fraction, as a number or a string: the whole
+    /// seconds, with `Z`.
+    #[test]
+    fn a_time_with_a_fraction_is_its_whole_seconds() {
+        use serde_json::json;
+        for v in [
+            json!(1776700800.0),
+            json!(1776700800),
+            json!(1776700800.9),
+            json!("1776700800.0"),
+        ] {
+            assert_eq!(
+                published(&v).as_deref(),
+                Some("2026-04-20T16:00:00Z"),
+                "{v}"
+            );
+        }
+        assert_eq!(
+            published(&json!(-0.5)).as_deref(),
+            Some("1970-01-01T00:00:00Z")
+        );
+        for v in [json!(1e30), json!(-1e30), json!(null), json!("soon")] {
+            assert_eq!(published(&v), None, "{v}");
+        }
     }
 
     /// A refused post or subreddit keeps the type its readable card has; a user stays a profile.

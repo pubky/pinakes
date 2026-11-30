@@ -3,7 +3,7 @@
 //! Only best-rank statements count (preferred if any, else normal; never deprecated). A
 //! property with more than one best-rank value after validation is ambiguous and adds nothing
 //! (`hubs::wikidata::single`).
-use super::{encode_path, plain, web_url, Key, Link};
+use super::{digits, encode_path, plain, web_url, Key, Link};
 use anyhow::{Context, Result};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -71,9 +71,6 @@ impl Property {
     }
 }
 
-fn digits(v: &str) -> bool {
-    plain(v, 20, |c| c.is_ascii_digit()) && !v.starts_with('0')
-}
 /// A slug or package name: letters, digits and `-_.`.
 fn slug(v: &str) -> bool {
     plain(v, 200, |c| c.is_ascii_alphanumeric() || "-_.".contains(c))

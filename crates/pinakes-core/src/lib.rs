@@ -16,6 +16,7 @@ pub mod config;
 pub mod embed;
 pub mod episodes;
 pub mod event;
+pub(crate) mod forms;
 pub mod group_keys;
 pub mod groups;
 pub(crate) mod hints;

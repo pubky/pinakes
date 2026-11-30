@@ -1,9 +1,9 @@
 //! What the book, podcast and film sources share: Wikidata property tables (how one external ID
 //! becomes a derived link), the answer statuses of the services they read, and small checks.
 use super::{Found, Keep, Link};
+pub(crate) use crate::forms::digits;
 use crate::{hubs::wikidata::Item, resolver::RetryLater};
 use anyhow::{bail, Result};
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
 
 /// One Wikidata external-ID property and the page its value names.
@@ -38,14 +38,6 @@ pub(crate) const fn property(
     }
 }
 
-/// Characters a value keeps as they are in a link (unreserved, and `/` for path-like IDs).
-const VALUE: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~')
-    .remove(b'/');
-
 /// The links an item has for these properties: one per property whose valid best-rank values are
 /// exactly one value (`hubs::wikidata::single`: several are ambiguous and add nothing; a value
 /// that is not valid, or has a `.` or `..` path segment, which would name another page, is left
@@ -60,19 +52,13 @@ pub fn links(item: &Item, table: &[Property]) -> Vec<Link> {
             (p.valid)(v) && !v.split('/').any(|seg| seg == "." || seg == "..")
         });
         if let Some(value) = value {
-            let uri = p
-                .template
-                .replace("$1", &utf8_percent_encode(value, VALUE).to_string());
+            let uri = p.template.replace("$1", &crate::forms::encode_path(value));
             out.push(Link::new(uri, p.site, "wikidata"));
         }
     }
     out
 }
 
-/// A positive decimal number without leading zeros.
-pub(crate) fn digits(v: &str) -> bool {
-    (1..=20).contains(&v.len()) && !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit())
-}
 /// A slug: letters, digits and `-_.`.
 pub(crate) fn slug(v: &str) -> bool {
     (1..=200).contains(&v.len())
