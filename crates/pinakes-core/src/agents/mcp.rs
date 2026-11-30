@@ -102,7 +102,8 @@ impl Failure {
             400 => "fix the argument the error names",
             404 => "unknown here: nobody referenced it on Pubky, or it has not been read; try `card` with resolve: true, or `search` by q or key",
             429 => "over a per-IP limit: wait `retry_after_s` seconds (a minute when absent), then ask fewer, larger questions",
-            503 if self.error.contains("search is busy") => "the instance's searches of this kind are all taken (a text search, or one with facets, trending or related): wait `retry_after_s` seconds and ask again, or ask without `facet`, `sort=trending` or `related`",
+            503 if self.error.contains("search ran past its time") => "the search's read ran past its time (a wide filter over many links): narrow its filters before asking again, or wait `retry_after_s` seconds",
+            503 if self.error.contains("search is busy") => "the instance's searches of this kind are all taken (a text search, one with `facet`, `sort=trending` or `related`, or a filtered one Postgres reads whole): wait `retry_after_s` seconds and ask again, or ask without `facet`, `sort=trending` or `related`",
             503 => "not available for now (the instance's new previews for this hour are taken): wait `retry_after_s` seconds; a link the index knows still reads",
             501 => "this instance does not serve that: for `wot_2`, use `following` or `friends`",
             502 | 504 => "not answered in time (an upstream, or the request's own deadline): retry once",
@@ -1626,10 +1627,12 @@ mod tests {
             "{hint}"
         );
         assert!(hint.contains("previews"), "{hint}");
-        // A busy search is told it is a busy search, not a preview's.
+        // A busy search is told it is a busy search, not a preview's; one that ran past its time
+        // is told to narrow its filters.
         for error in [
             "search is busy, try again shortly",
             "text search is busy, try again shortly",
+            crate::api::SEARCH_RAN_PAST,
         ] {
             let result = Failure {
                 status: 503,
@@ -1644,7 +1647,13 @@ mod tests {
             let body: Value = serde_json::from_str(&text.text).unwrap();
             let hint = body["hint"].as_str().unwrap();
             assert!(
-                hint.contains("searches") && !hint.contains("previews"),
+                (hint.contains("searches") || hint.contains("search's"))
+                    && !hint.contains("previews"),
+                "{error}: {hint}"
+            );
+            assert_eq!(
+                hint.contains("narrow its filters"),
+                error == crate::api::SEARCH_RAN_PAST,
                 "{error}: {hint}"
             );
         }

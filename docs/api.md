@@ -3402,9 +3402,11 @@ answered 503 after its reads began costs in full.
 A search whose page Postgres reads whole outside a text-search turn (a filtered page that lists
 no catalogue card, such as `category` or `sort=recent`; a page with no filter whose best ranked
 resources did not hold the page; a facet, trending or related search read that way) also takes one of
-`limits.search_plain_reads` (6) turns, waited for the same way: with none, it answers 503 with
-`Retry-After: 1`. A page whose read runs past the statement timeout (5 s) answers 503 with
-`Retry-After: 1` too. Either way the search's units stay spent, as for the other 503s.
+`limits.search_plain_reads` (6) turns, waited for the same way and within the same
+`limits.search_heavy_wait_ms` as a heavy turn (one wait for both): with none, it answers 503 with
+`Retry-After: 1` and, having read nothing, gets its facet, trending and related units back. A page
+whose read runs past the statement timeout (5 s), its first ranked rows' read included, answers 503
+with `Retry-After: 1` too, and costs in full.
 
 ### Errors
 

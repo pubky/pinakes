@@ -805,6 +805,38 @@ async fn a_search_with_no_text_turn_gets_its_facet_units_back(pool: PgPool) {
     assert_eq!(status_of(&app, &path).await.0, 429);
 }
 
+/// A heavy text search (`q` with a facet) takes its heavy turn only once the text index has given
+/// its candidates: while it waits for a turn of the text searches it holds no heavy turn, so the
+/// other heavy searches (here a facet search no text turn serves) still run. With one heavy turn,
+/// a text search that held it while it waited would make that search wait and answer 503.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_text_search_waits_for_the_index_without_a_heavy_turn(pool: PgPool) {
+    let _counted = BUSY_COUNTED.lock().await;
+    card(&pool, 1, "Aurora", "Northern lights.", "sky", 1).await;
+    let index = SearchIndex::in_memory();
+    index.set_bounds(1, Duration::from_secs(20));
+    let config = Config::from_value(serde_json::json!({"limits": {
+        "search_heavy_searches": 1,
+        "search_heavy_wait_ms": 1000,
+    }}))
+    .unwrap();
+    let mut state = AppState::new(pool.clone(), config).unwrap();
+    state.search_index = index.clone();
+    let app = api::router(state);
+    let held = index.hold_turn().unwrap();
+    let text = tokio::spawn({
+        let app = app.clone();
+        async move { status_of(&app, "/v1/search?q=aurora&facet=type").await.0 }
+    });
+    // The text search waits for its text turn.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!text.is_finished());
+    let other = common::get_from(&app, "127.0.0.3:1", "/v1/search?category=shop&facet=type").await;
+    assert_eq!(other.0, 200, "{}", other.1);
+    drop(held);
+    assert_eq!(text.await.unwrap(), 200);
+}
+
 /// One character to find inside names (a symbol, a letter of a script without spaces) is read by
 /// Postgres alone (`ILIKE`), as it matches: the index would have to read its whole dictionary of
 /// the names' pieces. A symbol outside ASCII (`€`) is found too.

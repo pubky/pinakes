@@ -2258,8 +2258,8 @@ fn card_read_error(error: sqlx::Error, deadline: Option<std::time::Instant>) -> 
     }
 }
 /// The error of a page read without a turn's budget that ran past the pool's statement timeout
-/// (5 s, [`pool_options`]): the search answers 503 with `Retry-After: 1` ([`search_busy`]), as a
-/// search with no turn does, and its units stay spent, as theirs do.
+/// (5 s, [`pool_options`]): the search answers 503 with `Retry-After: 1` ([`search_ran_past`]), as
+/// a search with no turn does, but its units stay spent: it read.
 fn search_timed_out() -> ApiError {
     ApiError(StatusCode::SERVICE_UNAVAILABLE, SEARCH_TIMED_OUT.into())
 }
@@ -2972,17 +2972,26 @@ async fn within_turn<T>(
         None => Some(read.await),
     }
 }
-/// The 503 of a heavy search with no free turn: asked again a second later, one is likely free.
+/// The 503 of a search with no free turn (a heavy search's, a plain read's): asked again a second
+/// later, one is likely free. It read nothing ([`not_run`]).
 fn search_busy() -> Response {
-    let mut response = ApiError(
-        StatusCode::SERVICE_UNAVAILABLE,
-        "search is busy, try again shortly".into(),
-    )
-    .into_response();
+    not_run(busy_search("search is busy, try again shortly"))
+}
+/// The 503 of a search whose read ran past the pool's statement timeout ([`search_timed_out`]):
+/// asked again as it is, it likely runs as long. It read, so its units stay spent.
+fn search_ran_past() -> Response {
+    busy_search(SEARCH_RAN_PAST)
+}
+/// The message of [`search_ran_past`]'s 503.
+pub(crate) const SEARCH_RAN_PAST: &str =
+    "search ran past its time: narrow its filters, or try again shortly";
+/// A search's 503 with `message` and `Retry-After: 1`.
+fn busy_search(message: &str) -> Response {
+    let mut response = ApiError(StatusCode::SERVICE_UNAVAILABLE, message.into()).into_response();
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
-    not_run(response)
+    response
 }
 /// `response`, marked for the budget layer as a search that read nothing for want of a turn
 /// (`public_budget` gives its heavy units back).
@@ -3680,29 +3689,10 @@ async fn search_in_turn(
     }
     let sort = effective_sort(&q);
     let trending = sort == Some("trending");
-    // A heavy search (facets, which count the whole matching set; trending, which counts every
-    // reference in its window; related) takes one of `limits.search_heavy_searches` turns for the
-    // rest of the request, so such searches never hold the whole API pool: with none free within
-    // `limits.search_heavy_wait_ms` (or its client past its share while others wait) it answers
-    // 503. Held to the end of the search (a binding, not `_`).
-    let _heavy_turn = if trending || q.related.is_some() || facets_asked(q.facet.as_deref())?.any()
-    {
-        let client = client.as_ref().map(|axum::Extension(ClientAddr(ip))| *ip);
-        let wait = Duration::from_millis(state.config.search.heavy_wait_ms);
-        match state
-            .heavy_searches
-            .take(client, tokio::time::Instant::now() + wait)
-            .await
-        {
-            Ok(turn) => Some(turn),
-            Err(reason) => {
-                crate::telemetry::search_heavy_busy(reason);
-                return Ok(search_busy());
-            }
-        }
-    } else {
-        None
-    };
+    // A heavy search: facets, which count the whole matching set; trending, which counts every
+    // reference in its window; related. It takes its turn once the text index has given its
+    // candidates (below), so it never holds one while it waits for the index.
+    let heavy = trending || q.related.is_some() || facets_asked(q.facet.as_deref())?.any();
     // `related`: the resource's root (an alias reads as it).
     let related: Option<String> = match &q.related {
         Some(id) => Some(
@@ -3799,6 +3789,25 @@ async fn search_in_turn(
             }
         }
         None => None,
+    };
+    // A heavy search takes one of `limits.search_heavy_searches` turns for the rest of the
+    // request, so such searches never hold the whole API pool: with none free within
+    // `limits.search_heavy_wait_ms` (or its client past its share while others wait) it answers
+    // 503. That wait and a plain read's below share one deadline, so a search waits at most that
+    // long for its turns. Held to the end of the search (a binding, not `_`).
+    let turns_wait_until =
+        tokio::time::Instant::now() + Duration::from_millis(state.config.search.heavy_wait_ms);
+    let _heavy_turn = if heavy {
+        let client = client.as_ref().map(|axum::Extension(ClientAddr(ip))| *ip);
+        match state.heavy_searches.take(client, turns_wait_until).await {
+            Ok(turn) => Some(turn),
+            Err(reason) => {
+                crate::telemetry::search_heavy_busy(reason);
+                return Ok(search_busy());
+            }
+        }
+    } else {
+        None
     };
     // The catalogue cards among the candidates, or without text the best known of those the
     // filters let in, read as units (`CardUnit`).
@@ -3927,7 +3936,7 @@ async fn search_in_turn(
             .bind(late_most + 1)
             .fetch_all(&mut *tx)
             .await
-            .map_err(|e| card_read_error(e, postgres_deadline))?;
+            .map_err(|e| page_read_error(e, postgres_deadline))?;
             // An old cursor, or a reset that wrote every score anew: the page reads every match.
             if late.len() as i64 > late_most {
                 return Ok(None);
@@ -3944,10 +3953,12 @@ async fn search_in_turn(
                 &late,
             )
             .await
-            .map_err(|e| card_read_error(e, postgres_deadline))
+            .map_err(|e| page_read_error(e, postgres_deadline))
         };
+        // Past the pool's statement timeout (no turn's budget), a 503 as the page read's.
         prefix = match read.await {
             Err(error) if is_card_read_busy(&error) => return Ok(text_search_busy()),
+            Err(error) if is_search_timed_out(&error) => return Ok(search_ran_past()),
             read => read?,
         };
         if prefix.is_some() {
@@ -3959,8 +3970,9 @@ async fn search_in_turn(
     // A page Postgres reads whole outside a text turn (a filtered page, one whose prefix missed,
     // a heavy search) takes one of `limits.search_plain_reads` turns first, so such reads never
     // hold the whole API pool and the reads under a text turn (catalogue cards) keep connections:
-    // with none free within `limits.search_heavy_wait_ms` (or its client past its share while
-    // others wait) it answers 503. A held prefix page reads about its own rows and takes none; a
+    // with none free within `limits.search_heavy_wait_ms` of its first wait for a turn (a heavy
+    // search's included; or its client past its share while others wait) it answers 503. A held
+    // prefix page reads about its own rows and takes none; a
     // read under a text turn is bounded by those turns, one restricted to the text index's
     // candidates by them. Held to the end of the search (a binding, not `_`).
     let plain = _postgres_turn.is_none() && candidates.is_none();
@@ -3973,12 +3985,7 @@ async fn search_in_turn(
                 tx.commit().await?;
             }
             let client = client.as_ref().map(|axum::Extension(ClientAddr(ip))| *ip);
-            let wait = Duration::from_millis(state.config.search.heavy_wait_ms);
-            match state
-                .plain_reads
-                .take(client, tokio::time::Instant::now() + wait)
-                .await
-            {
+            match state.plain_reads.take(client, turns_wait_until).await {
                 Ok(turn) => _plain_turn = Some(turn),
                 Err(reason) => {
                     crate::telemetry::search_plain_busy(reason);
@@ -4550,7 +4557,7 @@ async fn search_in_turn(
         };
         let row = match read.await {
             Err(error) if is_card_read_busy(&error) => return Ok(text_search_busy()),
-            Err(error) if is_search_timed_out(&error) => return Ok(search_busy()),
+            Err(error) if is_search_timed_out(&error) => return Ok(search_ran_past()),
             read => read?,
         };
         if let Some(tx) = own {
