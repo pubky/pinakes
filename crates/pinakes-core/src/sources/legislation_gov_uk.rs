@@ -55,12 +55,6 @@ const VERSIONS: &[&str] = &["enacted", "made", "adopted", "created", "prospectiv
 fn provision_number(value: &str) -> bool {
     !value.is_empty() && value.len() <= 12 && value.bytes().all(|b| b.is_ascii_alphanumeric())
 }
-/// A point in time as `YYYY-MM-DD`. The parser also reads `2020-1-31` and `+2020-01-31`: the
-/// version kept is the parsed date written out, so each day has one root.
-fn point_in_time(value: &str) -> Option<String> {
-    let date = chrono::NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
-    Some(date.format("%Y-%m-%d").to_string())
-}
 
 impl Item {
     /// `https://www.legislation.gov.uk[/id]/{type}/{year}/{number}[/{provision}][/{version}]`, with
@@ -103,7 +97,8 @@ impl Item {
         }
         let version = match tail.last() {
             Some(v) if VERSIONS.contains(v) => Some((*v).to_owned()),
-            Some(v) => point_in_time(v),
+            // A point in time, as the date written out (`kit::iso_date`): each day has one root.
+            Some(v) => super::kit::iso_date(v),
             None => None,
         };
         if version.is_some() {

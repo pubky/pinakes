@@ -256,9 +256,7 @@ pub(crate) async fn append(
         .as_ref()
         .or(after.as_ref())
         .and_then(|v| v["osm_id"].as_str())
-        .and_then(|v| {
-            crate::resolver::osm::parse_id(&format!("https://www.openstreetmap.org/{v}"))
-        });
+        .and_then(|v| crate::links::osm::parse_id(&format!("https://www.openstreetmap.org/{v}")));
     let (before, after) = if source == "osm" {
         let osm = osm.as_ref().context("OSM change missing identity")?;
         let before = match before {

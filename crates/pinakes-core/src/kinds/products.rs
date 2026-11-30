@@ -289,7 +289,7 @@ pub fn amazon(uri: &str, ttl: u64) -> Option<ResourceMeta> {
     }) {
         doc.set_type(TYPE);
         doc.attributes.insert("asin".into(), asin.into());
-        if let Some(isbn) = crate::resolver::cards::isbn(&format!("isbn:{asin}")) {
+        if let Some(isbn) = crate::links::isbn(&format!("isbn:{asin}")) {
             doc.attributes.insert("isbn".into(), isbn);
         }
     }

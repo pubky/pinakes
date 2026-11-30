@@ -203,50 +203,51 @@ impl WebResolver {
         let ttl = self.config.ttl_secs;
         // The card and the entity it shows: the page's own, or the recording an ISRC's page
         // shows (none for the ISRC's own card: no recording, or several that disagree).
-        let (mut card, entity) = if let Some((kind, mbid, _)) = musicbrainz::entity_link(uri) {
-            match musicbrainz::entity(&self.egress, base, kind, &mbid).await? {
-                Some(entity) => (
-                    crate::music_sources::musicbrainz_card(uri, Some(&entity), None, ttl),
-                    Some(entity),
-                ),
-                None => return Ok(None),
-            }
-        } else if let Some((isrc, _)) = musicbrainz::isrc_link(uri) {
-            let recordings = musicbrainz::isrc(&self.egress, base, &isrc)
-                .await?
-                .unwrap_or_default();
-            // One recording's card; duplicates that agree as one recording take the first's.
-            let entity = match recordings.as_slice() {
-                [one] => {
-                    musicbrainz::entity(
-                        &self.egress,
-                        base,
-                        crate::hubs::MbKind::Recording,
-                        &one.mbid,
-                    )
-                    .await?
+        let (mut card, entity) =
+            if let Some((kind, mbid, _)) = crate::links::musicbrainz::entity_link(uri) {
+                match musicbrainz::entity(&self.egress, base, kind, &mbid).await? {
+                    Some(entity) => (
+                        crate::music_sources::musicbrainz_card(uri, Some(&entity), None, ttl),
+                        Some(entity),
+                    ),
+                    None => return Ok(None),
                 }
-                [] => None,
-                several => crate::music_sources::agreeing(&self.egress, base, several)
+            } else if let Some((isrc, _)) = crate::links::musicbrainz::isrc_link(uri) {
+                let recordings = musicbrainz::isrc(&self.egress, base, &isrc)
                     .await?
-                    .and_then(|entities| {
-                        entities
-                            .into_iter()
-                            .min_by_key(|e| e.title.as_ref().map_or(usize::MAX, String::len))
-                    }),
+                    .unwrap_or_default();
+                // One recording's card; duplicates that agree as one recording take the first's.
+                let entity = match recordings.as_slice() {
+                    [one] => {
+                        musicbrainz::entity(
+                            &self.egress,
+                            base,
+                            crate::hubs::MbKind::Recording,
+                            &one.mbid,
+                        )
+                        .await?
+                    }
+                    [] => None,
+                    several => crate::music_sources::agreeing(&self.egress, base, several)
+                        .await?
+                        .and_then(|entities| {
+                            entities
+                                .into_iter()
+                                .min_by_key(|e| e.title.as_ref().map_or(usize::MAX, String::len))
+                        }),
+                };
+                let mut card =
+                    crate::music_sources::musicbrainz_card(uri, entity.as_ref(), Some(&isrc), ttl);
+                // Of agreeing duplicates, the card states no length of its own: the
+                // `musicbrainz_entity` source states the one recording's that stands for them, and
+                // the plainest title's may round to another second (two `duration` values).
+                if recordings.len() > 1 {
+                    card.attributes.remove("duration");
+                }
+                (card, entity)
+            } else {
+                return Ok(None);
             };
-            let mut card =
-                crate::music_sources::musicbrainz_card(uri, entity.as_ref(), Some(&isrc), ttl);
-            // Of agreeing duplicates, the card states no length of its own: the
-            // `musicbrainz_entity` source states the one recording's that stands for them, and
-            // the plainest title's may round to another second (two `duration` values).
-            if recordings.len() > 1 {
-                card.attributes.remove("duration");
-            }
-            (card, entity)
-        } else {
-            return Ok(None);
-        };
         // The shown entity gives its image and description, on an ISRC's page as on the
         // entity's own (enrichment never touches `attributes`). Boxed: one call site, its state
         // machine kept off the callers' stacks.
@@ -257,7 +258,7 @@ impl WebResolver {
     }
     /// A MusicBrainz entity's image and description with their credits
     /// (`music_enrichment`), within `limits.music_enrichment_timeout_ms` and the card's own
-    /// read (`started`, within `queue::RESOLVE_TIMEOUT`): a part still unread past either is
+    /// read (`started`, within `RESOLVE_TIMEOUT`): a part still unread past either is
     /// unread, and the card keeps what it has stored of it; what the other part found stays
     /// (`music_enrichment::enrich_within`). Never fails the card.
     async fn enrich_music(
@@ -269,7 +270,7 @@ impl WebResolver {
     ) {
         let deadline = (tokio::time::Instant::now()
             + Duration::from_millis(self.config.music_enrichment_timeout_ms))
-        .min(started + crate::queue::RESOLVE_TIMEOUT.saturating_sub(Duration::from_secs(2)));
+        .min(started + super::RESOLVE_TIMEOUT.saturating_sub(Duration::from_secs(2)));
         crate::music_enrichment::enrich_within(
             &self.egress,
             base,
@@ -1146,7 +1147,7 @@ fn cited_doi(value: &str) -> Option<String> {
         Some(p) if p.eq_ignore_ascii_case("doi:") => &value[4..],
         _ => value,
     };
-    super::cards::doi(value).or_else(|| super::cards::doi(&format!("doi:{}", value.trim())))
+    crate::links::doi(value).or_else(|| crate::links::doi(&format!("doi:{}", value.trim())))
 }
 fn selector(s: &str) -> Selector {
     Selector::parse(s).expect("static selector")

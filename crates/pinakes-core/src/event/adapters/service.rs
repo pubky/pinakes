@@ -713,9 +713,9 @@ impl Resolver for PlatformResolver {
         let mut m = detect(uri)
             .map(|d| manifest(d, self.config()))
             .unwrap_or_else(|| crate::adapter::manifest("web"));
-        if super::cursor::canonical_root(uri).is_some_and(|root| root != uri) {
+        if crate::links::canonical_root(uri).is_some_and(|root| root != uri) {
             m.expected_fields = vec!["aliases".into()];
-        } else if m.mode == Mode::Cursor && super::cursor::canonical_root(uri).is_none() {
+        } else if m.mode == Mode::Cursor && crate::links::canonical_root(uri).is_none() {
             m.mode = Mode::Resource;
             m.expected_fields = vec!["name".into(), "start".into()];
         }
@@ -732,7 +732,7 @@ impl Resolver for PlatformResolver {
     }
     async fn resolve(&self, uri: &str) -> Result<ResourceMeta> {
         tokio::time::timeout(
-            crate::queue::RESOLVE_TIMEOUT - Duration::from_secs(1),
+            crate::resolver::RESOLVE_TIMEOUT - Duration::from_secs(1),
             self.inner(uri, false, None),
         )
         .await

@@ -16,7 +16,6 @@ use crate::{
 };
 use anyhow::{bail, Result};
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
-use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
 use std::{collections::BTreeMap, fmt};
 use url::Url;
@@ -24,6 +23,7 @@ use url::Url;
 #[cfg(test)]
 pub(crate) use super::fixture;
 pub use super::{text, texts};
+pub use crate::forms::{encode, plain, COMPONENT};
 
 /// An `https` or `http` URL with a host and no port, user name or password, as given. A link
 /// that names one of these is not the service's own link form.
@@ -444,22 +444,6 @@ pub fn json(status: u16, raw: &[u8], missing: &[u16]) -> Result<Option<Value>> {
     }
 }
 
-/// Characters kept as they are in a path segment or query value.
-pub const COMPONENT: &AsciiSet = &NON_ALPHANUMERIC
-    .remove(b'-')
-    .remove(b'.')
-    .remove(b'_')
-    .remove(b'~');
-
-pub fn encode(value: &str) -> String {
-    utf8_percent_encode(value, COMPONENT).to_string()
-}
-
-/// A plain identifier: non-empty, at most `max` bytes, and only the characters `ok` allows.
-pub fn plain(value: &str, max: usize, ok: impl Fn(char) -> bool) -> bool {
-    !value.is_empty() && value.len() <= max && value.chars().all(ok)
-}
-
 /// A decimal number: one to `max_digits` ASCII digits and nothing else, read as a number, so zero
 /// and leading zeros are accepted. `None` when it does not fit the type.
 pub fn decimal<T: std::str::FromStr>(value: &str, max_digits: usize) -> Option<T> {
@@ -516,13 +500,29 @@ pub fn html_text(html: &str) -> Option<String> {
     crate::resolver::html::text_lines(html)
 }
 
+/// The time `seconds` after the Unix epoch; `None` for one out of the calendar's range.
+pub fn unix_seconds(seconds: i64) -> Option<DateTime<Utc>> {
+    Utc.timestamp_opt(seconds, 0).single()
+}
 /// A time from Unix seconds.
 pub fn unix(v: &Value) -> Option<DateTime<Utc>> {
-    Utc.timestamp_opt(int(v)?, 0).single()
+    unix_seconds(int(v)?)
 }
 /// A time from Unix milliseconds.
 pub fn unix_ms(v: &Value) -> Option<DateTime<Utc>> {
     Utc.timestamp_millis_opt(int(v)?).single()
+}
+/// A date given as `YYYY-MM-DD`, in that form. The parser also reads `2020-1-1` and
+/// `+2020-01-01`: the date kept is the parsed one written out, so each day has one spelling
+/// (and a link that names a day one root).
+pub fn iso_date(value: &str) -> Option<String> {
+    let date = NaiveDate::parse_from_str(value, "%Y-%m-%d").ok()?;
+    Some(date.format("%Y-%m-%d").to_string())
+}
+/// A date given as `YYYYMMDD`, as `YYYY-MM-DD` (`20260106` as `2026-01-06`).
+pub fn compact_date(value: &str) -> Option<String> {
+    let date = NaiveDate::parse_from_str(value, "%Y%m%d").ok()?;
+    Some(date.format("%Y-%m-%d").to_string())
 }
 /// A time from RFC 3339, or from a date (`YYYY-MM-DD`, read as midnight UTC).
 pub fn time(v: &Value) -> Option<DateTime<Utc>> {
@@ -682,6 +682,101 @@ mod tests {
         assert_eq!(decimal::<u16>("0000", 4), Some(0));
         for bad in ["", "123456789", "-1", "+1", "1x", "１"] {
             assert_eq!(decimal::<u64>(bad, 8), None, "{bad:?}");
+        }
+    }
+
+    /// `iso_date` on the dates the eCFR links (`/on/{date}/`) and legislation.gov.uk's points in
+    /// time were read with before the two sources shared it.
+    #[test]
+    fn a_dashed_date_is_written_one_way() {
+        for (given, kept) in [
+            ("2020-01-01", Some("2020-01-01")),
+            ("2020-1-1", Some("2020-01-01")),
+            ("2020-01-1", Some("2020-01-01")),
+            ("+2020-01-01", Some("2020-01-01")),
+            ("2020-1-31", Some("2020-01-31")),
+            ("+2020-01-31", Some("2020-01-31")),
+            ("2024-02-29", Some("2024-02-29")),
+            ("1999-12-31", Some("1999-12-31")),
+            ("2023-02-29", None),
+            ("2020-13-01", None),
+            ("2020-00-10", None),
+            ("2020-01-32", None),
+            ("2020-01", None),
+            ("20200101", None),
+            ("2020-01-01T00:00:00", None),
+            ("2020-01-01/", None),
+            ("yesterday", None),
+            ("enacted", None),
+            ("", None),
+        ] {
+            assert_eq!(iso_date(given).as_deref(), kept, "{given:?}");
+        }
+    }
+
+    /// `compact_date` on the dates SEC filing headers (`FILING-DATE`, `PERIOD`) and Fedlex
+    /// versions were read with before the two sources shared it.
+    #[test]
+    fn a_compact_date_is_written_with_dashes() {
+        for (given, kept) in [
+            ("20260106", Some("2026-01-06")),
+            ("20260101", Some("2026-01-01")),
+            ("20240303", Some("2024-03-03")),
+            ("20240229", Some("2024-02-29")),
+            ("19991231", Some("1999-12-31")),
+            // A day of one digit is read too (Fedlex's `version_date` writes it out in full).
+            ("2024033", Some("2024-03-03")),
+            ("20230229", None),
+            ("20241303", None),
+            ("20240001", None),
+            ("20240132", None),
+            ("202403031", None),
+            ("2024-03-03", None),
+            ("2024", None),
+            ("de", None),
+            ("", None),
+        ] {
+            assert_eq!(compact_date(given).as_deref(), kept, "{given:?}");
+        }
+    }
+
+    /// `unix_seconds` on the times Hacker News, Stack Exchange, Reddit and Podcast Index gave
+    /// when each converted them itself, and at the calendar's ends.
+    #[test]
+    fn unix_seconds_are_a_time() {
+        for (seconds, time) in [
+            (1175714200, Some("2007-04-04T19:16:40+00:00")),
+            (1340805096, Some("2012-06-27T13:51:36+00:00")),
+            (1776700800, Some("2026-04-20T16:00:00+00:00")),
+            (1600000000, Some("2020-09-13T12:26:40+00:00")),
+            (1503539857, Some("2017-08-24T01:57:37+00:00")),
+            (0, Some("1970-01-01T00:00:00+00:00")),
+            (-1, Some("1969-12-31T23:59:59+00:00")),
+            (i64::MAX, None),
+            (i64::MIN, None),
+        ] {
+            assert_eq!(
+                unix_seconds(seconds).map(|t| t.to_rfc3339()).as_deref(),
+                time,
+                "{seconds}"
+            );
+        }
+        // `unix` reads the same seconds from a number or a decimal string.
+        for v in [
+            json!(1503539857),
+            json!("1503539857"),
+            json!(" 1503539857 "),
+        ] {
+            assert_eq!(unix(&v), unix_seconds(1503539857), "{v}");
+        }
+        for v in [
+            json!(1.5),
+            json!("1.5"),
+            json!(null),
+            json!(true),
+            json!("x"),
+        ] {
+            assert_eq!(unix(&v), None, "{v}");
         }
     }
 

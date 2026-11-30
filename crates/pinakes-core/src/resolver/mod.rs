@@ -15,6 +15,11 @@ pub mod pubky_apps;
 pub mod web;
 pub mod xml;
 
+/// How long one link's read may take. Fixed, not a limit: the resolvers set their own inner
+/// deadlines below it (a card's enrichment, a relay's answer), and the queue sizes a job's lease
+/// from it (`queue::lease_secs`).
+pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[async_trait]
 pub trait Resolver: Send + Sync {
     fn manifest(&self) -> crate::adapter::Manifest {
@@ -141,7 +146,7 @@ fn classify_route(uri: &str) -> Option<&'static str> {
         {
             None
         }
-        "http" | "https" if osm::parse_id(uri).is_some() => Some(OSM),
+        "http" | "https" if crate::links::osm::parse_id(uri).is_some() => Some(OSM),
         // Map links that name a point; never identity, so they never group.
         "http" | "https" if geo::location_link(uri).is_some() => Some(GEO),
         "nostr" => Some(EVENT_PLATFORM),

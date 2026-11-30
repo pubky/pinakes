@@ -544,9 +544,10 @@ pub fn stored_key(key: &str) -> Option<String> {
     }
     let (kind, value) = key.split_once(':')?;
     let stored = match kind {
-        "doi" => crate::resolver::cards::doi(key).map(|doi| format!("doi:{doi}")),
-        "isbn" => crate::resolver::cards::isbn(key)
-            .map(|isbn| format!("isbn:{}", crate::resolver::cards::isbn13(&isbn))),
+        "doi" => crate::links::doi(key).map(|doi| format!("doi:{doi}")),
+        "isbn" => {
+            crate::links::isbn(key).map(|isbn| format!("isbn:{}", crate::links::isbn13(&isbn)))
+        }
         "url" => model::valid_id(value).then(|| key.to_owned()),
         // Resources key an ISRC as `music::isrc` writes it (upper case, without the hyphens of its
         // standard spelling: `isrc:GBUM71029604`), and join an OpenAlex work as `openalex:W…`
@@ -569,7 +570,7 @@ pub fn stored_key(key: &str) -> Option<String> {
         "android" => crate::app_ids::android_package(value).then(|| key.to_owned()),
         "flathub" => crate::app_ids::flathub_id(value).then(|| key.to_owned()),
         "homepage" => join::homepage(&format!("https://{value}/")).map(|h| format!("homepage:{h}")),
-        "osm" => crate::resolver::osm::parse_id(&format!("https://www.openstreetmap.org/{value}"))
+        "osm" => crate::links::osm::parse_id(&format!("https://www.openstreetmap.org/{value}"))
             .map(|osm| crate::lookups::places::key(&osm).to_string()),
         _ => Some(key.to_owned()),
     }?;

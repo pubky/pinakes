@@ -1,5 +1,7 @@
 use crate::{
     config::Config,
+    forms::present,
+    lookups::{service_site, site},
     model::{self, ResourceMeta},
     nexus::Nexus,
     store,
@@ -1387,46 +1389,6 @@ pub struct ResolveRequest {
     pub uri: String,
 }
 
-fn present(s: Option<&str>) -> Option<String> {
-    s.map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(str::to_owned)
-}
-/// The site a card names: the app path segment of a `pubky://` object, else the service a link
-/// is on when its URL alone says (a music service, a Wikipedia edition, MusicBrainz, Wikidata, a
-/// service the lookups know), so a card not read yet never shows a raw host for it, else the
-/// document's site or the host.
-pub fn site(uri: &str, doc_site: Option<&str>, host: Option<&str>) -> Option<String> {
-    if let Some(path) = uri.strip_prefix("pubky://") {
-        let mut parts = path.split('/').skip(1);
-        if parts.next() == Some("pub") {
-            if let Some(app) = present(parts.next()) {
-                return Some(app);
-            }
-        }
-    }
-    service_site(uri)
-        .or_else(|| present(doc_site))
-        .or_else(|| present(host))
-}
-/// The service a link is on, by its URL alone.
-pub(crate) fn service_site(uri: &str) -> Option<String> {
-    if let Some(link) = crate::music::parse(uri) {
-        return Some(link.service.name().to_owned());
-    }
-    if let Some(article) = crate::wikipedia::parse(uri) {
-        return Some(format!("Wikipedia ({})", article.lang));
-    }
-    if crate::hubs::musicbrainz::entity_link(uri).is_some()
-        || crate::hubs::musicbrainz::isrc_link(uri).is_some()
-    {
-        return Some("MusicBrainz".into());
-    }
-    if crate::hubs::wikidata::item_link(uri).is_some() {
-        return Some("Wikidata".into());
-    }
-    crate::lookups::service_name(uri).map(Into::into)
-}
 /// The web page that opens a card whose own link is not one (`btc:block/…`, `uniprot:P69905`,
 /// `fr:2026-07257`): the `page_url` its source read it from, as a client named by the source's
 /// site ("mempool.space"), so a client links the card without building a URL. None for a web
@@ -3876,8 +3838,8 @@ pub(crate) fn key_filter(key: &str) -> Result<KeyFilter, ApiError> {
         // A product's barcode (`kinds::products`).
         "gtin" => Ok(both("gtin", crate::barcode::gtin13(value).ok_or_else(bad)?)),
         // The books source records each edition's ISBN-13s as facts.
-        "isbn" => crate::resolver::cards::isbn(key)
-            .map(|n| both("isbn", crate::resolver::cards::isbn13(&n)))
+        "isbn" => crate::links::isbn(key)
+            .map(|n| both("isbn", crate::links::isbn13(&n)))
             .ok_or_else(bad),
         "imdb" if crate::also_on::media::imdb(value) => Ok(keys(vec![format!("imdb:{value}")])),
         // A MusicBrainz key as stored: `mb:{recording|release|release-group|artist}:{mbid}`.
@@ -5122,7 +5084,7 @@ async fn read_unshared_with(
             let Some((doc, _)) = crate::catalogue::osm::document(&card, config.osm.ttl_secs) else {
                 return Ok(None);
             };
-            let object = crate::resolver::osm::parse_id(&card.uri);
+            let object = crate::links::osm::parse_id(&card.uri);
             let category = doc.category.clone();
             (
                 card.uri.clone(),
@@ -5667,7 +5629,7 @@ async fn place_hints(
     let stored = rules::stored(pool, &card.id).await?;
     let object = match &stored {
         Some(s) => s.osm_type.clone().zip(s.osm_id),
-        None => crate::resolver::osm::parse_id(&card.uri).map(|o| (o.osm_type, o.id)),
+        None => crate::links::osm::parse_id(&card.uri).map(|o| (o.osm_type, o.id)),
     };
     let mut maybe: Vec<SameEvent> = vec![];
     let mut also: Vec<AlsoOn> = vec![];
@@ -6648,32 +6610,6 @@ pub struct OsmDumpRemoved {
     point: model::Point,
     removed_at: DateTime<Utc>,
 }
-/// The public dump line format (see `OsmDumpPlace`); a new `osm_place` column is not exported
-/// until it is added here, to the schema and to docs/api.md.
-pub const OSM_DUMP_LINE: &str = "SELECT jsonb_build_object('osm_type',osm_type,'osm_id',osm_id,'name',name,'type',type,'type_path',type_path,'category',category,\
-    'point',CASE WHEN point IS NULL THEN NULL ELSE jsonb_build_object('lat',ST_Y(point),'lon',ST_X(point)) END,\
-    'bbox',bbox,'address',address,'tags',tags,'display_name',display_name,'status',status,'fetched_at',fetched_at,'versions',versions) \
-    FROM osm_place ORDER BY osm_type,osm_id";
-/// An earlier name of an OSM object that has no imported place now (a removed card's renames),
-/// as a dump line.
-pub const OSM_DUMP_RENAME_LINE: &str = "SELECT jsonb_build_object('from','rename','osm_type',r.osm_type,'osm_id',r.osm_id,'name',r.old_name,'category',r.old_category,'new_name',r.new_name,'until',r.changed_at) \
-    FROM osm_rename r WHERE NOT EXISTS (SELECT 1 FROM catalogue_card c WHERE c.catalogue='osm' AND c.source_id=r.osm_type||'/'||r.osm_id) ORDER BY r.osm_type,r.osm_id,r.changed_at";
-/// A deleted OSM object's successor, as a dump line.
-pub const OSM_DUMP_SUCCESSOR_LINE: &str = "SELECT jsonb_build_object('from','successor','old_type',old_type,'old_id',old_id,'new_type',new_type,'new_id',new_id,'basis',basis,'found_at',found_at) \
-    FROM osm_successor ORDER BY old_type,old_id";
-/// A named OSM object an update removed, as a dump line.
-pub const OSM_DUMP_REMOVED_LINE: &str = "SELECT jsonb_build_object('from','removed','osm_type',osm_type,'osm_id',osm_id,'name',name,'category',category,'point',jsonb_build_object('lat',ST_Y(point),'lon',ST_X(point)),'removed_at',removed_at) \
-    FROM osm_removed ORDER BY osm_type,osm_id";
-/// One imported place of the OSM catalogue as a dump line, in `OSM_DUMP_LINE`'s shape (its
-/// `type_path` filled in by the writer), with `from` `catalogue`, its other names and the renames
-/// an update saw (`replaced`).
-pub const OSM_DUMP_CATALOGUE_LINE: &str = "SELECT jsonb_build_object('osm_type',split_part(c.source_id,'/',1),'osm_id',split_part(c.source_id,'/',2)::bigint,'name',c.name,'type',c.type,'type_path',NULL,'category',c.details->>'category',\
-    'point',CASE WHEN c.point IS NULL THEN NULL ELSE jsonb_build_object('lat',ST_Y(c.point),'lon',ST_X(c.point)) END,\
-    'bbox',c.details->'bbox','address',coalesce(c.details->'address','{}'::jsonb),'tags',coalesce(c.details->'tags','{}'::jsonb),'display_name',NULL,'status','ok','fetched_at',c.updated_at,'versions','{}'::jsonb,\
-    'from','catalogue','other_names',to_jsonb(c.other_names),'replaced',coalesce(r.replaced,'[]'::jsonb)) \
-    FROM catalogue_card c LEFT JOIN (SELECT osm_type||'/'||osm_id AS source_id,jsonb_agg(jsonb_build_object('name',old_name,'category',old_category,'until',changed_at) ORDER BY changed_at) AS replaced FROM osm_rename GROUP BY 1) r ON r.source_id=c.source_id \
-    WHERE c.catalogue='osm' ORDER BY c.source_id";
-
 #[utoipa::path(get,tag="Licensing",path="/v1/dumps/osm_place.ndjson.gz",responses((status=200,description="The ODbL derivative database, written daily, as a gzip file download. Decompressed it is one JSON object per line: the licence notice first (`OsmDumpNotice`), then one cached OSM object per line (`OsmDumpPlace`), then, while the OpenStreetMap catalogue is on, one imported place per line (`OsmDumpImportedPlace`; an object both cached and imported has a line of each), the earlier names of objects with no imported place (`OsmDumpRename`), the successors found (`OsmDumpSuccessor`) and the named objects an update removed, as their cards last were (`OsmDumpRemoved`). Single byte ranges are served (206)",content_type="application/gzip",headers(("Content-Disposition"=String,description="`attachment; filename=\"osm_place.ndjson.gz\"`"),("ETag"=String),("Last-Modified"=String),("Accept-Ranges"=String,description="`bytes`"))),(status=206,description="The requested byte range of the file",content_type="application/gzip"),(status=304,description="ETag or Last-Modified unchanged"),(status=416,description="Range not satisfiable"),(status=429,description="Over `limits.osm_dump_downloads_per_hour` transfers (200 or 206) to this address in the last hour; HEAD, 304 and 416 are free"),(status=503,description="No dump file written yet; retry later")))]
 async fn osm_dump(
     State(state): State<AppState>,

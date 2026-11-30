@@ -169,7 +169,7 @@ fn rows(v: &Value) -> Vec<Value> {
 }
 pub async fn lookup(target: &Target, egress: &Egress, cfg: &EventConfig) -> Result<Option<Event>> {
     // Leave one second for the platform wrapper and one for completion bookkeeping.
-    let budget = crate::queue::RESOLVE_TIMEOUT - std::time::Duration::from_secs(2);
+    let budget = crate::resolver::RESOLVE_TIMEOUT - std::time::Duration::from_secs(2);
     let relay = async {
         if cfg.adapters.websocket {
             if let Some(relay) = target.relays.first() {
@@ -194,7 +194,7 @@ fn indexer_budget(cfg: &EventConfig) -> std::time::Duration {
     } else {
         0
     };
-    (crate::queue::RESOLVE_TIMEOUT - std::time::Duration::from_secs(2))
+    (crate::resolver::RESOLVE_TIMEOUT - std::time::Duration::from_secs(2))
         .saturating_sub(std::time::Duration::from_millis(relay))
         .min(std::time::Duration::from_secs(10))
 }
@@ -903,7 +903,7 @@ mod deadline_tests {
         assert!(
             indexer_budget(&cfg)
                 + std::time::Duration::from_millis(cfg.adapters.websocket_deadline_ms)
-                < crate::queue::RESOLVE_TIMEOUT - std::time::Duration::from_secs(1)
+                < crate::resolver::RESOLVE_TIMEOUT - std::time::Duration::from_secs(1)
         );
     }
 }

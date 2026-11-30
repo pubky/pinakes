@@ -2044,3 +2044,20 @@ async fn a_trimming_pass_beside_the_orphan_cleanup_never_deadlocks(pool: PgPool)
     assert_eq!(now.len(), 20, "{now:?}");
     assert!(!now.contains(&gone));
 }
+
+/// The daemon's same-recording loop is this hint's: its sweep and its pass are counted as the
+/// background loops `same_recording_sweep` and `same_recording`, and a failed one is logged
+/// from this module as "same-recording sweep will retry" or "same-recording pass will retry".
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_loop_runs_this_hints_sweep_and_pass_under_their_names(pool: PgPool) {
+    let config = Config::default();
+    assert_eq!(config.groups.same_recording_hint, SameEventHint::On);
+    common::hint_loop_is_wired(
+        &pool,
+        "same_recording_dirty",
+        "same_recording",
+        "same-recording",
+        |pool, shutdown| same_recording::run(pool, config.clone(), shutdown),
+    )
+    .await;
+}

@@ -19,7 +19,7 @@ pub(crate) fn music(kind: Option<&str>, uri: &str) -> bool {
 }
 fn artist_page(uri: &str) -> bool {
     matches!(
-        crate::hubs::musicbrainz::entity_link(uri),
+        crate::links::musicbrainz::entity_link(uri),
         Some((crate::hubs::MbKind::Artist, ..))
     ) || crate::music::parse(uri).is_some_and(|link| link.level == crate::music::Level::Artist)
 }

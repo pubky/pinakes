@@ -7,6 +7,7 @@ use super::{
 use crate::{
     adapter::Manifest,
     config::{Config, ResolverConfig},
+    links::{doi, doi_page, isbn, DOI_URL},
     model::{ResourceMeta, Status, Stream},
 };
 use anyhow::{bail, ensure, Context as _, Result};
@@ -44,8 +45,6 @@ pub fn needs_embed(doc: &ResourceMeta) -> bool {
 pub const KINDS: [&str; 6] = ["media", "isbn", "doi", "nostr", "activitypub", "official"];
 /// Open Library's Books API, which the `isbn` route reads.
 const OPENLIBRARY_URL: &str = "https://openlibrary.org/api/books";
-/// The DOI resolver, which the `doi` route reads.
-const DOI_URL: &str = "https://doi.org/";
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CardConfig {
@@ -232,122 +231,6 @@ fn provider_match(uri: &str) -> Option<(Url, bool)> {
         }
     }
     None
-}
-pub fn isbn(uri: &str) -> Option<String> {
-    let s = uri
-        .strip_prefix("isbn:")?
-        .chars()
-        .filter(|c| !matches!(c, '-' | ' '))
-        .collect::<String>()
-        .to_uppercase();
-    let digits: Option<Vec<u32>> = s
-        .chars()
-        .enumerate()
-        .map(|(i, c)| {
-            if c == 'X' && i == 9 && s.len() == 10 {
-                Some(10)
-            } else {
-                c.to_digit(10)
-            }
-        })
-        .collect();
-    let d = digits?;
-    let valid = match d.len() {
-        10 => {
-            d.iter()
-                .enumerate()
-                .map(|(i, d)| (10 - i as u32) * d)
-                .sum::<u32>()
-                % 11
-                == 0
-        }
-        13 => {
-            d.iter()
-                .enumerate()
-                .map(|(i, d)| d * if i % 2 == 0 { 1 } else { 3 })
-                .sum::<u32>()
-                % 10
-                == 0
-                && (s.starts_with("978") || s.starts_with("979"))
-        }
-        _ => false,
-    };
-    valid.then_some(s)
-}
-/// The ISBN-13 of a normalized ISBN (`isbn`): an ISBN-10 gains the 978 prefix and a new check
-/// digit; an ISBN-13 is returned as it is.
-pub fn isbn13(number: &str) -> String {
-    if number.len() != 10 {
-        return number.to_owned();
-    }
-    let body = format!("978{}", &number[..9]);
-    let sum: u32 = body
-        .bytes()
-        .enumerate()
-        .map(|(i, n)| u32::from(n - b'0') * if i % 2 == 0 { 1 } else { 3 })
-        .sum();
-    format!("{body}{}", (10 - sum % 10) % 10)
-}
-/// An ISBN's page, Open Library's ISBN page `https://openlibrary.org/isbn/{ISBN}` (it redirects to
-/// the edition with that ISBN when Open Library has one): an alias of the `isbn:` card
-/// ([`isbn_of_page`]).
-pub fn isbn_page(isbn13: &str) -> String {
-    format!("https://openlibrary.org/isbn/{isbn13}")
-}
-/// The ISBN an Open Library ISBN page names (`openlibrary.org/isbn/{ISBN}`, any ISBN spelling,
-/// with `www.`, `http` or a trailing slash), as [`isbn`] reads it. Its record (`….json`) and
-/// any other path name none.
-pub fn isbn_of_page(uri: &str) -> Option<String> {
-    let u = Url::parse(uri).ok()?;
-    if !matches!(u.scheme(), "https" | "http")
-        || !matches!(u.host_str()?, "openlibrary.org" | "www.openlibrary.org")
-        || u.port().is_some()
-        || !u.username().is_empty()
-        || u.password().is_some()
-    {
-        return None;
-    }
-    // `/isbn/{ISBN}`, with one trailing slash at most.
-    let path = u.path().strip_prefix("/isbn/")?;
-    let number = path.strip_suffix('/').unwrap_or(path);
-    if number.is_empty() || number.contains('/') {
-        return None;
-    }
-    let number = percent_encoding::percent_decode_str(number)
-        .decode_utf8()
-        .ok()?;
-    isbn(&format!("isbn:{number}"))
-}
-/// A DOI's page on the DOI proxy, `https://doi.org/{DOI}`: an alias of the `doi:` card. A `%`,
-/// `?` or `#` in the DOI is percent-encoded, so the page's path reads back as the DOI ([`doi`]).
-pub fn doi_page(number: &str) -> String {
-    let path = number
-        .replace('%', "%25")
-        .replace('?', "%3F")
-        .replace('#', "%23");
-    format!("{DOI_URL}{path}")
-}
-pub fn doi(uri: &str) -> Option<String> {
-    let raw = if let Some(s) = uri.strip_prefix("doi:") {
-        s.to_owned()
-    } else {
-        let u = Url::parse(uri).ok()?;
-        if !matches!(u.host_str(), Some("doi.org" | "dx.doi.org")) {
-            return None;
-        }
-        percent_encoding::percent_decode_str(u.path().trim_start_matches('/'))
-            .decode_utf8()
-            .ok()?
-            .into_owned()
-    };
-    let (prefix, suffix) = raw.split_once('/')?;
-    (prefix.starts_with("10.")
-        && (4..=9).contains(&prefix[3..].len())
-        && prefix[3..].bytes().all(|b| b.is_ascii_digit())
-        && !suffix.is_empty()
-        && raw.len() <= 512
-        && !raw.chars().any(|c| c.is_control() || c.is_whitespace()))
-    .then(|| raw.to_lowercase())
 }
 pub fn classify(uri: &str) -> Option<&'static str> {
     if crate::sources::reading(uri).is_some() {
@@ -1704,7 +1587,7 @@ pub(crate) fn media_facts(d: &ResourceMeta) -> Option<std::collections::BTreeMap
 /// timeouts (10 seconds, slot wait included) room to answer first.
 fn budget(kind: &str) -> Duration {
     if matches!(kind, "nostr" | "official") {
-        crate::queue::RESOLVE_TIMEOUT - Duration::from_secs(1)
+        super::RESOLVE_TIMEOUT - Duration::from_secs(1)
     } else {
         Duration::from_secs(10)
     }
@@ -2171,7 +2054,7 @@ mod tests {
         // source's own answer to a slow fetch (e.g. USGS's retry) always comes first.
         for kind in ["official", "nostr"] {
             assert!(budget(kind) >= Duration::from_secs(11), "{kind}");
-            assert!(budget(kind) < crate::queue::RESOLVE_TIMEOUT, "{kind}");
+            assert!(budget(kind) < crate::resolver::RESOLVE_TIMEOUT, "{kind}");
         }
     }
 

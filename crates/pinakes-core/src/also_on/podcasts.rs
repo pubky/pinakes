@@ -1004,7 +1004,7 @@ impl Podcasts {
             }
             if let Some(link) = read.item_link.as_deref() {
                 if !same_page(link, want.page) {
-                    let site = crate::api::service_site(link).or_else(|| {
+                    let site = crate::lookups::service_site(link).or_else(|| {
                         url::Url::parse(link)
                             .ok()
                             .and_then(|u| u.host_str().map(str::to_owned))

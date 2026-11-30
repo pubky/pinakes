@@ -940,10 +940,10 @@ fn card(id: &str, work: &Work) -> Option<Card> {
         return None;
     }
     let page = format!("https://openalex.org/{id}");
-    let doi = work.doi.as_deref().and_then(crate::resolver::cards::doi);
+    let doi = work.doi.as_deref().and_then(crate::links::doi);
     let uri = doi
         .as_deref()
-        .map_or_else(|| page.clone(), crate::resolver::cards::doi_page);
+        .map_or_else(|| page.clone(), crate::links::doi_page);
     let mut keys: Vec<String> = super::join::link_keys(&uri)
         .into_iter()
         .map(|(k, _)| k)

@@ -81,7 +81,7 @@ async fn nominatim(
             .into_iter()
             .filter(|v| {
                 ids.contains(
-                    &osm::parse_id(&format!(
+                    &pinakes_core::links::osm::parse_id(&format!(
                         "https://www.openstreetmap.org/{}/{}",
                         v["osm_type"].as_str().unwrap(),
                         v["osm_id"]

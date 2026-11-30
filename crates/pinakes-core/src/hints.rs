@@ -1,9 +1,66 @@
-//! What the hint passes (same_event, same_recording) share: their queues' claims, how a change
-//! to the pairs is committed, and how a pass picks candidates with room.
+//! What the hint passes (same_event, same_recording) share: their job loop, their queues'
+//! claims, how a change to the pairs is committed, and how a pass picks candidates with room.
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use sqlx::{PgPool, Row};
-use std::time::Duration;
+use std::{future::Future, time::Duration};
+use tokio::sync::watch;
+
+/// How often a hint's loop sweeps.
+const SWEEP_EVERY: Duration = Duration::from_secs(3600);
+/// How long a hint's loop waits after a pass that found no work, or failed.
+const IDLE: Duration = Duration::from_secs(5);
+
+/// What a hint's job loop ([`run`]) takes from its hint.
+pub struct Job<S, D> {
+    /// The pass's name among the background loops (`telemetry::BACKGROUND_LOOPS`).
+    pub pass: &'static str,
+    /// The sweep's name there.
+    pub sweep_pass: &'static str,
+    /// The sweep: marks the resources the triggers did not; the resources marked.
+    pub sweep: S,
+    /// One pass over the hint's queue; the resources claimed.
+    pub drain: D,
+    /// Logs, from the hint's own module, that a failed `sweep` or `pass` (the step) is tried
+    /// again.
+    pub will_retry: fn(step: &'static str, error: &anyhow::Error),
+}
+
+/// A hint's job loop, until shutdown: the sweep once an hour (a failed one again on the next
+/// turn), then a pass; after a pass that claimed something the next one at once, since more may
+/// be due, and after one that found nothing or failed in five seconds. Each sweep and pass is
+/// counted as a pass of its background loop (`telemetry::background_pass`).
+pub async fn run<S, SF, D, DF>(job: Job<S, D>, mut shutdown: watch::Receiver<bool>)
+where
+    S: Fn() -> SF,
+    SF: Future<Output = Result<u64>>,
+    D: Fn() -> DF,
+    DF: Future<Output = Result<usize>>,
+{
+    let mut swept: Option<tokio::time::Instant> = None;
+    loop {
+        if swept.is_none_or(|at| at.elapsed() >= SWEEP_EVERY) {
+            let result = (job.sweep)().await;
+            crate::telemetry::background_pass(job.sweep_pass, &result);
+            match result {
+                Ok(_) => swept = Some(tokio::time::Instant::now()),
+                Err(error) => (job.will_retry)("sweep", &error),
+            }
+        }
+        let pass = tokio::select! { _=shutdown.changed()=>break, result=(job.drain)()=>result };
+        crate::telemetry::background_pass(job.pass, &pass);
+        match pass {
+            // There was work: more may be due, so go on at once.
+            Ok(n) if n > 0 => {
+                tokio::task::yield_now().await;
+                continue;
+            }
+            Ok(_) => {}
+            Err(error) => (job.will_retry)("pass", &error),
+        }
+        tokio::select! { _=shutdown.changed()=>break, _=tokio::time::sleep(IDLE)=>{} }
+    }
+}
 
 /// Candidates a read examines at most, in both hints: those passed over for having no room
 /// (`has_room`) count, so a read in a crowd of one recording's or one event's pages is bounded
@@ -134,7 +191,10 @@ pub async fn release(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Mutex,
+    };
 
     /// A real deadlock (`40P01`) of two connections that each hold an advisory lock and wait for
     /// the other's, as the error of a step: the one whose check finds the cycle (a second after
@@ -219,5 +279,71 @@ mod tests {
         .await;
         assert!(other.is_err());
         assert_eq!(runs.load(Ordering::SeqCst), 1);
+    }
+
+    /// The loop both hints run. A failed sweep is tried again on the next turn and then not
+    /// for an hour; a pass that claimed something is followed by the next at once, one that
+    /// found nothing or failed by one five seconds later; each failure is logged by the hint
+    /// (as a `sweep` or a `pass`) and counted for its own background loop; a shutdown ends the
+    /// loop.
+    #[tokio::test(start_paused = true)]
+    async fn the_job_loop_sweeps_hourly_and_passes_while_there_is_work() {
+        static RETRIED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+        let started = tokio::time::Instant::now();
+        let (sweeps, passes) = (AtomicUsize::new(0), AtomicUsize::new(0));
+        let (swept_at, passed_at) = (Mutex::new(vec![]), Mutex::new(vec![]));
+        let failures = || {
+            ["same_recording_sweep", "same_recording"].map(crate::telemetry::background_failures)
+        };
+        let before = failures();
+        let (stop, shutdown) = watch::channel(false);
+        let job = Job {
+            pass: "same_recording",
+            sweep_pass: "same_recording_sweep",
+            sweep: || {
+                let n = sweeps.fetch_add(1, Ordering::SeqCst);
+                swept_at.lock().unwrap().push(started.elapsed().as_secs());
+                async move {
+                    anyhow::ensure!(n > 0, "the first sweep fails");
+                    Ok(0)
+                }
+            },
+            drain: || {
+                let n = passes.fetch_add(1, Ordering::SeqCst);
+                passed_at.lock().unwrap().push(started.elapsed().as_secs());
+                async move {
+                    match n {
+                        0 => Ok(3),
+                        1 => Ok(1),
+                        2 | 3 => anyhow::bail!("the third and fourth passes fail"),
+                        _ => Ok(0),
+                    }
+                }
+            },
+            will_retry: |step, _| RETRIED.lock().unwrap().push(step),
+        };
+        let stopper = async {
+            tokio::time::sleep(Duration::from_secs(3602)).await;
+            stop.send(true).unwrap();
+            std::future::pending::<()>().await
+        };
+        tokio::time::timeout(Duration::from_secs(4000), async {
+            tokio::select! { _ = run(job, shutdown) => {}, _ = stopper => {} }
+        })
+        .await
+        .expect("a shutdown ends the loop");
+        assert_eq!(*swept_at.lock().unwrap(), [0, 0, 3600]);
+        let passed_at = passed_at.lock().unwrap();
+        // Two passes with work and a failed one in the first turn's second, then one every
+        // five seconds (the first of them fails too), the last at 3600 s, before the shutdown
+        // at 3602 s.
+        assert_eq!(passed_at[..5], [0, 0, 0, 5, 10]);
+        assert_eq!(passed_at.len(), 3 + 3600 / 5);
+        assert_eq!(passed_at.last(), Some(&3600));
+        assert_eq!(*RETRIED.lock().unwrap(), ["sweep", "pass", "pass"]);
+        // One failed sweep and two failed passes, each under its own loop's name.
+        let after = failures();
+        assert_eq!([after[0] - before[0], after[1] - before[1]], [1, 2]);
+        assert!(crate::telemetry::background_success("same_recording") > 0);
     }
 }

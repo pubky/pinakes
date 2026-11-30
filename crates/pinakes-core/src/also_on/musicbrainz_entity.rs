@@ -27,8 +27,8 @@ impl Source for MusicBrainzEntitySource {
         "musicbrainz_entity"
     }
     fn applies(&self, subject: &Subject) -> bool {
-        musicbrainz::entity_link(&subject.uri).is_some()
-            || musicbrainz::isrc_link(&subject.uri).is_some()
+        crate::links::musicbrainz::entity_link(&subject.uri).is_some()
+            || crate::links::musicbrainz::isrc_link(&subject.uri).is_some()
     }
     async fn lookup(&self, cx: &Context, subject: &Subject) -> Result<Found> {
         crate::also_on::unless_over_cap(self.read(cx, subject).await, || {
@@ -43,12 +43,12 @@ impl MusicBrainzEntitySource {
     /// stays apart from theirs until a read succeeds, never two recording keys on one resource.
     fn own_keys(uri: &str) -> Found {
         let mut found = Found::default();
-        if let Some((kind, mbid, _)) = musicbrainz::entity_link(uri) {
+        if let Some((kind, mbid, _)) = crate::links::musicbrainz::entity_link(uri) {
             found.keys.extend(hubs::key::mb(kind, &mbid).map(|key| Key {
                 key,
                 via: "musicbrainz".into(),
             }));
-        } else if let Some((isrc, _)) = musicbrainz::isrc_link(uri) {
+        } else if let Some((isrc, _)) = crate::links::musicbrainz::isrc_link(uri) {
             found.keys.push(Key {
                 key: format!("isrc:{isrc}"),
                 via: "musicbrainz".into(),
@@ -59,7 +59,7 @@ impl MusicBrainzEntitySource {
     }
     async fn read(&self, cx: &Context, subject: &Subject) -> Result<Found> {
         let base = cx.config.also_on.musicbrainz_base();
-        if let Some((kind, mbid, _)) = musicbrainz::entity_link(&subject.uri) {
+        if let Some((kind, mbid, _)) = crate::links::musicbrainz::entity_link(&subject.uri) {
             let level = match kind {
                 MbKind::Recording => Level::Track,
                 MbKind::Release | MbKind::ReleaseGroup => Level::Album,
@@ -116,7 +116,7 @@ impl MusicBrainzEntitySource {
             }
             return Ok(found);
         }
-        let Some((isrc, _)) = musicbrainz::isrc_link(&subject.uri) else {
+        let Some((isrc, _)) = crate::links::musicbrainz::isrc_link(&subject.uri) else {
             return Ok(Found::default());
         };
         let own = Key {
@@ -178,7 +178,7 @@ impl MusicBrainzEntitySource {
 
 /// The Wikidata item a MusicBrainz artist or release group may be keyed by: the one item its own
 /// current `wikidata` URL relations name (`musicbrainz::own_item`, the item link parsed by
-/// `wikidata::item_link`). Relations that name several items name none. A recording or a
+/// `links::wikidata::item_link`). Relations that name several items name none. A recording or a
 /// release has none: MusicBrainz relates Wikidata items to artists and release groups (and
 /// works), and an item a recording's or release's relation named would be its song's or its
 /// album's, another level's (a key never crosses levels).

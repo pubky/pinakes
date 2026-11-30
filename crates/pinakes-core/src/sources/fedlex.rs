@@ -199,13 +199,7 @@ pub fn card(
             "document_type",
             value(&rows, "typeLabel").map(str::to_owned),
         ),
-        (
-            "version_date",
-            version.and_then(|v| {
-                let d = chrono::NaiveDate::parse_from_str(v, "%Y%m%d").ok()?;
-                Some(d.format("%Y-%m-%d").to_string())
-            }),
-        ),
+        ("version_date", version.and_then(super::kit::compact_date)),
         (
             "page_url",
             Some(match version {

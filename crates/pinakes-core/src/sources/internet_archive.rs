@@ -14,7 +14,7 @@ use super::kit::{
     Card, ImageLicence, Key, Request,
 };
 use super::{Example, Source};
-use crate::{model::ResourceMeta, resolver::cards};
+use crate::model::ResourceMeta;
 use anyhow::{bail, ensure, Context, Result};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -221,8 +221,8 @@ pub fn parse(status: u16, raw: &[u8], id: &str) -> Result<Option<Card>> {
 
     let mut isbns: Vec<String> = values(&m["isbn"])
         .iter()
-        .filter_map(|i| cards::isbn(&format!("isbn:{i}")))
-        .map(|i| cards::isbn13(&i))
+        .filter_map(|i| crate::links::isbn(&format!("isbn:{i}")))
+        .map(|i| crate::links::isbn13(&i))
         .collect();
     isbns.sort();
     isbns.dedup();
@@ -244,7 +244,7 @@ pub fn parse(status: u16, raw: &[u8], id: &str) -> Result<Option<Card>> {
         let d = d.trim_matches(|c: char| {
             c.is_whitespace() || matches!(c, '\u{200e}' | '\u{200f}' | '\u{feff}')
         });
-        cards::doi(d).or_else(|| cards::doi(&format!("doi:{d}")))
+        crate::links::doi(d).or_else(|| crate::links::doi(&format!("doi:{d}")))
     });
     if let Some(doi) = doi {
         card.key(Key::new("doi", &doi));

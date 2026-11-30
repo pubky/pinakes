@@ -1784,7 +1784,7 @@ async fn another_regions_import_records_no_removed_place(pool: PgPool) {
     runner::step(&importer, &ctx).await.unwrap();
     assert_eq!(name(&pool, "node/777").await, None);
     assert_eq!(removed(&pool).await, []);
-    let lines: Vec<Value> = sqlx::query_scalar(crate::api::OSM_DUMP_REMOVED_LINE)
+    let lines: Vec<Value> = sqlx::query_scalar(crate::osm_dump::OSM_DUMP_REMOVED_LINE)
         .fetch_all(&pool)
         .await
         .unwrap();

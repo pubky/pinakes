@@ -35,10 +35,10 @@ pub(crate) fn join_level(link: &music::Link) -> Option<Level> {
 /// A recognized MusicBrainz page's identity level. Its verified keys may be used by reverse
 /// provider lookups too; an arbitrary page's claimed type or ISRC is not enough.
 pub(crate) fn mb_level(uri: &str) -> Option<Level> {
-    if musicbrainz::isrc_link(uri).is_some() {
+    if crate::links::musicbrainz::isrc_link(uri).is_some() {
         return Some(Level::Track);
     }
-    musicbrainz::entity_link(uri).map(|(kind, _, _)| match kind {
+    crate::links::musicbrainz::entity_link(uri).map(|(kind, _, _)| match kind {
         MbKind::Recording => Level::Track,
         MbKind::Release | MbKind::ReleaseGroup => Level::Album,
         MbKind::Artist => Level::Artist,
@@ -836,7 +836,7 @@ pub enum ArtistLink {
     Lookup(String),
 }
 pub fn artist_link(url: &str) -> Option<ArtistLink> {
-    if let Some((MbKind::Artist, mbid, _)) = musicbrainz::entity_link(url) {
+    if let Some((MbKind::Artist, mbid, _)) = crate::links::musicbrainz::entity_link(url) {
         return Some(ArtistLink::Mbid(mbid));
     }
     if let Some(link) = music::parse(url) {

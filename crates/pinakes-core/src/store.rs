@@ -310,7 +310,7 @@ pub(crate) async fn insert_plain(
     let host = url::Url::parse(uri)
         .ok()
         .and_then(|u| u.host_str().map(str::to_owned));
-    let osm = crate::resolver::osm::parse_id(uri);
+    let osm = crate::links::osm::parse_id(uri);
     let inserted = sqlx::query("INSERT INTO resource(id, uri, host, resolver,osm_type,osm_id,doc,type_path) VALUES($1,$2,$3,$4,$5,$6,CASE WHEN $6::bigint IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('type','Place','url',$2::text,'osm_id',$5::text||'/'||$6::text,'source','osm','status','pending') END,CASE WHEN $6::bigint IS NULL THEN '{}'::text[] ELSE NULL END) ON CONFLICT DO NOTHING")
         .bind(id).bind(uri).bind(host).bind(classify(uri)).bind(osm.as_ref().map(|o|&o.osm_type)).bind(osm.as_ref().map(|o|o.id)).execute(&mut **tx).await?;
     Ok(inserted.rows_affected() == 1)
@@ -413,7 +413,7 @@ pub(crate) async fn write_document(
     doc: &ResourceMeta,
 ) -> Result<()> {
     if doc.source == "osm" {
-        let osm = crate::resolver::osm::parse_id(&doc.url)
+        let osm = crate::links::osm::parse_id(&doc.url)
             .ok_or_else(|| anyhow::anyhow!("invalid OSM document identity"))?;
         let minimal = serde_json::json!({"type":"Place","url":doc.url,"osm_id":osm.key(),"source":"osm","status":doc.status});
         sqlx::query("UPDATE resource SET osm_type=$3,osm_id=$4,type=NULL,type_path=NULL,name=NULL,category=NULL,point=NULL,doc=$5,status=$6,ever_existed=ever_existed OR $6='ok',resolved_at=now(),refresh_at=to_timestamp($7::float8/1000)+$8*interval '1 second',next_attempt_at=to_timestamp($7::float8/1000)+$8*interval '1 second',attempts=0,timeout_streak=0,dead_letter=false,last_error=NULL,lease_until=NULL,priority_at=NULL,osm_version=md5($9::jsonb::text) WHERE id=$1 AND generation=$2")

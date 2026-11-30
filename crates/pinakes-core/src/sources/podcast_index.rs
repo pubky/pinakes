@@ -62,7 +62,7 @@ fn root(uri: &str) -> Option<String> {
 /// A Unix time as RFC 3339, when it is one.
 fn date(v: &Value) -> Option<String> {
     let seconds = int(v).filter(|s| *s > 0)?;
-    chrono::DateTime::from_timestamp(seconds, 0).map(|t| t.to_rfc3339())
+    super::kit::unix_seconds(seconds).map(|t| t.to_rfc3339())
 }
 
 /// The show `feed`, or `None` when Podcast Index has no feed with that id (it answers an empty
@@ -248,6 +248,35 @@ mod tests {
 
     fn read(name: &str) -> Vec<u8> {
         fixture::read("podcast_index", name)
+    }
+
+    /// An episode's date is Unix seconds above zero, as a number or a decimal string: Podcast
+    /// Index's `0` (no date) and a negative time date nothing.
+    #[test]
+    fn an_episodes_date_is_seconds_above_zero() {
+        use serde_json::json;
+        for v in [json!(1600000000), json!("1600000000")] {
+            assert_eq!(
+                date(&v).as_deref(),
+                Some("2020-09-13T12:26:40+00:00"),
+                "{v}"
+            );
+        }
+        assert_eq!(
+            date(&json!(1)).as_deref(),
+            Some("1970-01-01T00:00:01+00:00")
+        );
+        for v in [
+            json!(0),
+            json!("0"),
+            json!(-1600000000),
+            json!(1.5),
+            json!(null),
+            json!(""),
+            json!(i64::MAX),
+        ] {
+            assert_eq!(date(&v), None, "{v}");
+        }
     }
 
     #[test]

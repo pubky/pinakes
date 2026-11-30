@@ -502,13 +502,13 @@ async fn registry_identifiers_negotiation_discovery_and_switches() {
         pinakes_core::resolver::classify_config("https://youtube.com/watch?v=abc", &cfg),
         Some("web")
     );
-    assert!(cards::isbn("isbn:0-14-032872-6").is_some());
-    assert!(cards::isbn("isbn:9780140328722").is_none());
+    assert!(pinakes_core::links::isbn("isbn:0-14-032872-6").is_some());
+    assert!(pinakes_core::links::isbn("isbn:9780140328722").is_none());
     assert_eq!(
-        cards::doi("https://doi.org/10.1234/AbC").as_deref(),
+        pinakes_core::links::doi("https://doi.org/10.1234/AbC").as_deref(),
         Some("10.1234/abc")
     );
-    assert!(cards::doi("doi:10.1/no").is_none());
+    assert!(pinakes_core::links::doi("doi:10.1/no").is_none());
 }
 /// A feed item's card carries its enclosure as its `stream`, with its `itunes:duration`. The
 /// show's card has none.

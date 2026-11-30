@@ -861,7 +861,7 @@ pub fn by_name(name: &str) -> Option<&'static dyn Source> {
 }
 /// The join keys of a card an official source read, and that source: its facts in the
 /// namespaces the source declares its own ([`Source::own_ids`]). A DOI is normalized
-/// (`resolver::cards::doi`, lower case) before its prefix is checked; a Wikidata item is
+/// (`links::doi`, lower case) before its prefix is checked; a Wikidata item is
 /// `wikidata:Q…`. A fact holding several values (joined with `; `) gives keys only when every
 /// value is an own id: one value with a `; ` that the record's author typed never yields a part
 /// of it. `None` when there are none, and for a card of a page hook: what a page says about
@@ -879,7 +879,7 @@ pub fn own_keys(doc: &ResourceMeta) -> Option<(&'static str, Vec<String>)> {
     for own in source.own_ids() {
         match own {
             kit::OwnId::Doi(prefix) => keys.extend(all("doi", &|d| {
-                crate::resolver::cards::doi(&format!("doi:{d}"))
+                crate::links::doi(&format!("doi:{d}"))
                     .filter(|d| d.starts_with(prefix))
                     .map(|d| format!("doi:{d}"))
             })),
@@ -1587,7 +1587,7 @@ mod tests {
             for own in source.own_ids() {
                 let fact = match own {
                     kit::OwnId::Doi(prefix) => {
-                        let doi = crate::resolver::cards::doi(&format!("doi:{prefix}1"));
+                        let doi = crate::links::doi(&format!("doi:{prefix}1"));
                         assert_eq!(doi, Some(format!("{prefix}1")), "{}", source.name());
                         assert!(prefix.ends_with(['.', '/']), "{}: {prefix}", source.name());
                         "doi"

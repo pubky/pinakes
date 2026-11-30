@@ -8,6 +8,7 @@
 //!
 //! The join keys a source records come from [`key`]: `mb:recording:{mbid}`,
 //! `mb:release:{mbid}`, `mb:release-group:{mbid}`, `mb:artist:{mbid}` and `wikidata:{Q-id}`.
+pub use crate::links::{mbid, qid, MbKind};
 use crate::resolver::{
     egress::{Egress, FetchOptions, Fetched},
     RetryLater,
@@ -15,36 +16,6 @@ use crate::resolver::{
 use anyhow::{bail, Result};
 use serde_json::Value;
 use std::collections::BTreeMap;
-
-/// The level of a MusicBrainz entity. A key never crosses levels: a recording joins recordings,
-/// a release group joins release groups.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub enum MbKind {
-    Recording,
-    Release,
-    ReleaseGroup,
-    Artist,
-}
-impl MbKind {
-    /// The entity's name in the MusicBrainz API and in its key namespace.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Recording => "recording",
-            Self::Release => "release",
-            Self::ReleaseGroup => "release-group",
-            Self::Artist => "artist",
-        }
-    }
-    pub(crate) fn parse(s: &str) -> Option<Self> {
-        Some(match s {
-            "recording" => Self::Recording,
-            "release" => Self::Release,
-            "release-group" | "release_group" => Self::ReleaseGroup,
-            "artist" => Self::Artist,
-            _ => return None,
-        })
-    }
-}
 
 /// Join keys, built only from validated identifiers.
 pub mod key {
@@ -57,27 +28,6 @@ pub mod key {
     pub fn wikidata(qid: &str) -> Option<String> {
         super::qid(qid).map(|q| format!("wikidata:{q}"))
     }
-}
-
-/// A canonical MBID: 36 bytes, lower-case hex in 8-4-4-4-12 groups. Upper case is folded; any
-/// other spelling is refused.
-pub fn mbid(s: &str) -> Option<String> {
-    let s = s.to_ascii_lowercase();
-    let groups: Vec<&str> = s.split('-').collect();
-    let shape = groups.iter().map(|g| g.len()).collect::<Vec<_>>() == [8, 4, 4, 4, 12];
-    (shape
-        && groups
-            .iter()
-            .all(|g| g.bytes().all(|b| b.is_ascii_hexdigit())))
-    .then_some(s)
-}
-/// A Wikidata item ID: `Q` and 1–12 digits without a leading zero.
-pub fn qid(s: &str) -> Option<String> {
-    let digits = s.strip_prefix('Q')?;
-    ((1..=12).contains(&digits.len())
-        && !digits.starts_with('0')
-        && digits.bytes().all(|b| b.is_ascii_digit()))
-    .then(|| s.to_owned())
 }
 
 /// A hub's 410: what was asked for is gone for good. An error like any other unexpected status
@@ -190,65 +140,6 @@ pub mod musicbrainz {
 
     /// The public web service; `[also_on.sources.musicbrainz] base_url` names a mirror instead.
     pub const BASE: &str = "https://musicbrainz.org/ws/2";
-
-    /// A MusicBrainz page's path segments after `/ws/2/` when it has one (`musicbrainz.org`,
-    /// `www.` and `beta.`, http or https, a trailing slash and parameters dropped).
-    fn page_segments(uri: &str) -> Option<Vec<String>> {
-        let url = url::Url::parse(uri).ok()?;
-        if !matches!(url.scheme(), "http" | "https")
-            || !matches!(
-                url.host_str()?,
-                "musicbrainz.org" | "www.musicbrainz.org" | "beta.musicbrainz.org"
-            )
-        {
-            return None;
-        }
-        let mut segments: Vec<String> = url
-            .path_segments()?
-            .filter(|s| !s.is_empty())
-            .map(str::to_owned)
-            .collect();
-        if segments.get(..2) == Some(&["ws".to_owned(), "2".to_owned()]) {
-            segments.drain(..2);
-        }
-        Some(segments)
-    }
-    /// A link to a recording, release, release group or artist (its page or its web service
-    /// record): the entity, its MBID and its page `https://musicbrainz.org/{kind}/{mbid}`.
-    pub fn entity_link(uri: &str) -> Option<(MbKind, String, String)> {
-        let segments = page_segments(uri)?;
-        let [kind, id] = segments.as_slice() else {
-            return None;
-        };
-        let kind = match kind.as_str() {
-            "recording" => MbKind::Recording,
-            "release" => MbKind::Release,
-            "release-group" => MbKind::ReleaseGroup,
-            "artist" => MbKind::Artist,
-            _ => return None,
-        };
-        let mbid = mbid(id)?;
-        let page = entity_page(kind, &mbid);
-        Some((kind, mbid, page))
-    }
-    /// An entity's page, `https://musicbrainz.org/{kind}/{mbid}`, for a canonical MBID.
-    pub fn entity_page(kind: MbKind, mbid: &str) -> String {
-        format!("https://musicbrainz.org/{}/{mbid}", kind.as_str())
-    }
-    /// An ISRC's page, `https://musicbrainz.org/isrc/{ISRC}`, for an ISRC as keys store it.
-    pub fn isrc_page(isrc: &str) -> String {
-        format!("https://musicbrainz.org/isrc/{isrc}")
-    }
-    /// A link to an ISRC's page (`/isrc/{ISRC}`): the ISRC as keys store it and its page.
-    pub fn isrc_link(uri: &str) -> Option<(String, String)> {
-        let segments = page_segments(uri)?;
-        let ["isrc", code] = segments.iter().map(String::as_str).collect::<Vec<_>>()[..] else {
-            return None;
-        };
-        let isrc = crate::music::isrc(code)?;
-        let page = isrc_page(&isrc);
-        Some((isrc, page))
-    }
 
     /// One URL relation of an entity: the relation type (`free streaming`, `streaming`,
     /// `purchase for download`, `discogs`, …) and the URL.
@@ -518,14 +409,14 @@ pub mod musicbrainz {
         Unclear,
     }
     /// The item `urls`' current `wikidata` relations name, by its exact Q-id
-    /// (`wikidata::item_link`); a relation that names no item (a property, a lexeme, a
+    /// (`links::wikidata::item_link`); a relation that names no item (a property, a lexeme, a
     /// malformed link) names nothing, and when no relation names an item the answer is
     /// [`OwnItem::Unclear`].
     pub fn own_item(urls: &[UrlRelation]) -> OwnItem {
         let relations: Vec<&UrlRelation> = urls.iter().filter(|r| r.kind == "wikidata").collect();
         let mut items: Vec<String> = relations
             .iter()
-            .filter_map(|r| super::wikidata::item_link(&r.url).map(|(qid, _)| qid))
+            .filter_map(|r| crate::links::wikidata::item_link(&r.url).map(|(qid, _)| qid))
             .collect();
         items.sort();
         items.dedup();
@@ -1198,32 +1089,6 @@ pub mod wikidata {
             .filter_map(|s| qid(s["datavalue"]["value"]["id"].as_str()?))
             .collect()
     }
-    /// The item a Wikidata item link names, with the link's canonical form
-    /// (`https://www.wikidata.org/wiki/{Q-id}`): `/wiki/Q…`, `/entity/Q…` and
-    /// `/wiki/Special:EntityPage/Q…`, on `www.`, `m.` or the bare host.
-    pub fn item_link(uri: &str) -> Option<(String, String)> {
-        let url = url::Url::parse(uri).ok()?;
-        if !matches!(url.scheme(), "http" | "https")
-            || !matches!(
-                url.host_str()?,
-                "www.wikidata.org" | "m.wikidata.org" | "wikidata.org"
-            )
-        {
-            return None;
-        }
-        let id = url
-            .path()
-            .strip_prefix("/wiki/Special:EntityPage/")
-            .or_else(|| url.path().strip_prefix("/wiki/"))
-            .or_else(|| url.path().strip_prefix("/entity/"))?;
-        let qid = qid(id)?;
-        let canonical = item_page(&qid);
-        Some((qid, canonical))
-    }
-    /// An item's page, `https://www.wikidata.org/wiki/{Q-id}`: the root of every link to it.
-    pub fn item_page(qid: &str) -> String {
-        format!("https://www.wikidata.org/wiki/{qid}")
-    }
     /// `list=search` hits as item IDs.
     pub fn parse_search(v: &Value) -> Vec<String> {
         v["query"]["search"]
@@ -1835,55 +1700,6 @@ mod tests {
     fn fixture(name: &str) -> Value {
         let path = format!("{}/tests/fixtures/hubs/{name}", env!("CARGO_MANIFEST_DIR"));
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap()
-    }
-
-    /// Every spelling of a MusicBrainz entity or ISRC page is one link; other pages are not.
-    #[test]
-    fn musicbrainz_links_name_their_entity() {
-        let recording = "b1a9c0e9-d987-4042-ae91-78d6a3267d69";
-        for uri in [
-            "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69",
-            "http://musicbrainz.org/recording/B1A9C0E9-D987-4042-AE91-78D6A3267D69/",
-            "https://beta.musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69",
-            "https://www.musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69?x=1",
-            "https://musicbrainz.org/ws/2/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69?inc=isrcs&fmt=json",
-        ] {
-            assert_eq!(
-                musicbrainz::entity_link(uri),
-                Some((
-                    MbKind::Recording,
-                    recording.to_owned(),
-                    format!("https://musicbrainz.org/recording/{recording}")
-                )),
-                "{uri}"
-            );
-        }
-        let group = "https://musicbrainz.org/release-group/1f2e3d4c-5b6a-4978-8695-a4b3c2d1e0f9";
-        assert_eq!(
-            musicbrainz::entity_link(group).map(|(kind, ..)| kind),
-            Some(MbKind::ReleaseGroup)
-        );
-        assert_eq!(
-            musicbrainz::isrc_link("https://musicbrainz.org/isrc/gbum71029604"),
-            Some((
-                "GBUM71029604".to_owned(),
-                "https://musicbrainz.org/isrc/GBUM71029604".to_owned()
-            ))
-        );
-        for other in [
-            "https://musicbrainz.org/artist/a74b1b7f-71a5-4011-9441-d0b5e4122711/releases",
-            "https://musicbrainz.org/work/a74b1b7f-71a5-4011-9441-d0b5e4122711",
-            "https://musicbrainz.org/recording/not-an-mbid",
-            "https://musicbrainz.org.evil.example/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69",
-            "https://musicbrainz.org/isrc/NOTANISRC",
-            "ftp://musicbrainz.org/isrc/GBUM71029604",
-        ] {
-            assert!(
-                musicbrainz::entity_link(other).is_none()
-                    && musicbrainz::isrc_link(other).is_none(),
-                "{other}"
-            );
-        }
     }
 
     /// Wikidata sends a rate limit as a 200 with an `error`: busy, never "no item".

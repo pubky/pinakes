@@ -36,12 +36,12 @@ impl Source for WikidataItemSource {
         "wikidata_item"
     }
     fn applies(&self, subject: &Subject) -> bool {
-        wikidata::item_link(&subject.uri).is_some()
+        crate::links::wikidata::item_link(&subject.uri).is_some()
     }
     async fn prefetch(&self, cx: &Context, uris: &[String]) {
         let qids: Vec<String> = uris
             .iter()
-            .filter_map(|u| wikidata::item_link(u))
+            .filter_map(|u| crate::links::wikidata::item_link(u))
             .map(|(qid, _)| qid)
             .collect::<std::collections::BTreeSet<_>>()
             .into_iter()
@@ -64,12 +64,12 @@ impl Source for WikidataItemSource {
 impl WikidataItemSource {
     /// What the item link alone proves: its Q-id.
     fn own_key(uri: &str) -> Found {
-        wikidata::item_link(uri)
+        crate::links::wikidata::item_link(uri)
             .map(|(qid, _)| crate::also_on::wikidata_key(&qid))
             .unwrap_or_default()
     }
     async fn read(&self, cx: &Context, subject: &Subject) -> Result<Found> {
-        let Some((qid, _)) = wikidata::item_link(&subject.uri) else {
+        let Some((qid, _)) = crate::links::wikidata::item_link(&subject.uri) else {
             return Ok(Found::default());
         };
         Ok(wikidata::items(&cx.egress, &[qid])
@@ -99,7 +99,7 @@ mod tests {
             "https://wikidata.org/wiki/Q90",
         ] {
             assert_eq!(
-                wikidata::item_link(uri),
+                crate::links::wikidata::item_link(uri),
                 Some(("Q90".into(), "https://www.wikidata.org/wiki/Q90".into())),
                 "{uri}"
             );
@@ -110,7 +110,7 @@ mod tests {
             "https://www.wikidata.org/wiki/Special:EntityData/Q90.json",
             "https://evil.example/wiki/Q90",
         ] {
-            assert!(wikidata::item_link(uri).is_none(), "{uri}");
+            assert!(crate::links::wikidata::item_link(uri).is_none(), "{uri}");
         }
         // Kant's item: encyclopedias and every edition, English included.
         let kant = &wikidata::parse_entities(&fixture("wd-kant.json"))[0];

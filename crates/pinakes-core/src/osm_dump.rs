@@ -1,6 +1,6 @@
 //! The ODbL derivative database as a static file: the licence notice, then one `osm_place` row per
-//! line (`api::OSM_DUMP_LINE`), then, while the OSM catalogue is on, one imported place per line
-//! (`api::OSM_DUMP_CATALOGUE_LINE`, with the renames the updates saw), the renames of objects with no imported place, and the successors found, gzip-compressed. The daemon writes it from one read-only snapshot
+//! line (`OSM_DUMP_LINE`), then, while the OSM catalogue is on, one imported place per line
+//! (`OSM_DUMP_CATALOGUE_LINE`, with the renames the updates saw), the renames of objects with no imported place, and the successors found, gzip-compressed. The daemon writes it from one read-only snapshot
 //! every `limits.osm_dump_every_hours` into a temporary file and renames it into place, so a
 //! reader always sees a whole file; the API only serves that file and never reads the database
 //! for it. A lock file keeps it to one writer per directory, across daemons.
@@ -21,6 +21,32 @@ pub const FILE: &str = "osm_place.ndjson.gz";
 pub const LOCK: &str = "osm_place.ndjson.gz.lock";
 /// One writer per process; the lock file keeps it to one per directory.
 static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// The public dump line format (see `api::OsmDumpPlace`); a new `osm_place` column is not exported
+/// until it is added here, to the schema and to docs/api.md.
+pub const OSM_DUMP_LINE: &str = "SELECT jsonb_build_object('osm_type',osm_type,'osm_id',osm_id,'name',name,'type',type,'type_path',type_path,'category',category,\
+    'point',CASE WHEN point IS NULL THEN NULL ELSE jsonb_build_object('lat',ST_Y(point),'lon',ST_X(point)) END,\
+    'bbox',bbox,'address',address,'tags',tags,'display_name',display_name,'status',status,'fetched_at',fetched_at,'versions',versions) \
+    FROM osm_place ORDER BY osm_type,osm_id";
+/// An earlier name of an OSM object that has no imported place now (a removed card's renames),
+/// as a dump line.
+pub const OSM_DUMP_RENAME_LINE: &str = "SELECT jsonb_build_object('from','rename','osm_type',r.osm_type,'osm_id',r.osm_id,'name',r.old_name,'category',r.old_category,'new_name',r.new_name,'until',r.changed_at) \
+    FROM osm_rename r WHERE NOT EXISTS (SELECT 1 FROM catalogue_card c WHERE c.catalogue='osm' AND c.source_id=r.osm_type||'/'||r.osm_id) ORDER BY r.osm_type,r.osm_id,r.changed_at";
+/// A deleted OSM object's successor, as a dump line.
+pub const OSM_DUMP_SUCCESSOR_LINE: &str = "SELECT jsonb_build_object('from','successor','old_type',old_type,'old_id',old_id,'new_type',new_type,'new_id',new_id,'basis',basis,'found_at',found_at) \
+    FROM osm_successor ORDER BY old_type,old_id";
+/// A named OSM object an update removed, as a dump line.
+pub const OSM_DUMP_REMOVED_LINE: &str = "SELECT jsonb_build_object('from','removed','osm_type',osm_type,'osm_id',osm_id,'name',name,'category',category,'point',jsonb_build_object('lat',ST_Y(point),'lon',ST_X(point)),'removed_at',removed_at) \
+    FROM osm_removed ORDER BY osm_type,osm_id";
+/// One imported place of the OSM catalogue as a dump line, in `OSM_DUMP_LINE`'s shape (its
+/// `type_path` filled in by the writer), with `from` `catalogue`, its other names and the renames
+/// an update saw (`replaced`).
+pub const OSM_DUMP_CATALOGUE_LINE: &str = "SELECT jsonb_build_object('osm_type',split_part(c.source_id,'/',1),'osm_id',split_part(c.source_id,'/',2)::bigint,'name',c.name,'type',c.type,'type_path',NULL,'category',c.details->>'category',\
+    'point',CASE WHEN c.point IS NULL THEN NULL ELSE jsonb_build_object('lat',ST_Y(c.point),'lon',ST_X(c.point)) END,\
+    'bbox',c.details->'bbox','address',coalesce(c.details->'address','{}'::jsonb),'tags',coalesce(c.details->'tags','{}'::jsonb),'display_name',NULL,'status','ok','fetched_at',c.updated_at,'versions','{}'::jsonb,\
+    'from','catalogue','other_names',to_jsonb(c.other_names),'replaced',coalesce(r.replaced,'[]'::jsonb)) \
+    FROM catalogue_card c LEFT JOIN (SELECT osm_type||'/'||osm_id AS source_id,jsonb_agg(jsonb_build_object('name',old_name,'category',old_category,'until',changed_at) ORDER BY changed_at) AS replaced FROM osm_rename GROUP BY 1) r ON r.source_id=c.source_id \
+    WHERE c.catalogue='osm' ORDER BY c.source_id";
 
 pub fn path(dir: &Path) -> PathBuf {
     dir.join(FILE)
@@ -189,7 +215,7 @@ async fn write_to(pool: &PgPool, tmp: &Path, catalogue: bool) -> Result<usize> {
             .execute(&mut *tx)
             .await?;
         lines.send(notice().to_string()).await?;
-        let mut rows = sqlx::query_scalar::<_, Value>(crate::api::OSM_DUMP_LINE).fetch(&mut *tx);
+        let mut rows = sqlx::query_scalar::<_, Value>(OSM_DUMP_LINE).fetch(&mut *tx);
         let mut places = 0;
         while let Some(row) = rows.try_next().await? {
             lines.send(row.to_string()).await?;
@@ -197,8 +223,7 @@ async fn write_to(pool: &PgPool, tmp: &Path, catalogue: bool) -> Result<usize> {
         }
         drop(rows);
         if catalogue {
-            let mut rows =
-                sqlx::query_scalar::<_, Value>(crate::api::OSM_DUMP_CATALOGUE_LINE).fetch(&mut *tx);
+            let mut rows = sqlx::query_scalar::<_, Value>(OSM_DUMP_CATALOGUE_LINE).fetch(&mut *tx);
             while let Some(mut row) = rows.try_next().await? {
                 let path = crate::model::type_path(row["type"].as_str().unwrap_or("Place"));
                 row["type_path"] = json!(path);
@@ -207,9 +232,9 @@ async fn write_to(pool: &PgPool, tmp: &Path, catalogue: bool) -> Result<usize> {
             }
             drop(rows);
             for query in [
-                crate::api::OSM_DUMP_RENAME_LINE,
-                crate::api::OSM_DUMP_SUCCESSOR_LINE,
-                crate::api::OSM_DUMP_REMOVED_LINE,
+                OSM_DUMP_RENAME_LINE,
+                OSM_DUMP_SUCCESSOR_LINE,
+                OSM_DUMP_REMOVED_LINE,
             ] {
                 let mut rows = sqlx::query_scalar::<_, Value>(query).fetch(&mut *tx);
                 while let Some(row) = rows.try_next().await? {
