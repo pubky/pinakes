@@ -1311,7 +1311,7 @@ mod tests {
         let (large_ask, large_views) = views(40_000);
         let (mut small, mut large) = (Duration::MAX, Duration::MAX);
         let mut answer = Value::Null;
-        // This thread's CPU time, not the wall clock: a loaded machine slows both alike.
+        // This thread's CPU time, not the wall clock: the machine's other work counts in neither.
         let cpu = crate::capability::thread_cpu_time;
         for _ in 0..5 {
             let started = cpu();

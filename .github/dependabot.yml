@@ -17,8 +17,8 @@ updates:
         update-types: [version-update:semver-minor]
     groups:
       # scraper and the parser and tree it is built on (resolver/html.rs feeds html5ever's parser
-      # into scraper's tree): one pull request moves all four together, never one alone, which
-      # would break the build and hold back the weekly group.
+      # into scraper's tree): one pull request moves them together, outside the weekly group, so a
+      # release scraper has not adopted yet fails only that pull request.
       html-parser:
         patterns: [scraper, html5ever, markup5ever, ego-tree]
       # Dependabot's minor and patch releases (for a 0.x crate a minor one may break) in one
