@@ -3394,8 +3394,8 @@ Over budget, the answer is 429 with `Retry-After: 60`.
 Facet, trending and related searches also share `limits.search_heavy_searches` (4) turns for the
 whole instance: each waits for one at most `limits.search_heavy_wait_ms` (1 s), and a client
 address past half of them yields to others waiting. With no turn, the search answers 503 with
-`Retry-After: 1`; card reads and other searches go on. A search answered 503 costs one unit,
-not its own cost.
+`Retry-After: 1`; card reads and other searches go on. A search answered 503 because it found no
+turn costs one unit, not its own cost; one answered 503 after its reads began costs in full.
 
 ### Errors
 

@@ -396,9 +396,10 @@ async fn public_budget(
         return error.into_response();
     }
     let response = next.run(request).await;
-    // A search the instance answered 503 (no turn free) did not run: it costs one unit, so a
+    // A search answered 503 because it found no turn read nothing: it costs one unit, so a
     // client that asks again after its `Retry-After`, as told, keeps its budget for card reads.
-    if cost > 1 && response.status() == StatusCode::SERVICE_UNAVAILABLE {
+    // A 503 after its reads began (a read past its time) costs in full.
+    if cost > 1 && response.extensions().get::<NotRun>().is_some() {
         state.refund(&key, cost - 1).await;
     }
     response
@@ -3493,8 +3494,13 @@ fn search_busy() -> Response {
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+    response.extensions_mut().insert(NotRun);
     response
 }
+/// On a response: the request read nothing (a search that found no turn), so the budget layer
+/// charges it one unit (`public_budget`).
+#[derive(Clone, Copy)]
+struct NotRun;
 /// The answer to a text search the text index could not serve in time: `503` with
 /// `Retry-After: 1` (a turn is likely free a second later).
 fn text_search_busy() -> Response {

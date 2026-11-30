@@ -1923,7 +1923,8 @@ async fn a_heavy_search_waits_for_a_turn_and_a_card_read_does_not(pool: PgPool) 
 }
 
 /// A search answered 503 for want of a turn costs one unit, not its own cost: a client that asks
-/// again after `Retry-After` as told keeps its budget. Here a 12-unit search is answered busy
+/// again after `Retry-After` as told keeps its budget. (A 503 after the search's reads began
+/// costs in full: `public_budget` refunds only a response marked as not run.) Here a 12-unit search is answered busy
 /// twice within a 14-unit budget; with a turn free it runs and is charged in full (the budget
 /// is then spent).
 #[sqlx::test(migrations = "../../migrations")]
