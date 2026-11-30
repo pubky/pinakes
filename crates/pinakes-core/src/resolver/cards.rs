@@ -1704,7 +1704,7 @@ pub(crate) fn media_facts(d: &ResourceMeta) -> Option<std::collections::BTreeMap
 /// timeouts (10 seconds, slot wait included) room to answer first.
 fn budget(kind: &str) -> Duration {
     if matches!(kind, "nostr" | "official") {
-        crate::queue::RESOLVE_TIMEOUT - Duration::from_secs(1)
+        super::RESOLVE_TIMEOUT - Duration::from_secs(1)
     } else {
         Duration::from_secs(10)
     }
@@ -2171,7 +2171,7 @@ mod tests {
         // source's own answer to a slow fetch (e.g. USGS's retry) always comes first.
         for kind in ["official", "nostr"] {
             assert!(budget(kind) >= Duration::from_secs(11), "{kind}");
-            assert!(budget(kind) < crate::queue::RESOLVE_TIMEOUT, "{kind}");
+            assert!(budget(kind) < crate::resolver::RESOLVE_TIMEOUT, "{kind}");
         }
     }
 

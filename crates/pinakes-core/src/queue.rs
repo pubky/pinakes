@@ -3,7 +3,7 @@ use crate::{
     model::Status,
     resolver::{
         egress::Egress, geo::GeoResolver, osm::OsmResolver, pubky::PubkyResolver, web::WebResolver,
-        Resolver,
+        Resolver, RESOLVE_TIMEOUT,
     },
 };
 use anyhow::Result;
@@ -16,9 +16,19 @@ use tokio::{
     time::Instant,
 };
 
-/// How long one link's read may take. Fixed, not a limit: the resolvers set their own inner
-/// deadlines below it (a card's enrichment, a relay's answer), and a job's lease is sized from it.
-pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
+/// What a lease adds to its batch's deadline, in seconds: time to write the results.
+const LEASE_MARGIN_SECS: u64 = 10;
+/// How long a batch of `size` links may run: `RESOLVE_TIMEOUT` a link.
+fn batch_deadline(size: usize) -> Duration {
+    RESOLVE_TIMEOUT * size as u32
+}
+/// The lease of a claim of `size` links, in seconds: `lease_secs`, or the batch's deadline and
+/// `LEASE_MARGIN_SECS` when that is longer, so no other worker claims a row of a batch that
+/// still runs.
+fn lease_secs(cfg: &QueueConfig, size: usize) -> u64 {
+    cfg.lease_secs
+        .max(batch_deadline(size).as_secs() + LEASE_MARGIN_SECS)
+}
 
 #[derive(Clone, Debug, FromRow)]
 pub struct Job {
@@ -90,7 +100,7 @@ pub async fn claim_sources(
     let size = size.clamp(1, 50);
     Ok(sqlx::query_as(&CLAIM)
         .bind(sources)
-        .bind(cfg.lease_secs.max(15 * size as u64 + 10) as f64)
+        .bind(lease_secs(cfg, size) as f64)
         .bind(size as i64)
         .fetch_all(pool)
         .await?)
@@ -1147,7 +1157,7 @@ async fn run_batch_config(
     refresh: &crate::config::RefreshConfig,
     jobs: &[Job],
 ) -> Result<()> {
-    let deadline = RESOLVE_TIMEOUT * jobs.len() as u32;
+    let deadline = batch_deadline(jobs.len());
     run_batch_within(pool, resolver, cfg, refresh, jobs, deadline).await
 }
 /// `run_batch_config` with the batch's deadline given. A batch that passes it is a timeout for
@@ -2684,6 +2694,42 @@ mod tests {
             (true, again.generation),
             "the new claim keeps its lease"
         );
+    }
+
+    /// A claim's lease is sized from the deadline its batch runs under (`RESOLVE_TIMEOUT` a
+    /// link), not from a number of its own: at every batch size the lease ends
+    /// `LEASE_MARGIN_SECS` after the deadline, and a claim whose batch ends sooner than
+    /// `lease_secs` is leased `lease_secs`.
+    #[test]
+    fn a_lease_is_its_batchs_deadline_and_a_margin() {
+        let cfg = QueueConfig::default();
+        assert_eq!((cfg.lease_secs, LEASE_MARGIN_SECS), (60, 10));
+        for size in 1..=50usize {
+            let deadline = RESOLVE_TIMEOUT.as_secs() * size as u64;
+            assert_eq!(
+                batch_deadline(size),
+                Duration::from_secs(deadline),
+                "{size}"
+            );
+            assert_eq!(
+                lease_secs(&cfg, size),
+                (deadline + LEASE_MARGIN_SECS).max(cfg.lease_secs),
+                "{size}"
+            );
+        }
+        // At today's constant: a link alone, three (the last batch `lease_secs` covers), four
+        // (the first it does not) and fifty.
+        assert_eq!(RESOLVE_TIMEOUT, Duration::from_secs(15));
+        assert_eq!(
+            [1, 3, 4, 50].map(|size| lease_secs(&cfg, size)),
+            [60, 60, 70, 760]
+        );
+        // An operator's longer lease stays.
+        let long = QueueConfig {
+            lease_secs: 900,
+            ..QueueConfig::default()
+        };
+        assert_eq!(lease_secs(&long, 50), 900);
     }
 
     /// One link read alone (`resolve`: a job run alone, a 304's re-read) is cut off at

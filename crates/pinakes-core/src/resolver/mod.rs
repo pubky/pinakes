@@ -15,6 +15,11 @@ pub mod pubky_apps;
 pub mod web;
 pub mod xml;
 
+/// How long one link's read may take. Fixed, not a limit: the resolvers set their own inner
+/// deadlines below it (a card's enrichment, a relay's answer), and the queue sizes a job's lease
+/// from it (`queue::lease_secs`).
+pub const RESOLVE_TIMEOUT: Duration = Duration::from_secs(15);
+
 #[async_trait]
 pub trait Resolver: Send + Sync {
     fn manifest(&self) -> crate::adapter::Manifest {

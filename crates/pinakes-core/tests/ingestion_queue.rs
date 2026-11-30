@@ -3813,9 +3813,10 @@ async fn a_batch_claim_is_leased_for_the_whole_batch(pool: PgPool) {
         }
     };
     let (shortest, longest) = lease(ids.iter().map(|s| s.to_string()).collect()).await;
-    let deadline = queue::RESOLVE_TIMEOUT.as_secs_f64() * 50.0;
+    let deadline = pinakes_core::resolver::RESOLVE_TIMEOUT.as_secs_f64() * 50.0;
+    assert_eq!(deadline, 750.0);
     assert!(
-        shortest > deadline && longest <= 760.0,
+        shortest > deadline && longest <= deadline + 10.0,
         "{shortest} {longest}"
     );
     store::ensure_resource(&pool, "https://lease.example.org/alone")

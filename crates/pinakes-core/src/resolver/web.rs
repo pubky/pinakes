@@ -257,7 +257,7 @@ impl WebResolver {
     }
     /// A MusicBrainz entity's image and description with their credits
     /// (`music_enrichment`), within `limits.music_enrichment_timeout_ms` and the card's own
-    /// read (`started`, within `queue::RESOLVE_TIMEOUT`): a part still unread past either is
+    /// read (`started`, within `RESOLVE_TIMEOUT`): a part still unread past either is
     /// unread, and the card keeps what it has stored of it; what the other part found stays
     /// (`music_enrichment::enrich_within`). Never fails the card.
     async fn enrich_music(
@@ -269,7 +269,7 @@ impl WebResolver {
     ) {
         let deadline = (tokio::time::Instant::now()
             + Duration::from_millis(self.config.music_enrichment_timeout_ms))
-        .min(started + crate::queue::RESOLVE_TIMEOUT.saturating_sub(Duration::from_secs(2)));
+        .min(started + super::RESOLVE_TIMEOUT.saturating_sub(Duration::from_secs(2)));
         crate::music_enrichment::enrich_within(
             &self.egress,
             base,

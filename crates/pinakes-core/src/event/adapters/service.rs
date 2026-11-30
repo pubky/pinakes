@@ -732,7 +732,7 @@ impl Resolver for PlatformResolver {
     }
     async fn resolve(&self, uri: &str) -> Result<ResourceMeta> {
         tokio::time::timeout(
-            crate::queue::RESOLVE_TIMEOUT - Duration::from_secs(1),
+            crate::resolver::RESOLVE_TIMEOUT - Duration::from_secs(1),
             self.inner(uri, false, None),
         )
         .await
