@@ -447,12 +447,12 @@ class SupplyChain(unittest.TestCase):
         # The exact pins move by hand, with what names their versions.
         ignored = {i['dependency-name']: i.get('update-types') for i in cargo['ignore']}
         self.assertEqual(ignored, {'pubky-social-specs': None, 'tzf-rs': None,
-                                   # scraper's parser and tree move with scraper, not in the weekly group.
-                                   'html5ever': ['version-update:semver-minor'],
-                                   'markup5ever': ['version-update:semver-minor'],
-                                   'ego-tree': ['version-update:semver-minor'],
                                    # One sqlite3 link: rusqlite moves with sqlx.
                                    'rusqlite': ['version-update:semver-minor']})
+        # scraper and its parser and tree move together, in a group of their own (the first group
+        # a crate matches is its group), for every kind of release.
+        groups = list(cargo['groups'].items())
+        self.assertEqual(groups[0], ('html-parser', {'patterns': ['scraper', 'html5ever', 'markup5ever', 'ego-tree']}))
         self.assertEqual(updates, {('cargo', '/'), ('npm', '/e2e'), ('pip', '/scripts/ci'),
                                    ('github-actions', '/'), ('docker', '/')})
         for path in ['Cargo.lock', 'e2e/package-lock.json', 'scripts/ci/requirements.txt',
@@ -570,6 +570,8 @@ class SupplyChain(unittest.TestCase):
             self.assertEqual(p.returncode, 0, p.stderr)
             text = out.read_text()
             self.assertTrue(text.startswith('Third-party notices for pinakesd\n'))
+            # The standard library, linked into every Rust binary, is named with its licence.
+            self.assertIn('Rust standard library (std, core, alloc and\nthe crates they bundle), licensed MIT OR Apache-2.0', text)
             listed = re.findall(r'(?m)^(\S+) 1\.0\.0$', text)
             self.assertEqual(listed, ['bare', 'either', 'grouped', 'linked', 'shared'])
             self.assertIn('shared 1.0.0\n  Licence: MPL-2.0\n  Source: https://crates.io/crates/shared/1.0.0\n', text)

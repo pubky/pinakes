@@ -135,7 +135,9 @@ def render(packages):
             'at the versions in its Cargo.lock. Each entry names the crate\'s declared licence, where\n'
             'its source code is, and the licence and notice files it ships (for a crate that ships\n'
             'none, the canonical SPDX texts of its declared licence); their texts follow the list,\n'
-            'each written once.\n')
+            'each written once. pinakesd also links the Rust standard library (std, core, alloc and\n'
+            'the crates they bundle), licensed MIT OR Apache-2.0, source\n'
+            'https://github.com/rust-lang/rust at the version of the rustc that built it.\n')
     body = '\n\n'.join(entries)
     tail = '\n'.join(f"\n==== Text {number} ====\n\n{text.rstrip()}\n"
                      for number, text in sorted(texts.values(), key=lambda t: t[0]))

@@ -9,14 +9,16 @@ test's; each value becomes REDACTED, the text around it is kept.
 
   --check [PATH...]   report each file under PATH (default: the fixture folder) that still holds
                       one, by pattern and count, never the value, and each README whose SHA-256
-                      names no body below it (a stale digest); exit 1 when any does
-  --write PATH...     replace them in place in each file (gzip bodies too, written back with
-                      deterministic headers); adapter bodies are renamed to their new SHA-256
+                      names no body below it (a stale digest); exit 1 when any does. A .gz or
+                      .bz2 body is read decompressed; one compressed another way is refused
+  --write PATH...     replace them in place in each file (gzip and bzip2 bodies too, written back
+                      with deterministic headers); adapter bodies are renamed to their new SHA-256
                       and their responses.json rows updated, and a provenance.json row naming
                       a file gets the SHA-256 and size of its body as it now is, as does a
                       README line above it that names the body's SHA-256 (and size)
   --stdin             read one body on standard input and write it scrubbed (adapter_probe)
 """
+import bz2
 import gzip
 import hashlib
 import json
@@ -65,9 +67,19 @@ def scrub(body):
     return body
 
 
+# Compressed bodies read whole (and written back the same way); a file compressed any other way
+# is refused, not scanned as its compressed bytes.
+CODECS = {'.gz': (gzip.decompress, lambda b: gzip.compress(b, compresslevel=9, mtime=0)),
+          '.bz2': (bz2.decompress, lambda b: bz2.compress(b, 9))}
+UNREAD = {'.xz', '.lzma', '.zst', '.br', '.lz4', '.zip', '.7z'}
+
+
 def read(path):
+    if path.suffix in UNREAD:
+        sys.exit(f'{shown(path)}: a {path.suffix} body this script cannot read; store it as .gz or .bz2')
     raw = path.read_bytes()
-    return gzip.decompress(raw) if path.suffix == '.gz' else raw
+    codec = CODECS.get(path.suffix)
+    return codec[0](raw) if codec else raw
 
 
 def files(paths):
@@ -165,7 +177,8 @@ def write(paths):
         clean = scrub(body)
         if clean == body:
             continue
-        f.write_bytes(gzip.compress(clean, compresslevel=9, mtime=0) if f.suffix == '.gz' else clean)
+        codec = CODECS.get(f.suffix)
+        f.write_bytes(codec[1](clean) if codec else clean)
         update_readmes(f, top if top.is_dir() else f.parent, body, clean)
         if f.suffix == '.gz' and (f.parent / 'responses.json').is_file() \
                 and re.fullmatch(r'[0-9a-f]{64}\.gz', f.name):
