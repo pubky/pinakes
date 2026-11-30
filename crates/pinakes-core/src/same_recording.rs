@@ -48,38 +48,19 @@ fn enabled(config: &Config) -> bool {
     config.groups.same_recording_hint == SameEventHint::On
 }
 
-/// The pass and the hourly sweep, until shutdown.
-pub async fn run(pool: PgPool, config: Config, mut shutdown: watch::Receiver<bool>) {
+/// The pass and the hourly sweep, until shutdown (`hints::run`).
+pub async fn run(pool: PgPool, config: Config, shutdown: watch::Receiver<bool>) {
     if !enabled(&config) {
         return;
     }
-    let mut swept: Option<tokio::time::Instant> = None;
-    loop {
-        if swept.is_none_or(|at| at.elapsed() >= Duration::from_secs(3600)) {
-            let result = sweep(&pool).await;
-            crate::telemetry::background_pass("same_recording_sweep", &result);
-            match result {
-                Ok(_) => swept = Some(tokio::time::Instant::now()),
-                Err(error) => {
-                    tracing::warn!(error = %crate::resolver::log_error(&error), "same-recording sweep will retry")
-                }
-            }
-        }
-        let pass = tokio::select! { _=shutdown.changed()=>break, result=drain(&pool, &config, 200)=>result };
-        crate::telemetry::background_pass("same_recording", &pass);
-        match pass {
-            // There was work: more may be due, so go on at once.
-            Ok(n) if n > 0 => {
-                tokio::task::yield_now().await;
-                continue;
-            }
-            Ok(_) => {}
-            Err(error) => {
-                tracing::warn!(error = %crate::resolver::log_error(&error), "same-recording pass will retry")
-            }
-        }
-        tokio::select! { _=shutdown.changed()=>break, _=tokio::time::sleep(Duration::from_secs(5))=>{} }
-    }
+    let job = crate::hints::Job {
+        pass: "same_recording",
+        sweep_pass: "same_recording_sweep",
+        sweep: || sweep(&pool),
+        drain: || drain(&pool, &config, 200),
+        will_retry: |step, error| tracing::warn!(error = %crate::resolver::log_error(error), "same-recording {step} will retry"),
+    };
+    crate::hints::run(job, shutdown).await
 }
 
 /// Marks the recordings never read (one saved while the hint was off), the stored units whose
@@ -120,9 +101,8 @@ const LEASE: Duration = Duration::from_secs(300);
 /// The pass's queue: one row per due resource.
 const DIRTY: &str = "same_recording_dirty";
 
-/// Claims up to `n` due resources for `lease`: each one's entry stays, moved `lease` ahead, and
-/// the time it was moved to is the claim. Exposed for the interruption test; `drain` claims with
-/// [`LEASE`].
+/// A claim on this hint's queue (`hints::claim`). Exposed for the interruption test; `drain`
+/// claims with [`LEASE`].
 pub async fn claim(
     pool: &PgPool,
     n: i64,

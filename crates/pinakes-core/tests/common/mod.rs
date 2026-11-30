@@ -726,3 +726,117 @@ where
         .unwrap();
     (cleaned, passed)
 }
+
+/// The JSON log lines of this test process down to debug, from a process-wide subscriber (a
+/// thread-local one misses events while other tests run). A test finds its own lines by their
+/// target and message.
+pub fn process_log_lines() -> Lines {
+    static LINES: std::sync::OnceLock<Lines> = std::sync::OnceLock::new();
+    LINES
+        .get_or_init(|| {
+            let lines = Lines::default();
+            let writer = lines.clone();
+            let subscriber = tracing_subscriber::fmt()
+                .json()
+                .with_max_level(tracing::Level::DEBUG)
+                .with_writer(move || writer.clone())
+                .finish();
+            tracing::subscriber::set_global_default(subscriber).unwrap();
+            lines
+        })
+        .clone()
+}
+
+/// What a hint's own loop is wired to (its `run`, which hands `hints::run` its loop names, its
+/// sweep, its pass and its retry log): run on a database whose queue (`table`) has lost the
+/// column a claim reads, the sweep ends well under `{pass}_sweep` while the pass fails under
+/// `pass`, with the hint's own warning from the hint's own module; run on a closed pool, the
+/// sweep fails under its name too, with its warning. No other test of a hint's file runs its
+/// loop, so the loop's counters are this test's.
+pub async fn hint_loop_is_wired<F, Fut>(
+    pool: &sqlx::PgPool,
+    table: &str,
+    pass: &'static str,
+    worded: &str,
+    run: F,
+) where
+    F: Fn(sqlx::PgPool, tokio::sync::watch::Receiver<bool>) -> Fut,
+    Fut: std::future::Future<Output = ()> + Send + 'static,
+{
+    use pinakes_core::telemetry::{background_failures as failures, background_success as success};
+    let sweep: &'static str = Box::leak(format!("{pass}_sweep").into_boxed_str());
+    for name in [pass, sweep] {
+        assert!(
+            pinakes_core::telemetry::BACKGROUND_LOOPS.contains(&name),
+            "{name}"
+        );
+    }
+    let target = format!("pinakes_core::{pass}");
+    let lines = process_log_lines();
+    let logged = |message: &str| {
+        String::from_utf8_lossy(&lines.0.lock().unwrap())
+            .lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .filter(|line| {
+                line["target"] == target.as_str() && line["fields"]["message"] == message
+            })
+            .count()
+    };
+    let (pass_retry, sweep_retry) = (
+        format!("{worded} pass will retry"),
+        format!("{worded} sweep will retry"),
+    );
+    // One turn of the loop, until `seen` holds; then a shutdown, which ends it.
+    let turn = |seen: Box<dyn Fn() -> bool>| {
+        let (stop, shutdown) = tokio::sync::watch::channel(false);
+        let running = tokio::spawn(run(pool.clone(), shutdown));
+        async move {
+            tokio::time::timeout(std::time::Duration::from_secs(30), async {
+                while !seen() {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("the loop's first turn");
+            stop.send(true).unwrap();
+            tokio::time::timeout(std::time::Duration::from_secs(30), running)
+                .await
+                .expect("a shutdown ends the loop")
+                .unwrap();
+        }
+    };
+
+    // The sweep works and the pass cannot claim.
+    sqlx::query(&format!(
+        "ALTER TABLE {table} RENAME COLUMN next_attempt_at TO due_at"
+    ))
+    .execute(pool)
+    .await
+    .unwrap();
+    let started = chrono::Utc::now().timestamp();
+    let before = (failures(pass), failures(sweep), success(pass));
+    assert_eq!((logged(&pass_retry), logged(&sweep_retry)), (0, 0));
+    turn(Box::new(move || failures(pass) > before.0)).await;
+    assert_eq!(
+        (failures(pass), failures(sweep), success(pass)),
+        (before.0 + 1, before.1, before.2),
+        "the pass failed once under its own name, the sweep not at all"
+    );
+    assert!(
+        success(sweep) >= started,
+        "the sweep ended well under its name"
+    );
+    assert_eq!((logged(&pass_retry), logged(&sweep_retry)), (1, 0));
+
+    // Nothing works: the sweep fails under its name too.
+    pool.close().await;
+    turn(Box::new(move || {
+        failures(pass) > before.0 + 1 && failures(sweep) > before.1
+    }))
+    .await;
+    assert_eq!(
+        (failures(pass), failures(sweep), success(pass)),
+        (before.0 + 2, before.1 + 1, before.2)
+    );
+    assert_eq!((logged(&pass_retry), logged(&sweep_retry)), (2, 1));
+}

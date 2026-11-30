@@ -2391,3 +2391,20 @@ async fn a_trimming_event_pass_beside_the_orphan_cleanup_never_deadlocks(pool: P
     assert_eq!(now.len(), 20, "{now:?}");
     assert!(!now.contains(&gone));
 }
+
+/// The daemon's same-event loop is this hint's: its sweep and its pass are counted as the
+/// background loops `same_event_sweep` and `same_event`, and a failed one is logged from this
+/// module as "same-event sweep will retry" or "same-event pass will retry".
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_loop_runs_this_hints_sweep_and_pass_under_their_names(pool: PgPool) {
+    let config = Config::default();
+    assert_eq!(config.event.same_event_hint, SameEventHint::On);
+    common::hint_loop_is_wired(
+        &pool,
+        "same_event_dirty",
+        "same_event",
+        "same-event",
+        |pool, shutdown| same_event::run(pool, config.clone(), shutdown),
+    )
+    .await;
+}
