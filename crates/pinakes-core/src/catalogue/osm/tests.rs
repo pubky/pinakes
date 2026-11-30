@@ -771,7 +771,8 @@ fn with_contact(dir: &Path) -> Arc<crate::config::Config> {
 }
 
 /// The import's download from the region's mirror: a finished file is used again by a later
-/// attempt (one GET for two failed attempts); a changed region downloads its own file; a file
+/// attempt (one GET for two failed attempts), each of which gives the large-import turn back
+/// before it returns; a changed region downloads its own file; a file
 /// whose length leaves no room waits before any byte is written; a redirect to another host is
 /// not followed.
 #[sqlx::test(migrations = "../../migrations")]
@@ -800,6 +801,13 @@ async fn the_import_downloads_once_per_file_and_waits_for_room(pool: PgPool) {
     assert!(runner::step(&a, &ctx).await.is_err());
     assert!(runner::step(&a, &ctx).await.is_err());
     assert_eq!(asked.lock().unwrap().get("/a.osm.pbf"), Some(&1));
+    // A failed attempt has given the large-import turn back by the time it returns: another
+    // session takes it at once.
+    let turn = runner::SessionLock::try_take(&pool, crate::locks::CATALOGUE_LARGE_IMPORT)
+        .await
+        .unwrap()
+        .expect("the large-import turn is free after a failed attempt");
+    turn.release().await;
     // Another region's file: downloaded, and the import starts over on it.
     let b = region_importer(&cfg, format!("{base}/b.osm.pbf"), format!("{base}/updates"));
     assert_eq!(runner::step(&b, &ctx).await.unwrap(), runner::Next::Again);

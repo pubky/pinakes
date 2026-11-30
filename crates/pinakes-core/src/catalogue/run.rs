@@ -1138,6 +1138,22 @@ async fn large_import_under_way(
 /// plan one, wait for the large-import turn and the free disk it needs, run it to its end and
 /// record it. A failure leaves the run and its cursor for the next step.
 pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
+    // The large-import turn, while this step holds it. Every way out gives it back, awaited: a
+    // lock left to its dropped connection ends only when the server sees the connection close,
+    // so the next step (another region's import, another catalogue) could find it still taken.
+    let mut large = None;
+    let next = step_holding(importer, ctx, &mut large).await;
+    if let Some(lock) = large.take() {
+        lock.release().await;
+    }
+    next
+}
+/// [`step`], with the large-import turn in `large` while it holds it.
+async fn step_holding(
+    importer: &dyn Importer,
+    ctx: &Context,
+    large: &mut Option<SessionLock>,
+) -> Result<Next> {
     let catalogue = importer.catalogue();
     let pool = &ctx.pool;
     let state = store::ensure_state(pool, catalogue).await?;
@@ -1157,7 +1173,6 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
     };
     // One large full import at a time: the lock while one runs, and the state rows for one that
     // was cut off and has not finished.
-    let mut large = None;
     if run == Run::Import && catalogue.large() {
         let Some(lock) = SessionLock::try_take(pool, crate::locks::CATALOGUE_LARGE_IMPORT).await?
         else {
@@ -1171,7 +1186,7 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
             set_waiting(pool, catalogue, &why).await?;
             return Ok(Next::Wait(ctx.pace.turn));
         }
-        large = Some(lock);
+        *large = Some(lock);
     }
     let dir = ctx.config.catalogues.work_dir(catalogue);
     let disk = || Failure::new("disk").at(dir.display().to_string());
@@ -1187,7 +1202,7 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
             gigabytes(free)
         );
         set_waiting(pool, catalogue, &why).await?;
-        if let Some(lock) = large {
+        if let Some(lock) = large.take() {
             lock.release().await;
         }
         return Ok(Next::Wait(ctx.pace.disk));
@@ -1279,14 +1294,21 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
                 phase: job.state.phase.clone(),
             });
             return abandon(
-                pool, catalogue, run, job.asked, position, before, large, error,
+                pool,
+                catalogue,
+                run,
+                job.asked,
+                position,
+                before,
+                large.take(),
+                error,
             )
             .await;
         }
         Err(error) => match error.downcast::<Waits>() {
             Ok(Waits(why)) => {
                 set_waiting(pool, catalogue, &why).await?;
-                if let Some(lock) = large {
+                if let Some(lock) = large.take() {
                     lock.release().await;
                 }
                 return Ok(Next::Wait(ctx.pace.disk));
@@ -1327,7 +1349,14 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
             if error.is::<Abandoned>() {
                 let position = job.position.take();
                 return abandon(
-                    pool, catalogue, run, job.asked, position, None, large, error,
+                    pool,
+                    catalogue,
+                    run,
+                    job.asked,
+                    position,
+                    None,
+                    large.take(),
+                    error,
                 )
                 .await;
             }
@@ -1351,7 +1380,7 @@ pub async fn step(importer: &dyn Importer, ctx: &Context) -> Result<Next> {
     .bind(&scope)
     .execute(pool)
     .await?;
-    if let Some(lock) = large {
+    if let Some(lock) = large.take() {
         lock.release().await;
     }
     info_or_debug!(
