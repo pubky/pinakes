@@ -50,7 +50,7 @@ use pipeline::{Counts, Out, Position};
 
 /// How often the recent changes are read when the cards are current.
 pub const UPDATE_EVERY: Duration = Duration::from_secs(15 * 60);
-/// The most time of changes one update reads, so a catch-up moves `current_as_of` run by run.
+/// The most time of changes one update reads, so a catch-up moves `upstream_at` run by run.
 pub const UPDATE_WINDOW: chrono::Duration = chrono::Duration::hours(6);
 /// The longest gap an update's position may have; longer waits for the next weekly dump.
 pub const LONGEST_GAP: chrono::Duration = chrono::Duration::days(5);
@@ -910,7 +910,7 @@ impl Importer for Wikidata {
             import: position.import && now - cursor.end > chrono::Duration::hours(1),
             limit: position.limit,
         })?);
-        job.set_current_as_of(cursor.end);
+        job.set_upstream_at(cursor.end);
         Ok(UpdateEnd::Done)
     }
 }
@@ -1211,7 +1211,7 @@ impl Wikidata {
         // The cards are as current as the dump: the changes are read from its date on.
         if let Some(at) = cursor.source.since() {
             let at = seconds(at);
-            job.set_current_as_of(at);
+            job.set_upstream_at(at);
             job.set_position(serde_json::to_value(UpdatePosition {
                 time: at,
                 import: true,
@@ -1854,7 +1854,7 @@ mod tests {
             last_import_at: None,
             last_update_at: None,
             import_requested: None,
-            current_as_of: None,
+            upstream_at: None,
             waiting: None,
             last_error: None,
             error_count: 0,

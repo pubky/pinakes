@@ -288,7 +288,7 @@ async fn software_imports_and_updates_only_what_changed(pool: PgPool) {
         .await
         .unwrap()
         .unwrap();
-    assert!(state.current_as_of.is_some());
+    assert!(state.upstream_at.is_some());
     let position = state.position.unwrap();
     for registry in ["crates.io", "f-droid", "flathub"] {
         assert!(position[registry]["version"].is_string(), "{position}");
@@ -313,7 +313,7 @@ async fn software_imports_and_updates_only_what_changed(pool: PgPool) {
         .unwrap();
     let as_of = state_of(&pool, Catalogue::Software)
         .await
-        .current_as_of
+        .upstream_at
         .unwrap();
     assert!(as_of <= chrono::Utc::now(), "{as_of}");
 
@@ -856,7 +856,7 @@ async fn openalex_imports_the_newest_copy_and_updates_by_date(pool: PgPool) {
         .unwrap();
     assert_eq!(state.position.as_ref().unwrap()["snapshot"], "2026-10-14");
     assert_eq!(
-        state.current_as_of.unwrap().date_naive().to_string(),
+        state.upstream_at.unwrap().date_naive().to_string(),
         "2026-10-14"
     );
 
@@ -2666,7 +2666,7 @@ async fn a_tranco_list_with_no_site_is_refused(pool: PgPool) {
         .unwrap_err();
     assert!(failed.to_string().contains("empty (list"), "{failed}");
     let after = state_of(&pool, Catalogue::Tranco).await;
-    assert_eq!(after.current_as_of, before.current_as_of);
+    assert_eq!(after.upstream_at, before.upstream_at);
     let position = after.position.unwrap();
     assert_eq!(position["list"], before.position.as_ref().unwrap()["list"]);
     assert!(position["refused"].is_string(), "{position}");

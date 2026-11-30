@@ -1135,7 +1135,7 @@ impl Importer for OpenAlex {
         let min = job.config().catalogues.openalex.min_citations;
         job.set_position(position(&manifest, min));
         if let Some(at) = snapshot_time(&manifest) {
-            job.set_current_as_of(at);
+            job.set_upstream_at(at);
         }
         job.upstream_version(&manifest.date).await?;
         Ok(())
@@ -1193,7 +1193,7 @@ impl Importer for OpenAlex {
         };
         job.set_position(position(&manifest, min));
         if let Some(at) = snapshot_time(&manifest) {
-            job.set_current_as_of(at);
+            job.set_upstream_at(at);
         }
         job.upstream_version(&manifest.date).await?;
         Ok(UpdateEnd::Done)

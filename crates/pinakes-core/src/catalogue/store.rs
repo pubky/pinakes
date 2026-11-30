@@ -77,7 +77,7 @@ pub struct State {
     pub import_requested: Option<String>,
     /// How current the cards are: the upstream time of the data the last finished run left (a
     /// dump's date, the time of the last change applied). The update lag counts from it.
-    pub current_as_of: Option<DateTime<Utc>>,
+    pub upstream_at: Option<DateTime<Utc>>,
     /// Why the importer waits (free disk, another large import, its lock), while it does.
     pub waiting: Option<String>,
     /// The last failure, kept after a later success; `error_count` counts them all.
@@ -102,7 +102,7 @@ pub const WAITING_SINCE: &str = "waiting_since";
 pub(crate) const POSITION_WITHOUT_WAIT: &str = "CASE WHEN position ? 'waiting_since' THEN nullif(position-'waiting_since','{}'::jsonb) ELSE position END";
 /// A state row's columns as a [`State`] reads them.
 fn state_columns() -> String {
-    format!("catalogue,phase,run,generation,cursor,{POSITION_WITHOUT_WAIT} AS position,cards,upstream_version,last_import_at,last_update_at,current_as_of,import_requested,waiting,last_error,error_count,updated_at,scope,generation_cards,shrink_allowed")
+    format!("catalogue,phase,run,generation,cursor,{POSITION_WITHOUT_WAIT} AS position,cards,upstream_version,last_import_at,last_update_at,upstream_at,import_requested,waiting,last_error,error_count,updated_at,scope,generation_cards,shrink_allowed")
 }
 /// The state row of `catalogue`, made when it has none: one statement, so a drop that deletes
 /// the row at the same time can't leave it missing between a write and a read.
@@ -726,7 +726,7 @@ pub fn status_table(config: &CataloguesConfig, states: &[State]) -> String {
             one_line(state.and_then(|s| s.upstream_version.as_deref())),
             at(state.and_then(|s| s.last_import_at)),
             at(state.and_then(|s| s.last_update_at)),
-            at(state.and_then(|s| s.current_as_of)),
+            at(state.and_then(|s| s.upstream_at)),
             waiting_cell(state),
             one_line(state.and_then(|s| s.last_error.as_deref())),
         ]);
@@ -773,7 +773,7 @@ mod tests {
             upstream_version: Some("2026-11-24".into()),
             last_import_at: Some("2026-11-24T10:00:00Z".parse().unwrap()),
             last_update_at: None,
-            current_as_of: Some("2026-11-23T00:00:00Z".parse().unwrap()),
+            upstream_at: Some("2026-11-23T00:00:00Z".parse().unwrap()),
             scope: None,
             generation_cards: 0,
             shrink_allowed: false,
@@ -823,7 +823,7 @@ mod tests {
             upstream_version: None,
             last_import_at: None,
             last_update_at: None,
-            current_as_of: None,
+            upstream_at: None,
             scope: None,
             generation_cards: 0,
             shrink_allowed: false,
@@ -873,7 +873,7 @@ mod tests {
             upstream_version: None,
             last_import_at: None,
             last_update_at: None,
-            current_as_of: None,
+            upstream_at: None,
             import_requested: None,
             waiting: Some("free disk 1.0 GB".into()),
             last_error: Some("refused (8 of 17 cards gone)".into()),

@@ -152,7 +152,7 @@ page is written (`refused`,
 position, and once it is five days old a newer dump is imported. A changed class or genre gives its new label to the
 cards read after it (`labels.tsv`); cards already written keep their labels until they change.
 Each run moves the position to the end of the changes it read, and the cards are current as of
-that time (`current_as_of`). While the position is more than an hour behind, the next run starts at
+that time (`upstream_at`). While the position is more than an hour behind, the next run starts at
 once; else every 15 minutes.
 
 After an import the position is the dump's date, which is two or three days old by the time the

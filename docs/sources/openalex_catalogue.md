@@ -97,7 +97,7 @@ are no longer in `data/`), so an update can't see that a work went. A new snapsh
 180 days or more after the last full import is read by a full import instead of an update: the
 works it no longer lists lose their cards. A changed `min_citations` also makes the next update
 a full import. A full import whose manifest lists no works file is refused (`empty`) and removes
-nothing. `current_as_of` is the snapshot's date; the
+nothing. `upstream_at` is the snapshot's date; the
 allowed lag is 100 days.
 
 ## Sample run

@@ -331,7 +331,7 @@ impl Software {
             .max()
         {
             // Never ahead of now (an entry's time is the file's own word).
-            job.set_current_as_of(at.min(chrono::Utc::now()));
+            job.set_upstream_at(at.min(chrono::Utc::now()));
         }
         // The refusals that stand: the earlier ones of registries not read since, and this run's.
         let mut standing: BTreeMap<String, Value> = standing
