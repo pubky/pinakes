@@ -514,6 +514,7 @@ async fn start(
             pool.clone(),
             config.grace_days,
             config.preview_grace_hours,
+            config.cleanup_cascade_rows,
             config.refresh.retention_days,
             config.also_on.prune_batch,
             MAINTENANCE_PERIOD,

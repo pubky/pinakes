@@ -3,10 +3,12 @@ use std::time::Duration;
 use tokio::sync::watch;
 
 /// An independent timer cannot be starved by a continuously nonempty ingestion feed.
+#[allow(clippy::too_many_arguments)]
 pub async fn run(
     pool: PgPool,
     grace_days: u32,
     preview_grace_hours: u32,
+    cleanup_cascade_rows: i64,
     retention_days: u32,
     prune_batch: i64,
     period: Duration,
@@ -34,10 +36,13 @@ pub async fn run(
         }
         // Cleanup may run for minutes: the fold keeps its minute meanwhile, and shutdown stops it
         // between two batches.
-        let cleanup =
-            crate::changes::delete_orphans_within(&pool, grace_days, preview_grace_hours, || {
-                *stop.borrow()
-            });
+        let cleanup = crate::changes::delete_orphans_within(
+            &pool,
+            grace_days,
+            preview_grace_hours,
+            cleanup_cascade_rows,
+            || *stop.borrow(),
+        );
         tokio::pin!(cleanup);
         let cleaned = loop {
             tokio::select! {
@@ -124,6 +129,7 @@ mod tests {
             pool,
             7,
             24,
+            5000,
             30,
             1000,
             Duration::from_secs(3600),

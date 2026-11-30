@@ -70,6 +70,9 @@ pub struct Config {
     /// Hours a resource nothing ever referenced (one only previewed) is kept, at most `grace_days`.
     #[serde(skip)]
     pub preview_grace_hours: u32,
+    /// The rows one orphan cleanup batch deletes at most: each resource and its occurrences.
+    #[serde(skip)]
+    pub cleanup_cascade_rows: i64,
     /// New previews (`POST /v1/resolve` of a link the instance did not know) per hour, for the
     /// whole instance.
     #[serde(skip)]
@@ -379,6 +382,7 @@ impl Config {
             ingest: IngestConfig::default(),
             grace_days: 7,
             preview_grace_hours: 24,
+            cleanup_cascade_rows: crate::changes::CLEANUP_CASCADE_ROWS,
             preview_new_per_hour: 1000,
             preview_new_per_client_per_hour: 100,
             // The web route (and the event routes on it) fetches arbitrary hosts: twice the
@@ -879,6 +883,22 @@ pub struct SearchConfig {
     pub heavy_searches: usize,
     #[serde(skip)]
     pub heavy_wait_ms: u64,
+    /// Searches whose page Postgres reads whole outside a text turn (a filtered page, a page
+    /// whose prefix missed, a heavy search) run at once (`api::search`'s plain reads); one more
+    /// waits for a turn, at most `heavy_wait_ms`, then answers 503.
+    #[serde(skip)]
+    pub plain_reads: usize,
+    /// The resources a page's prefix holds before its ties (`api::rank_prefix`).
+    #[serde(skip)]
+    pub prefix_rows: usize,
+    /// The scores updated after a page's instant a prefix takes in; with more, the page reads
+    /// every match.
+    #[serde(skip)]
+    pub prefix_late: usize,
+    /// The most resources a prefix takes in, its last one's ties included; with more, the page
+    /// reads every match.
+    #[serde(skip)]
+    pub prefix_ties: usize,
     #[serde(skip)]
     pub reach_timeout_secs: u64,
     /// The taggers a related page samples: the authors of a resource's most recent tags, at most
@@ -920,6 +940,10 @@ impl Default for SearchConfig {
             map_cluster_timeout_ms: 3000,
             heavy_searches: 4,
             heavy_wait_ms: 1000,
+            plain_reads: 6,
+            prefix_rows: 1000,
+            prefix_late: 1000,
+            prefix_ties: 11_000,
             reach_timeout_secs: 5,
             related_taggers: 200,
             related_window_days: 365,
@@ -1505,6 +1529,18 @@ impl Config {
         {
             bail!("limits.search_heavy_wait_ms must be 0 to 30000 and under the MCP tool timeout (limits.request_timeout_secs - 2 s)");
         }
+        if !(1..=8).contains(&self.search.plain_reads) {
+            bail!("limits.search_plain_reads must be 1 to 8");
+        }
+        if !(501..=100_000).contains(&self.search.prefix_rows) {
+            bail!("limits.search_prefix_rows must be 501 to 100000");
+        }
+        if self.search.prefix_late > 100_000 {
+            bail!("limits.search_prefix_late must be 0 to 100000");
+        }
+        if !(self.search.prefix_rows..=1_000_000).contains(&self.search.prefix_ties) {
+            bail!("limits.search_prefix_ties must be limits.search_prefix_rows to 1000000");
+        }
         // A search's reach reads share this one deadline (`Nexus::reach_by`). Reads that
         // outlast the request are a 504 where they would be the reach's own answer, and
         // through MCP the tool call's deadline comes first.
@@ -1536,6 +1572,7 @@ impl Config {
             || !(1..=1024).contains(&self.ingest.max_label_bytes)
             || !(1..=2048).contains(&self.ingest.max_object_path_bytes)
             || self.grace_days > 3650
+            || !(100..=1_000_000).contains(&self.cleanup_cascade_rows)
             || !(1..=32).contains(&self.queue.max_failures)
             || self.queue.timeout_grace > 32
             || !(30..=3600).contains(&self.queue.lease_secs)
@@ -1685,6 +1722,44 @@ mod tests {
     }
     /// The heavy searches' turns stay under the API pool, and their wait under the MCP tool
     /// timeout, so a search with no turn answers 503 before any deadline answers 504.
+    /// The plain reads' turns stay under the API pool (card reads keep connections), and the
+    /// prefix's bounds hold at least a page of the most rows and the row past it.
+    #[test]
+    fn plain_read_and_prefix_limits_have_config_bounds() {
+        let search = Config::default().search;
+        assert_eq!(
+            (
+                search.plain_reads,
+                search.prefix_rows,
+                search.prefix_late,
+                search.prefix_ties
+            ),
+            (6, 1000, 1000, 11_000)
+        );
+        for (limits, ok) in [
+            (serde_json::json!({"search_plain_reads": 0}), false),
+            (serde_json::json!({"search_plain_reads": 8}), true),
+            (serde_json::json!({"search_plain_reads": 9}), false),
+            (serde_json::json!({"search_prefix_rows": 500}), false),
+            (serde_json::json!({"search_prefix_rows": 501}), true),
+            (serde_json::json!({"search_prefix_rows": 100_001}), false),
+            (serde_json::json!({"search_prefix_late": 0}), true),
+            (serde_json::json!({"search_prefix_late": 100_001}), false),
+            (serde_json::json!({"search_prefix_ties": 999}), false),
+            (serde_json::json!({"search_prefix_ties": 1000}), true),
+            (
+                serde_json::json!({"search_prefix_rows": 2000, "search_prefix_ties": 1500}),
+                false,
+            ),
+            (serde_json::json!({"search_prefix_ties": 1_000_001}), false),
+        ] {
+            assert_eq!(
+                with(serde_json::json!({ "limits": limits })).is_ok(),
+                ok,
+                "{limits}"
+            );
+        }
+    }
     #[test]
     fn heavy_search_limits_have_config_bounds() {
         assert_eq!(Config::default().search.heavy_searches, 4);
@@ -3119,6 +3194,8 @@ limits! {
     grace_days: u32 = |c| c.grace_days => [|c, v| c.grace_days = v],
     /// Hours a resource nothing ever referenced (one only previewed) is kept, at most `grace_days`.
     preview_grace_hours: u32 = |c| c.preview_grace_hours => [|c, v| c.preview_grace_hours = v],
+    /// Rows one orphan cleanup batch deletes at most (100–1000000): each resource and its occurrences, at least one resource.
+    cleanup_cascade_rows: i64 = |c| c.cleanup_cascade_rows => [|c, v| c.cleanup_cascade_rows = v],
     /// Resource refresh intervals by tier (seconds).
     refresh_resource_secs: [u64; 4] = |c| c.refresh.resource_secs => [|c, v| c.refresh.resource_secs = v],
     /// Container (calendar, feed) refresh intervals by tier (seconds).
@@ -3233,6 +3310,14 @@ limits! {
     search_heavy_searches: usize = |c| c.search.heavy_searches => [|c, v| c.search.heavy_searches = v],
     /// How long a facet, trending or related search waits for a turn before it answers 503 (0–30000 ms).
     search_heavy_wait_ms: u64 = |c| c.search.heavy_wait_ms => [|c, v| c.search.heavy_wait_ms = v],
+    /// Searches whose page Postgres reads whole outside a text turn, run at once (1–8, under the API pool's 10 connections).
+    search_plain_reads: usize = |c| c.search.plain_reads => [|c, v| c.search.plain_reads = v],
+    /// The best ranked resources a search page reads first, before their ties (501–100000).
+    search_prefix_rows: usize = |c| c.search.prefix_rows => [|c, v| c.search.prefix_rows = v],
+    /// The scores updated after a page's instant its prefix takes in; past it the page reads every match (0–100000).
+    search_prefix_late: usize = |c| c.search.prefix_late => [|c, v| c.search.prefix_late = v],
+    /// The most resources a page's prefix takes in with its last one's ties; past it the page reads every match (search_prefix_rows–1000000).
+    search_prefix_ties: usize = |c| c.search.prefix_ties => [|c, v| c.search.prefix_ties = v],
     /// Entries the rate limiter remembers when an API request adds a client address (100–100000). It shares one table with the preview limiter; past it the oldest entry is forgotten with its used budget. Also the client addresses the dump download limiter remembers per hour.
     api_cache_capacity: usize = |c| c.api.cache_capacity => [|c, v| c.api.cache_capacity = v],
     /// Seconds a request may take on either listener before it is answered 504 (8–600).

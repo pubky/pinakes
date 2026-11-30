@@ -240,6 +240,12 @@ CREATE TABLE resource_score (
     updated_at timestamp with time zone NOT NULL,
     newest_at timestamp with time zone NOT NULL
 );
+-- A search page reads its best ranked resources first (`api::rank_prefix`): by the activity
+-- rank's base-2 logarithm at no instant (`api::RANK_KEY`, which orders scores as the decayed
+-- score does), by the newest reference, and the scores updated after a page's instant.
+CREATE INDEX resource_score_rank_idx ON resource_score USING btree ((ln(score)/ln(2.0::float8)+extract(epoch FROM (updated_at-'1970-01-01 00:00:00+00'::timestamptz))/2592000.0) DESC) WHERE score > 0;
+CREATE INDEX resource_score_newest_idx ON resource_score USING btree (newest_at DESC);
+CREATE INDEX resource_score_updated_idx ON resource_score USING btree (updated_at);
 
 -- Where the Nexus feed was read up to, per Nexus.
 CREATE TABLE feed_cursor (
@@ -674,7 +680,7 @@ CREATE TRIGGER resource_search_index_update AFTER UPDATE OF uri, host, resolver,
     EXECUTE FUNCTION queue_search_index();
 CREATE TRIGGER reference_search_index AFTER INSERT OR DELETE OR UPDATE ON reference FOR EACH ROW EXECUTE FUNCTION queue_search_index();
 CREATE TRIGGER score_search_index AFTER INSERT OR DELETE OR UPDATE ON resource_score FOR EACH ROW EXECUTE FUNCTION queue_search_index();
-CREATE TRIGGER occurrence_search_index AFTER INSERT OR DELETE OR UPDATE ON occurrence FOR EACH ROW EXECUTE FUNCTION queue_search_index();
+CREATE TRIGGER occurrence_search_index AFTER INSERT OR UPDATE ON occurrence FOR EACH ROW EXECUTE FUNCTION queue_search_index();
 CREATE TRIGGER alias_search_index AFTER INSERT OR DELETE OR UPDATE ON resource_alias FOR EACH ROW EXECUTE FUNCTION queue_search_index_alias();
 CREATE TRIGGER osm_search_index_insert AFTER INSERT OR DELETE ON osm_place FOR EACH ROW EXECUTE FUNCTION queue_search_index_osm();
 CREATE TRIGGER osm_search_index_update AFTER UPDATE OF doc, status, name, display_name, type, type_path, category, point, versions ON osm_place FOR EACH ROW
@@ -822,16 +828,46 @@ CREATE FUNCTION bump_group_child_revision() RETURNS trigger
  WHERE id IN (CASE WHEN TG_OP<>'INSERT' THEN OLD.resource_id END, CASE WHEN TG_OP<>'DELETE' THEN NEW.resource_id END);
  RETURN NULL;
 END $$;
--- Removing a unit from a group marks every member dirty, so it locks the members' rows first (in
--- ID order) FOR NO KEY UPDATE: it waits for a save of a member (its row, then its mark) before it
--- marks, never after.
+-- The rows one statement deleted from `occurrence` or `resource_key` (`gone`), marked per resource
+-- still there as the row triggers mark one row: its row locked (in ID order, FOR NO KEY UPDATE as
+-- `mark_group_dirty` locks it: a save holding it is waited for before the mark), grouping's dirty
+-- mark and revision; for occurrences also the same-event mark and the text index's queue. Once per
+-- statement, so a feed deleted with thousands of occurrences (its cascade) or a mass expiry of keys
+-- costs one pass, not one per row; a resource the statement's cascade deleted is skipped.
+CREATE FUNCTION children_deleted() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$ DECLARE owners text[];
+BEGIN
+ SELECT array_agg(id ORDER BY id) INTO owners FROM (SELECT id FROM resource WHERE id IN (SELECT resource_id FROM gone) ORDER BY id FOR NO KEY UPDATE) r;
+ IF TG_TABLE_NAME='occurrence' THEN
+  INSERT INTO search_index_queue(resource_id) SELECT DISTINCT resource_id FROM gone ORDER BY 1;
+ END IF;
+ IF owners IS NULL THEN RETURN NULL; END IF;
+ INSERT INTO group_dirty(resource_id) SELECT unnest(owners) ON CONFLICT DO NOTHING;
+ UPDATE resource SET group_revision=group_revision+1 WHERE id=ANY(owners);
+ IF TG_TABLE_NAME='occurrence' THEN
+  INSERT INTO same_event_dirty(resource_id) SELECT unnest(owners)
+   ON CONFLICT(resource_id) DO UPDATE SET next_attempt_at=excluded.next_attempt_at WHERE same_event_dirty.next_attempt_at>excluded.next_attempt_at;
+ END IF;
+ RETURN NULL;
+END $$;
+-- Removing units from groups (`gone`, one statement's rows) marks every member left in those
+-- groups dirty, so it locks the members' rows first (in ID order) FOR NO KEY UPDATE: it waits for a
+-- save of a member (its row, then its mark) before it marks, never after. A group no unit is left
+-- in goes, unless curated. Once per statement: a feed deleted with thousands of grouped
+-- occurrences costs one pass, not one per unit.
 CREATE FUNCTION group_member_deleted() RETURNS trigger
     LANGUAGE plpgsql
-    AS $$ BEGIN
- PERFORM 1 FROM resource WHERE id IN(SELECT resource_id FROM group_unit WHERE group_id=OLD.group_id) ORDER BY id FOR NO KEY UPDATE;
- DELETE FROM group_input WHERE resource_id IN(SELECT resource_id FROM group_unit WHERE group_id=OLD.group_id);
- INSERT INTO group_dirty(resource_id) SELECT resource_id FROM group_unit WHERE group_id=OLD.group_id ON CONFLICT DO NOTHING;
- DELETE FROM "group" g WHERE id=OLD.group_id AND NOT curated AND NOT EXISTS(SELECT 1 FROM group_unit u WHERE u.group_id=g.id);
+    AS $$ DECLARE groups text[]; members text[];
+BEGIN
+ SELECT array_agg(DISTINCT group_id) INTO groups FROM gone WHERE group_id IS NOT NULL;
+ IF groups IS NULL THEN RETURN NULL; END IF;
+ SELECT array_agg(id ORDER BY id) INTO members FROM (SELECT id FROM resource WHERE id IN(SELECT resource_id FROM group_unit WHERE group_id=ANY(groups)) ORDER BY id FOR NO KEY UPDATE) r;
+ IF members IS NOT NULL THEN
+  DELETE FROM group_input WHERE resource_id=ANY(members);
+  INSERT INTO group_dirty(resource_id) SELECT unnest(members) ON CONFLICT DO NOTHING;
+ END IF;
+ DELETE FROM "group" g WHERE id=ANY(groups) AND NOT curated AND NOT EXISTS(SELECT 1 FROM group_unit u WHERE u.group_id=g.id);
  RETURN NULL;
 END $$;
 
@@ -846,9 +882,9 @@ $$;
 
 CREATE TRIGGER group_resource_dirty AFTER INSERT OR UPDATE OF doc ON resource FOR EACH ROW EXECUTE FUNCTION mark_group_dirty();
 CREATE TRIGGER group_resource_revision BEFORE UPDATE OF doc, status, uri, host, point, start_at, end_at, type, name, osm_version ON resource FOR EACH ROW EXECUTE FUNCTION bump_group_resource_revision();
-CREATE TRIGGER group_occurrence_dirty AFTER INSERT OR DELETE OR UPDATE ON occurrence FOR EACH ROW EXECUTE FUNCTION mark_group_dirty();
-CREATE TRIGGER group_occurrence_revision AFTER INSERT OR DELETE OR UPDATE ON occurrence FOR EACH ROW EXECUTE FUNCTION bump_group_child_revision();
-CREATE TRIGGER group_member_deleted AFTER DELETE ON group_unit FOR EACH ROW EXECUTE FUNCTION group_member_deleted();
+CREATE TRIGGER group_occurrence_dirty AFTER INSERT OR UPDATE ON occurrence FOR EACH ROW EXECUTE FUNCTION mark_group_dirty();
+CREATE TRIGGER group_occurrence_revision AFTER INSERT OR UPDATE ON occurrence FOR EACH ROW EXECUTE FUNCTION bump_group_child_revision();
+CREATE TRIGGER group_member_deleted AFTER DELETE ON group_unit REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION group_member_deleted();
 CREATE TRIGGER group_units_revision BEFORE INSERT OR DELETE OR UPDATE ON group_unit FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
 CREATE TRIGGER groups_revision BEFORE INSERT OR DELETE OR UPDATE ON "group" FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
 
@@ -1012,8 +1048,9 @@ CREATE TRIGGER also_on_resource_dirty AFTER INSERT OR UPDATE OF doc, status ON r
 
 -- A changed key regroups its resource; changed keys, facts and links change what a search finds
 -- and shows.
-CREATE TRIGGER resource_key_group_dirty AFTER INSERT OR DELETE OR UPDATE OF key ON resource_key FOR EACH ROW EXECUTE FUNCTION mark_group_dirty();
-CREATE TRIGGER resource_key_group_revision AFTER INSERT OR DELETE OR UPDATE OF key ON resource_key FOR EACH ROW EXECUTE FUNCTION bump_group_child_revision();
+CREATE TRIGGER resource_key_group_dirty AFTER INSERT OR UPDATE OF key ON resource_key FOR EACH ROW EXECUTE FUNCTION mark_group_dirty();
+CREATE TRIGGER resource_key_group_revision AFTER INSERT OR UPDATE OF key ON resource_key FOR EACH ROW EXECUTE FUNCTION bump_group_child_revision();
+CREATE TRIGGER resource_key_deleted AFTER DELETE ON resource_key REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION children_deleted();
 CREATE TRIGGER resource_key_revision BEFORE INSERT OR DELETE OR UPDATE ON resource_key FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
 CREATE TRIGGER resource_fact_revision BEFORE INSERT OR DELETE OR UPDATE ON resource_fact FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
 CREATE TRIGGER derived_link_revision BEFORE INSERT OR DELETE OR UPDATE ON derived_link FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
@@ -1234,7 +1271,10 @@ BEGIN
  RETURN NULL;
 END $$;
 CREATE TRIGGER same_event_resource_dirty AFTER INSERT OR UPDATE OF name, start_at, point, venue_id, type_path, doc ON resource FOR EACH ROW EXECUTE FUNCTION mark_same_event_dirty();
-CREATE TRIGGER same_event_occurrence_dirty AFTER INSERT OR DELETE OR UPDATE ON occurrence FOR EACH ROW EXECUTE FUNCTION mark_same_event_dirty();
+CREATE TRIGGER same_event_occurrence_dirty AFTER INSERT OR UPDATE ON occurrence FOR EACH ROW EXECUTE FUNCTION mark_same_event_dirty();
+-- A feed's deleted occurrences (a save that drops them, retention, the feed's own deletion) are
+-- marked once per statement, after the row triggers' rules for a deletion (`children_deleted`).
+CREATE TRIGGER occurrence_deleted AFTER DELETE ON occurrence REFERENCING OLD TABLE AS gone FOR EACH STATEMENT EXECUTE FUNCTION children_deleted();
 
 -- An event name as the hint compares it: lower case; without dates, times and years
 -- (`21.10.2026`, `2026-10-21`, `6.11.`, `21.`, `19:00`, `7pm`, `2026`, a month name with its

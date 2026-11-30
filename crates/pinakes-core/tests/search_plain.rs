@@ -1,0 +1,154 @@
+//! A search whose page Postgres reads whole outside a text turn (a filtered page, a page whose
+//! prefix missed, a heavy search) takes a turn of `limits.search_plain_reads` first, and a page
+//! read that runs past the pool's statement timeout answers 503 with `Retry-After`, not 500.
+use pinakes_core::{
+    api::{self, AppState},
+    catalogue::{store, Card, Catalogue},
+    config::Config,
+    telemetry::search_plain_busy_count,
+};
+use serde_json::json;
+use sqlx::PgPool;
+mod common;
+
+/// The plain-read counters are the process's: the tests that read them take turns.
+static COUNTED: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+/// A search's status and `Retry-After` header, asked by the client `127.0.0.2`.
+async fn status_of(app: &axum::Router, path: &str) -> (u16, Option<String>) {
+    use tower::ServiceExt;
+    let mut request = axum::http::Request::builder()
+        .uri(path)
+        .body(axum::body::Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(axum::extract::ConnectInfo(
+        "127.0.0.2:1234".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    let response = app.clone().oneshot(request).await.unwrap();
+    let retry = response
+        .headers()
+        .get("retry-after")
+        .map(|v| v.to_str().unwrap().to_owned());
+    (response.status().as_u16(), retry)
+}
+
+/// `n` Wikidata cards nobody referenced, from a full import that has finished.
+async fn import_cards(pool: &PgPool, n: usize) {
+    let cards: Vec<Card> = (1..=n)
+        .map(|n| Card {
+            source_id: format!("Q{n}"),
+            uri: format!("https://en.wikipedia.org/wiki/Item_{n}"),
+            r#type: "Mountain".into(),
+            name: format!("Mountain {n}"),
+            description: Some(format!("Mountain {n}, an item.")),
+            keys: vec![format!("wikidata:Q{n}")],
+            fame: 0.5,
+            ..Card::default()
+        })
+        .collect();
+    store::upsert(pool, Catalogue::Wikidata, 1, &cards, None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE catalogue_state SET generation=1,last_import_at=now() WHERE catalogue=$1")
+        .bind(Catalogue::Wikidata.name())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+/// A wide filtered page whose read runs past the pool's statement timeout (here 300 ms, held up
+/// by a lock on `resource`; the daemon's pool cuts at 5 s) answers 503 with `Retry-After: 1`,
+/// counted once as `timeout`, not 500; once the read is free again it answers.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_page_read_past_the_statement_timeout_answers_503(pool: PgPool) {
+    let _counted = COUNTED.lock().await;
+    pinakes_core::store::ensure_resource(&pool, "https://shop.example/")
+        .await
+        .unwrap();
+    let short = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(10)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET statement_timeout = '300ms'")
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let app = api::router(AppState::new(short, Config::default()).unwrap());
+    let path = "/v1/search?category=shop";
+    assert_eq!(status_of(&app, path).await.0, 200);
+    let timeouts = search_plain_busy_count("timeout");
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE resource IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let answer = status_of(&app, path).await;
+    lock.rollback().await.unwrap();
+    assert_eq!(answer, (503, Some("1".into())));
+    assert_eq!(search_plain_busy_count("timeout"), timeouts + 1);
+    assert_eq!(status_of(&app, path).await.0, 200);
+}
+
+/// With every plain-read turn taken, a burst of filtered searches that list no catalogue card
+/// (a category, `sort=recent`) each waits
+/// `limits.search_heavy_wait_ms` and answers 503 with `Retry-After: 1` (counted as `turn`), while
+/// a page with catalogue cards (read under a text turn) still answers; a freed turn serves the
+/// filtered searches again.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_burst_over_the_plain_reads_answers_503_while_card_reads_answer(pool: PgPool) {
+    let _counted = COUNTED.lock().await;
+    for n in 0..20 {
+        let id = pinakes_core::store::ensure_resource(&pool, &format!("https://plain.example/{n}"))
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO reference(resource_id,author,kind,object_path,label,created_at) VALUES($1,repeat('a',52),'tag','/pub/test/plain/'||$2,'plain',now())")
+            .bind(&id)
+            .bind(n)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    import_cards(&pool, 30).await;
+    let config = Config::from_value(json!({"api": {"requests_per_minute": 10_000}, "limits": {
+        "search_plain_reads": 2,
+        "search_heavy_wait_ms": 200,
+    }}))
+    .unwrap();
+    let state = AppState::new(pool.clone(), config).unwrap();
+    let held = [
+        state.hold_plain_read().unwrap(),
+        state.hold_plain_read().unwrap(),
+    ];
+    let app = api::router(state);
+    let busy = search_plain_busy_count("turn");
+    // Filters only referenced links have, so no card is listed and no text turn is held.
+    let filtered = [
+        "/v1/search?category=shop",
+        "/v1/search?category=food&tags=plain",
+        "/v1/search?sort=recent&host=plain.example",
+        "/v1/search?sort=recent&type=WebPage",
+        "/v1/search?sort=recent&tags=plain",
+    ];
+    let burst =
+        futures_util::future::join_all(filtered.iter().map(|path| status_of(&app, path))).await;
+    for (path, answer) in filtered.iter().zip(&burst) {
+        assert_eq!(answer, &(503, Some("1".into())), "{path}");
+    }
+    assert_eq!(
+        search_plain_busy_count("turn"),
+        busy + filtered.len() as u64
+    );
+    // A page with cards, read under a text turn, takes no plain read.
+    let (status, page) = common::get_from(&app, "127.0.0.3:1", "/v1/search?limit=50").await;
+    assert_eq!(status, 200, "{page}");
+    assert!(page["items"].as_array().unwrap().len() > 20, "{page}");
+    drop(held);
+    for path in filtered {
+        assert_eq!(status_of(&app, path).await.0, 200, "{path}");
+    }
+}

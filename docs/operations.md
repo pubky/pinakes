@@ -188,6 +188,7 @@ Set a limit in `[limits]` or as `PINAKES__LIMITS__<NAME>`. A value outside its r
 | `max_object_path_bytes` | `2048` | 1–2048 | Longest accepted Pubky object path (bytes). |
 | `grace_days` | `7` | 0–3650 | Days an unreferenced resource is kept before orphan cleanup. |
 | `preview_grace_hours` | `24` | 1–87600 | Hours a resource nothing ever referenced (one only previewed) is kept, at most `grace_days`. |
+| `cleanup_cascade_rows` | `5000` | 100–1000000 | Rows one orphan cleanup batch deletes at most: each resource and its occurrences (a feed's), at least one resource. Each batch holds every writer while it runs. |
 | `refresh_resource_secs` | `[604800, 172800, 21600, 3600]` | each 1–31536000 | Resource refresh intervals by [tier](#refresh-tiers) (seconds). |
 | `refresh_container_secs` | `[86400, 43200, 21600, 3600]` | each 1–31536000 | Container (calendar, feed) refresh intervals by tier (seconds). |
 | `refresh_cursor_secs` | `300` | 1–86400 | Cursor feed refresh interval (seconds). |
@@ -268,8 +269,12 @@ resolver limits apply to pubky and to each card route.
 | `search_index_commit_secs` | `2` | 1–60 | Seconds between two passes that commit queued changes to the text index. |
 | `search_index_searches` | `0` | 0–256 | Text searches the text index runs at once; `0` is one per CPU core. One more waits for a turn; one client address runs at most half of them while others wait ([Text index](#text-index)). Behind a proxy, set `api.trusted_proxies`, or every client counts as the proxy's one address. |
 | `search_index_budget_ms` | `2000` | 100–30000 | The most a text search's index stage takes, its wait for a turn included; past it the search answers 503. |
-| `search_heavy_searches` | `4` | 1–8 | Facet, trending and related searches Postgres runs at once. At 8 or fewer, at least two of the API pool's 10 connections stay free of them; plain searches take no turn. One more waits for a turn; one client address runs at most half of them while others wait. |
-| `search_heavy_wait_ms` | `1000` | 0–30000 | How long a facet, trending or related search waits for a turn; past it the search answers 503 with `Retry-After: 1`. Must be under `request_timeout_secs` less two seconds (an MCP tool call's time), so a waiting search answers 503, not 504. |
+| `search_heavy_searches` | `4` | 1–8 | Facet, trending and related searches Postgres runs at once. At 8 or fewer, at least two of the API pool's 10 connections stay free of them. One read outside a text-search turn also takes a turn of `search_plain_reads`. One more waits for a turn; one client address runs at most half of them while others wait. |
+| `search_heavy_wait_ms` | `1000` | 0–30000 | How long a facet, trending or related search waits for a turn, and a search for a turn of `search_plain_reads`; past it the search answers 503 with `Retry-After: 1`. Must be under `request_timeout_secs` less two seconds (an MCP tool call's time), so a waiting search answers 503, not 504. |
+| `search_plain_reads` | `6` | 1–8 | Searches whose page Postgres reads whole outside a text-search turn run at once: a filtered page that lists no catalogue card (`category`, `sort=recent`, `venue`, a time; any filter with the catalogues off), a page whose prefix of `search_prefix_rows` did not hold, a facet, trending or related search read that way. One more waits for a turn (`search_heavy_wait_ms`), then answers 503 with `Retry-After: 1`; one client address runs at most half of them while others wait. Pages read under a text-search turn (text, catalogue cards) and a page its prefix holds take none, so at 6 four of the API pool's 10 connections stay for them. |
+| `search_prefix_rows` | `1000` | 501–100000 | The best ranked resources a search page with no filter reads first (by activity or newest reference); the page stands when its last row outranks every resource left out, else it reads every match. At least a page of the most rows (500) and the row past it. |
+| `search_prefix_late` | `1000` | 0–100000 | The scores updated after a page's instant (a later page of a walk) its prefix takes in; with more, the page reads every match. |
+| `search_prefix_ties` | `11000` | `search_prefix_rows`–1000000 | The most resources a prefix takes in, its last one's ties included; with more, the page reads every match. |
 | `api_cache_capacity` | `10000` | 100–100000 | Entries the rate limiter's table holds when an API request adds a client address. Past it the oldest entry is forgotten with its used budget, so keep it above the clients, preview clients and previewed links seen in a minute. Also the client addresses the dump download limiter remembers per hour. |
 | `preview_cache_capacity` | `10000` | 100–100000 | The same table's size when a preview adds its client address and link. Keep it equal to `api_cache_capacity`. |
 | `preview_requests_per_minute` | `30` | 1 or more | Preview requests per minute per client. |
@@ -921,10 +926,12 @@ next poll waits `limits.poll_secs`, and the cards stay through the grace period.
 
 ### Cleanup
 
-The hourly cleanup deletes orphans in batches of 100, until it has caught up or for two minutes at most.
-It takes turns with the same-recording and same-event passes (one advisory lock per hint), so a batch
-waits for a hint read in progress. An orphan whose hint rows another transaction holds, and the rest of a
-run whose batch hit a database deadlock twice (logged), are left for the next run.
+The hourly cleanup deletes orphans in batches of at most 100 resources and `limits.cleanup_cascade_rows`
+rows (each resource and its occurrences), until it has caught up or for two minutes at most. It finds them
+before it takes any lock, and checks only those again under the write order, so other writers wait for the
+deletes alone. It takes turns with the same-recording and same-event passes (one advisory lock per hint),
+so a batch waits for a hint read in progress. An orphan whose hint rows another transaction holds, and the
+rest of a run whose batch hit a database deadlock twice (logged), are left for the next run.
 
 | Resource | Kept for |
 | --- | --- |

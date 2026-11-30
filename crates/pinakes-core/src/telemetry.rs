@@ -261,6 +261,14 @@ impl Metrics {
             MAP_CLUSTERS_BUSY.with_label_values(&[reason]);
         }
         registry.register(Box::new(SEARCH_HEAVY_BUSY.clone()))?;
+        registry.register(Box::new(SEARCH_PLAIN_BUSY.clone()))?;
+        for reason in ["turn", "share", "timeout"] {
+            SEARCH_PLAIN_BUSY.with_label_values(&[reason]);
+        }
+        registry.register(Box::new(SEARCH_PREFIX.clone()))?;
+        for result in ["held", "missed"] {
+            SEARCH_PREFIX.with_label_values(&[result]);
+        }
         for reason in ["turn", "share"] {
             SEARCH_HEAVY_BUSY.with_label_values(&[reason]);
         }
@@ -995,6 +1003,46 @@ static SEARCH_HEAVY_BUSY: std::sync::LazyLock<IntCounterVec> = std::sync::LazyLo
     )
     .expect("static metric")
 });
+/// Searches answered 503 whose page Postgres reads whole outside a text turn
+/// (`api::search`'s plain reads), by why: `turn` (none of `limits.search_plain_reads` free in
+/// time), `share` (its client ran half of them while others waited), `timeout` (a page read with
+/// no turn's budget ran past the pool's statement timeout).
+static SEARCH_PLAIN_BUSY: std::sync::LazyLock<IntCounterVec> = std::sync::LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "pinakes_search_plain_busy_total",
+            "Searches answered 503 whose page Postgres reads whole outside a text turn, by why: turn (no plain-read turn free in time), share (its client ran half of them), timeout (the read ran past the statement timeout)",
+        ),
+        &["reason"],
+    )
+    .expect("static metric")
+});
+pub fn search_plain_busy(reason: &'static str) {
+    SEARCH_PLAIN_BUSY.with_label_values(&[reason]).inc();
+}
+/// The plain-read 503s counted for `reason` so far.
+pub fn search_plain_busy_count(reason: &'static str) -> u64 {
+    SEARCH_PLAIN_BUSY.with_label_values(&[reason]).get()
+}
+/// Search pages read from a prefix of the best ranked resources (`api::rank_prefix`), by whether
+/// the prefix held the page (`held`) or the whole read followed (`missed`).
+static SEARCH_PREFIX: std::sync::LazyLock<IntCounterVec> = std::sync::LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "pinakes_search_prefix_total",
+            "Search pages tried on a prefix of the best ranked resources, by whether it held the page (held) or the whole read followed (missed)",
+        ),
+        &["result"],
+    )
+    .expect("static metric")
+});
+pub fn search_prefix(result: &'static str) {
+    SEARCH_PREFIX.with_label_values(&[result]).inc();
+}
+/// The search pages counted for `result` so far.
+pub fn search_prefix_count(result: &'static str) -> u64 {
+    SEARCH_PREFIX.with_label_values(&[result]).get()
+}
 pub fn search_heavy_busy(reason: &'static str) {
     SEARCH_HEAVY_BUSY.with_label_values(&[reason]).inc();
 }

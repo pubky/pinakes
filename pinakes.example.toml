@@ -393,3 +393,4 @@ enabled = true # Periodic event-platform canaries, reported in metrics.
 
 # [limits]
 # resolver_concurrency = 2 # pubky and each card resolver; web_concurrency (4) for web and events
+# search_plain_reads = 6 # searches Postgres reads whole outside a text turn at once (1-8, under the API pool's 10)

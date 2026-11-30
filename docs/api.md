@@ -3399,6 +3399,13 @@ turn (a heavy turn, or a turn of the text searches before any read) gets its fac
 related units back: it costs its reach and boost units (their Nexus reads ran first), or one. One
 answered 503 after its reads began costs in full.
 
+A search whose page Postgres reads whole outside a text-search turn (a filtered page that lists
+no catalogue card, such as `category` or `sort=recent`; a page with no filter whose best ranked
+resources did not hold the page; a facet, trending or related search read that way) also takes one of
+`limits.search_plain_reads` (6) turns, waited for the same way: with none, it answers 503 with
+`Retry-After: 1`. A page whose read runs past the statement timeout (5 s) answers 503 with
+`Retry-After: 1` too. Either way the search's units stay spent, as for the other 503s.
+
 ### Errors
 
 A handler's errors are `{"error": "…"}`. So is a request the server could not read (a query, a
