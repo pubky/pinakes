@@ -68,12 +68,16 @@ thread clock (`CLOCK_THREAD_CPUTIME_ID`).
     `music_enrichment.rs`, `wikipedia.rs`, `wikimedia.rs` (Commons files), `episodes.rs` (a
     show's latest episodes), `podcast_index_api.rs`, `app_ids.rs` and `barcode.rs` (ID forms
     several modules read), `links.rs` (link forms every layer reads: ISBN, DOI, ISRC,
-    OpenStreetMap, MusicBrainz and Wikidata links), `forms.rs` (plain values and their
-    percent-encoding), `embed.rs` (a card's `embed`).
+    OpenStreetMap, MusicBrainz and Wikidata links), `forms.rs` (plain values, their
+    percent-encoding, the characters of a word), `embed.rs` (a card's `embed`).
   - `groups.rs`, `group_keys.rs`, `same_event.rs`, `same_recording.rs`, `hints.rs`,
     `matching.rs`: groups, the same-event and same-recording hints and what they share.
-  - `api.rs`, `change_api.rs`, `spatial.rs`, `recipes.rs`: the HTTP API, its OpenAPI document
-    and examples. `search_index.rs`: the text index a search with `q` reads its candidates from. `agents/`: the agents' guide (`/llms.txt`, `/skill.md`) and the MCP endpoint.
+  - `api/`, `change_api.rs`, `spatial.rs`, `recipes.rs`: the HTTP API, its OpenAPI document
+    and examples. `api/mod.rs` holds the router, search and the card reads; `api/state.rs`,
+    `api/error.rs`, `api/card.rs` and `api/cursor.rs` what every handler shares;
+    `api/occurrences.rs`, `api/episodes.rs`, `api/collections.rs` and `api/music_identity.rs` the
+    routes and card fields of `event/`, `episodes.rs`, `collections.rs` and `music_identity.rs`,
+    none of which imports `api`. `search_index.rs`: the text index a search with `q` reads its candidates from. `agents/`: the agents' guide (`/llms.txt`, `/skill.md`) and the MCP endpoint.
   - `config.rs`: configuration and every limit with its default.
   - `telemetry.rs`, `canary.rs`, `maintenance.rs`, `osm_dump.rs`, `locks.rs`, `adapter.rs`
     (each route's manifest: mode, cadence, expected fields, canary), `source.rs` (each source's

@@ -5,6 +5,7 @@
 //! reader always sees a whole file; the API only serves that file and never reads the database
 //! for it. A lock file keeps it to one writer per directory, across daemons.
 use anyhow::{Context, Result};
+use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
 use sqlx::PgPool;
 use std::{
@@ -13,6 +14,7 @@ use std::{
     time::{Duration, SystemTime},
 };
 use tokio::sync::watch;
+use utoipa::ToSchema;
 
 /// The file name, in `osm.dump_dir`.
 pub const FILE: &str = "osm_place.ndjson.gz";
@@ -22,7 +24,7 @@ pub const LOCK: &str = "osm_place.ndjson.gz.lock";
 /// One writer per process; the lock file keeps it to one per directory.
 static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// The public dump line format (see `api::OsmDumpPlace`); a new `osm_place` column is not exported
+/// The public dump line format (see [`OsmDumpPlace`]); a new `osm_place` column is not exported
 /// until it is added here, to the schema and to docs/api.md.
 pub const OSM_DUMP_LINE: &str = "SELECT jsonb_build_object('osm_type',osm_type,'osm_id',osm_id,'name',name,'type',type,'type_path',type_path,'category',category,\
     'point',CASE WHEN point IS NULL THEN NULL ELSE jsonb_build_object('lat',ST_Y(point),'lon',ST_X(point)) END,\
@@ -299,6 +301,136 @@ pub async fn run(
             }
         };
     }
+}
+
+/// First line of the OSM dump: the ODbL notice.
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct OsmDumpNotice {
+    notice: String,
+    #[schema(example = "ODbL-1.0")]
+    licence: String,
+    licence_url: String,
+    attribution_url: String,
+    #[schema(example = "osm_place")]
+    table: String,
+}
+/// One cached OSM object per line after the notice; every field is present, null where unknown.
+/// The projection is explicit (`OSM_DUMP_LINE`): internal columns never reach the dump.
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct OsmDumpPlace {
+    #[schema(example = "node")]
+    osm_type: String,
+    #[schema(example = 240109189)]
+    osm_id: i64,
+    #[schema(required = true)]
+    name: Option<String>,
+    /// Schema.org type, e.g. `City`.
+    r#type: String,
+    type_path: Vec<String>,
+    /// OSM `key/value` category, e.g. `place/city`.
+    #[schema(required = true)]
+    category: Option<String>,
+    /// Null for cached missing objects.
+    #[schema(required = true)]
+    point: Option<crate::model::Point>,
+    /// `[min_lon, min_lat, max_lon, max_lat]`.
+    #[schema(required = true)]
+    bbox: Option<Vec<f64>>,
+    #[schema(value_type = Object)]
+    address: Value,
+    /// Allowlisted OSM tags.
+    #[schema(value_type = Object)]
+    tags: Value,
+    #[schema(required = true)]
+    display_name: Option<String>,
+    /// `ok` or `missing`.
+    status: String,
+    fetched_at: DateTime<Utc>,
+    /// Every derived document served publicly, keyed by the version hash that change entries
+    /// and pinned resource documents name.
+    #[schema(value_type = Object)]
+    versions: Value,
+}
+/// One place of the OSM catalogue's import per line after the cached objects, while the catalogue
+/// is on: an `OsmDumpPlace` (`display_name` null, `status` `ok`, `fetched_at` the card's last
+/// write, `versions` empty) with three more fields; every field is present.
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct OsmDumpImportedPlace {
+    #[serde(flatten)]
+    place: OsmDumpPlace,
+    /// `catalogue`.
+    #[schema(example = "catalogue")]
+    from: String,
+    /// Its other names (`name:*`, `alt_name`, …).
+    other_names: Vec<String>,
+    /// Its earlier, unrelated names, oldest first: `name`, `category`, `until` (when it was
+    /// replaced).
+    #[schema(value_type = Vec<Object>)]
+    replaced: Value,
+}
+/// A dump line: the notice first, then one place per line.
+#[derive(ToSchema)]
+#[allow(dead_code, clippy::large_enum_variant)]
+#[serde(untagged)]
+pub enum OsmDumpLine {
+    Notice(OsmDumpNotice),
+    Place(OsmDumpPlace),
+    Imported(OsmDumpImportedPlace),
+    Rename(OsmDumpRename),
+    Successor(OsmDumpSuccessor),
+    Removed(OsmDumpRemoved),
+}
+/// After the imported places, while the OSM catalogue is on: an earlier name of an OSM object
+/// that has no imported place now.
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct OsmDumpRename {
+    /// `rename`.
+    #[schema(example = "rename")]
+    from: String,
+    osm_type: String,
+    osm_id: i64,
+    /// The earlier name.
+    name: String,
+    #[schema(required = true)]
+    category: Option<String>,
+    /// The name that replaced it.
+    new_name: String,
+    until: DateTime<Utc>,
+}
+/// After the renames, while the OSM catalogue is on: a deleted OSM object's successor.
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct OsmDumpSuccessor {
+    /// `successor`.
+    #[schema(example = "successor")]
+    from: String,
+    old_type: String,
+    old_id: i64,
+    new_type: String,
+    new_id: i64,
+    /// `wikidata` or `changeset`.
+    basis: String,
+    found_at: DateTime<Utc>,
+}
+/// After the successors, while the OSM catalogue is on: a named OSM object an update removed (it
+/// was deleted), as its card last was.
+#[derive(ToSchema)]
+#[allow(dead_code)]
+pub struct OsmDumpRemoved {
+    /// `removed`.
+    #[schema(example = "removed")]
+    from: String,
+    osm_type: String,
+    osm_id: i64,
+    name: String,
+    #[schema(required = true)]
+    category: Option<String>,
+    point: crate::model::Point,
+    removed_at: DateTime<Utc>,
 }
 
 #[cfg(test)]

@@ -61,7 +61,7 @@ card        typed document and its change journal                  store.rs, cha
   ▼
 text index  words, tags, labels, type, place per unit and card     search_index.rs
   ▼
-/v1 API     search, cards, lookup, resolve, occurrences, changes   api.rs, change_api.rs
+/v1 API     search, cards, lookup, resolve, occurrences, changes   api/, change_api.rs
 ```
 
 Paths are under `crates/pinakes-core/src/`. `crates/pinakesd` is the daemon: it parses the command
