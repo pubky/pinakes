@@ -152,3 +152,160 @@ async fn a_burst_over_the_plain_reads_answers_503_while_card_reads_answer(pool: 
         assert_eq!(status_of(&app, path).await.0, 200, "{path}");
     }
 }
+
+/// A pool whose statements stop at 300 ms (the daemon's at 5 s).
+async fn short_pool(pool: &PgPool) -> PgPool {
+    sqlx::postgres::PgPoolOptions::new()
+        .max_connections(10)
+        .after_connect(|conn, _| {
+            Box::pin(async move {
+                sqlx::query("SET statement_timeout = '300ms'")
+                    .execute(&mut *conn)
+                    .await?;
+                Ok(())
+            })
+        })
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap()
+}
+
+/// A heavy search read whole outside a text turn waits for its heavy turn and for a plain read
+/// within one `limits.search_heavy_wait_ms`, so it answers 503 before the request's deadline:
+/// here its heavy turn comes free 1.5 s into a 2 s wait and every plain read stays taken, so it
+/// answers at about 2 s, never after a fresh 2 s wait for the plain read.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_heavy_search_waits_for_its_turns_within_one_wait(pool: PgPool) {
+    let _counted = COUNTED.lock().await;
+    let config = Config::from_value(json!({"api": {"requests_per_minute": 10_000}, "limits": {
+        "search_plain_reads": 1,
+        "search_heavy_searches": 1,
+        "search_heavy_wait_ms": 2000,
+    }}))
+    .unwrap();
+    let state = AppState::new(pool.clone(), config).unwrap();
+    let heavy = state.hold_heavy_search().unwrap();
+    let _plain = state.hold_plain_read().unwrap();
+    let app = api::router(state);
+    let freed = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        drop(heavy);
+    });
+    let started = std::time::Instant::now();
+    let answer = status_of(&app, "/v1/search?category=shop&facet=type").await;
+    let waited = started.elapsed();
+    freed.await.unwrap();
+    assert_eq!(answer, (503, Some("1".into())));
+    assert!(
+        waited >= std::time::Duration::from_millis(1500)
+            && waited < std::time::Duration::from_millis(3300),
+        "{waited:?}"
+    );
+}
+
+/// The reads of a page's best ranked resources first (its prefix: the late scores, then the
+/// ranked rows) run past the pool's statement timeout as the page read does: 503 with
+/// `Retry-After: 1` (counted as `timeout`), not 500. Here a lock on `resource_score` holds them
+/// up, with the catalogues off (no text turn, so no turn's budget either).
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_prefix_read_past_the_statement_timeout_answers_503(pool: PgPool) {
+    let _counted = COUNTED.lock().await;
+    pinakes_core::store::ensure_resource(&pool, "https://shop.example/")
+        .await
+        .unwrap();
+    let mut config = Config::default();
+    config.catalogues.enabled = false;
+    let app = api::router(AppState::new(short_pool(&pool).await, config).unwrap());
+    assert_eq!(status_of(&app, "/v1/search").await.0, 200);
+    let timeouts = search_plain_busy_count("timeout");
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE resource_score IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let answer = status_of(&app, "/v1/search").await;
+    lock.rollback().await.unwrap();
+    assert_eq!(answer, (503, Some("1".into())));
+    assert_eq!(search_plain_busy_count("timeout"), timeouts + 1);
+}
+
+/// A heavy search that found no plain read read nothing: answered 503, it gets its facet units
+/// back. One whose read ran past the statement timeout read for that long and costs in full. A
+/// 12-unit search within a 14-unit budget: two busy answers in a row, or one and 429.
+#[sqlx::test(migrations = "../../migrations")]
+async fn only_a_search_that_found_no_plain_read_gets_its_units_back(pool: PgPool) {
+    let _counted = COUNTED.lock().await;
+    pinakes_core::store::ensure_resource(&pool, "https://shop.example/")
+        .await
+        .unwrap();
+    let config = || {
+        Config::from_value(json!({"api": {"requests_per_minute": 14}, "limits": {
+            "facet_cost": 3,
+            "search_plain_reads": 1,
+            "search_heavy_wait_ms": 200,
+        }}))
+        .unwrap()
+    };
+    let path = "/v1/search?category=shop&facet=type,tags,host,category";
+    let state = AppState::new(pool.clone(), config()).unwrap();
+    let plain = state.hold_plain_read().unwrap();
+    let app = api::router(state);
+    for _ in 0..2 {
+        assert_eq!(status_of(&app, path).await.0, 503);
+    }
+    drop(plain);
+    assert_eq!(status_of(&app, path).await.0, 200);
+    // Past the statement timeout: charged in full.
+    let app = api::router(AppState::new(short_pool(&pool).await, config()).unwrap());
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE resource IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let first = status_of(&app, path).await.0;
+    let second = status_of(&app, path).await.0;
+    lock.rollback().await.unwrap();
+    assert_eq!((first, second), (503, 429));
+}
+
+/// A page whose best ranked resources first are read slowly and miss (here a score updated after
+/// the page's instant with `limits.search_prefix_late` 0, read behind a 1.5 s lock on
+/// `resource_score`) still gets its whole `limits.search_heavy_wait_ms` for a plain read: the
+/// wait starts at its first wait, not before its reads. Every plain read is taken until 2.5 s;
+/// with a 2 s wait from the miss it answers, with one from the search's start it could not.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_slow_prefix_miss_still_gets_its_whole_plain_wait(pool: PgPool) {
+    let _counted = COUNTED.lock().await;
+    let id = pinakes_core::store::ensure_resource(&pool, "https://late.example/")
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO resource_score(resource_id,score,updated_at,newest_at) VALUES($1,1,now()+interval '1 day',now())")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut config = Config::from_value(json!({"api": {"requests_per_minute": 10_000}, "limits": {
+        "search_plain_reads": 1,
+        "search_heavy_wait_ms": 2000,
+        "search_prefix_late": 0,
+    }}))
+    .unwrap();
+    config.catalogues.enabled = false;
+    let state = AppState::new(pool.clone(), config).unwrap();
+    let plain = state.hold_plain_read().unwrap();
+    let app = api::router(state);
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE resource_score IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let freed = tokio::spawn(async move {
+        tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
+        lock.rollback().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(1000)).await;
+        drop(plain);
+    });
+    let answer = status_of(&app, "/v1/search").await;
+    freed.await.unwrap();
+    assert_eq!(answer.0, 200, "{answer:?}");
+}

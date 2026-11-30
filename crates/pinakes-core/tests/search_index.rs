@@ -805,6 +805,38 @@ async fn a_search_with_no_text_turn_gets_its_facet_units_back(pool: PgPool) {
     assert_eq!(status_of(&app, &path).await.0, 429);
 }
 
+/// A heavy text search (`q` with a facet) takes its heavy turn only once the text index has given
+/// its candidates: while it waits for a turn of the text searches it holds no heavy turn, so the
+/// other heavy searches (here a facet search no text turn serves) still run. With one heavy turn,
+/// a text search that held it while it waited would make that search wait and answer 503.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_text_search_waits_for_the_index_without_a_heavy_turn(pool: PgPool) {
+    let _counted = BUSY_COUNTED.lock().await;
+    card(&pool, 1, "Aurora", "Northern lights.", "sky", 1).await;
+    let index = SearchIndex::in_memory();
+    index.set_bounds(1, Duration::from_secs(20));
+    let config = Config::from_value(serde_json::json!({"limits": {
+        "search_heavy_searches": 1,
+        "search_heavy_wait_ms": 1000,
+    }}))
+    .unwrap();
+    let mut state = AppState::new(pool.clone(), config).unwrap();
+    state.search_index = index.clone();
+    let app = api::router(state);
+    let held = index.hold_turn().unwrap();
+    let text = tokio::spawn({
+        let app = app.clone();
+        async move { status_of(&app, "/v1/search?q=aurora&facet=type").await.0 }
+    });
+    // The text search waits for its text turn.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!text.is_finished());
+    let other = common::get_from(&app, "127.0.0.3:1", "/v1/search?category=shop&facet=type").await;
+    assert_eq!(other.0, 200, "{}", other.1);
+    drop(held);
+    assert_eq!(text.await.unwrap(), 200);
+}
+
 /// One character to find inside names (a symbol, a letter of a script without spaces) is read by
 /// Postgres alone (`ILIKE`), as it matches: the index would have to read its whole dictionary of
 /// the names' pieces. A symbol outside ASCII (`€`) is found too.
@@ -834,6 +866,75 @@ async fn one_character_inside_names_is_read_by_postgres(pool: PgPool) {
     drop(turn);
     index.set_bounds(1, Duration::from_secs(30));
     assert_eq!(status_of(&app, "/v1/search?q=%E2%82%AC").await.0, 200);
+}
+
+/// Every search takes its turns in one order, heavy then text, so no two hold each other's: with
+/// every heavy turn taken, a heavy search with one character of text (which keeps a text turn for
+/// its Postgres read) and a heavy search without text (which reads catalogue cards under a text
+/// turn) both wait for a heavy turn holding no text turn, so a plain text search still runs; once
+/// the heavy turn is free, both answer.
+#[sqlx::test(migrations = "../../migrations")]
+async fn every_search_takes_its_heavy_turn_before_a_text_turn(pool: PgPool) {
+    let _counted = BUSY_COUNTED.lock().await;
+    card(&pool, 1, "Price € list", "A page.", "money", 1).await;
+    let index = SearchIndex::in_memory();
+    let config = Config::from_value(serde_json::json!({"limits": {
+        "search_heavy_searches": 1,
+        "search_heavy_wait_ms": 8000,
+    }}))
+    .unwrap();
+    let mut state = AppState::new(pool.clone(), config).unwrap();
+    state.search_index = index.clone();
+    let held = state.hold_heavy_search().unwrap();
+    let app = api::router(state);
+    common::get(&app, "/v1/search?q=price").await;
+    index.set_bounds(1, Duration::from_secs(2));
+    let heavy = |peer: &'static str, path: &'static str| {
+        let app = app.clone();
+        tokio::spawn(async move { common::get_from(&app, peer, path).await.0 })
+    };
+    let one_character = heavy("127.0.0.4:1", "/v1/search?q=%E2%82%AC&facet=type");
+    let without_text = heavy("127.0.0.5:1", "/v1/search?facet=type");
+    // Both wait for the heavy turn.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(!one_character.is_finished() && !without_text.is_finished());
+    assert_eq!(status_of(&app, "/v1/search?q=price").await.0, 200);
+    drop(held);
+    assert_eq!(one_character.await.unwrap(), 200);
+    assert_eq!(without_text.await.unwrap(), 200);
+}
+
+/// A text search that found no heavy turn after the text index read its candidates is charged in
+/// full; one with one character of text (it takes its heavy turn before any read) and one
+/// without text get their heavy units back. A 12-unit search within a 14-unit budget: one busy
+/// answer and 429, or two busy answers in a row.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_busy_text_search_after_its_index_read_costs_in_full(pool: PgPool) {
+    let _counted = BUSY_COUNTED.lock().await;
+    card(&pool, 1, "Price € list", "A page.", "money", 1).await;
+    let index = SearchIndex::in_memory();
+    let facets = "facet=type,tags,host,category";
+    for (path, answers) in [
+        (format!("/v1/search?q=price&{facets}"), [503, 429]),
+        (format!("/v1/search?q=%E2%82%AC&{facets}"), [503, 503]),
+        (format!("/v1/search?{facets}"), [503, 503]),
+    ] {
+        let config = Config::from_value(serde_json::json!({
+            "api": {"requests_per_minute": 14},
+            "limits": {"facet_cost": 3, "search_heavy_searches": 1, "search_heavy_wait_ms": 100},
+        }))
+        .unwrap();
+        let mut state = AppState::new(pool.clone(), config).unwrap();
+        state.search_index = index.clone();
+        let held = state.hold_heavy_search().unwrap();
+        let app = api::router(state);
+        let mut got = vec![];
+        for _ in 0..2 {
+            got.push(status_of(&app, &path).await.0);
+        }
+        assert_eq!(got, answers, "{path}");
+        drop(held);
+    }
 }
 
 /// A text the index leaves to Postgres keeps its turn for the Postgres read, which stops with the

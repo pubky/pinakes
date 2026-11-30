@@ -1137,7 +1137,7 @@ letters and digits; anything else, such as a URL, gets a general message. Other 
 | 400 | `collapse=group` while groups are off (`groups.enabled = false`) |
 | 501 | `reach=wot_2` or `boost=wot_2` on an instance whose Nexus serves no reach set |
 | 502 | Nexus failed, or did not answer in time, while reading a `reach` or `boost` set |
-| 503 | A text search found no free turn of the text index, ran past its time, or its client runs its share of turns already ([Text search](#text-search)); or a facet, trending or related search found none of its turns ([Rate budget](#rate-budget)); `Retry-After: 1` |
+| 503 | A text search found no free turn of the text index, ran past its time, or its client runs its share of turns already ([Text search](#text-search)); or a facet, trending or related search found none of its turns, or a search Postgres reads whole found no plain read ([Rate budget](#rate-budget)); or a read ran past the statement timeout (`search ran past its time`: narrow the search); `Retry-After: 1` |
 
 ### Text search
 
@@ -3395,16 +3395,20 @@ Facet, trending and related searches also share `limits.search_heavy_searches` (
 whole instance: each waits for one at most `limits.search_heavy_wait_ms` (1 s), and a client
 address past half of them yields to others waiting. With no turn, the search answers 503 with
 `Retry-After: 1`; card reads and other searches go on. A search answered 503 because it found no
-turn (a heavy turn, or a turn of the text searches before any read) gets its facet, trending and
-related units back: it costs its reach and boost units (their Nexus reads ran first), or one. One
-answered 503 after its reads began costs in full.
+turn before any read (a heavy turn without text, or with one character of text; a turn of the text
+searches) gets its facet, trending and related units back: it costs its reach and boost units
+(their Nexus reads ran first), or one. One answered 503 after its reads began costs in full, a text
+search that found no heavy turn after the text index read its candidates included.
 
 A search whose page Postgres reads whole outside a text-search turn (a filtered page that lists
 no catalogue card, such as `category` or `sort=recent`; a page with no filter whose best ranked
 resources did not hold the page; a facet, trending or related search read that way) also takes one of
-`limits.search_plain_reads` (6) turns, waited for the same way: with none, it answers 503 with
-`Retry-After: 1`. A page whose read runs past the statement timeout (5 s) answers 503 with
-`Retry-After: 1` too. Either way the search's units stay spent, as for the other 503s.
+`limits.search_plain_reads` (6) turns, waited for the same way and within the same
+`limits.search_heavy_wait_ms` as a heavy turn (one wait for both, from the first): with none, it
+answers 503 with `Retry-After: 1` and gets its facet, trending and related units back (none of
+those reads ran). A page
+whose read runs past the statement timeout (5 s), its first ranked rows' read included, answers 503
+with `Retry-After: 1` too, and costs in full.
 
 ### Errors
 

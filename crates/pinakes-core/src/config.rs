@@ -878,7 +878,8 @@ pub struct SearchConfig {
     #[serde(skip)]
     pub map_cluster_timeout_ms: u64,
     /// Facet, trending and related searches Postgres runs at once (`api::search`'s heavy
-    /// searches); one more waits for a turn, at most `heavy_wait_ms`, then answers 503.
+    /// searches); one more waits for a turn, at most `heavy_wait_ms`, then answers 503. A search
+    /// waits that long for its turns together (a heavy turn and a plain read's).
     #[serde(skip)]
     pub heavy_searches: usize,
     #[serde(skip)]

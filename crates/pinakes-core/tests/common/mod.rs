@@ -727,20 +727,26 @@ where
     (cleaned, passed)
 }
 
-/// The JSON log lines of this test process down to debug, from a process-wide subscriber (a
-/// thread-local one misses events while other tests run). A test finds its own lines by their
-/// target and message.
+/// The JSON log lines of this test process's hint modules (`same_event`, `same_recording`) down
+/// to their warnings, from a process-wide subscriber (a thread-local one misses events while
+/// other tests run). Nothing else is kept: the other tests of the binary log as they would
+/// without it. A test finds its own lines by their target and message.
 pub fn process_log_lines() -> Lines {
+    use tracing_subscriber::layer::SubscriberExt;
     static LINES: std::sync::OnceLock<Lines> = std::sync::OnceLock::new();
     LINES
         .get_or_init(|| {
             let lines = Lines::default();
             let writer = lines.clone();
+            let hints = tracing_subscriber::filter::Targets::new()
+                .with_target("pinakes_core::same_event", tracing::Level::WARN)
+                .with_target("pinakes_core::same_recording", tracing::Level::WARN);
             let subscriber = tracing_subscriber::fmt()
                 .json()
                 .with_max_level(tracing::Level::DEBUG)
                 .with_writer(move || writer.clone())
-                .finish();
+                .finish()
+                .with(hints);
             tracing::subscriber::set_global_default(subscriber).unwrap();
             lines
         })
@@ -839,4 +845,22 @@ pub async fn hint_loop_is_wired<F, Fut>(
         (before.0 + 2, before.1 + 1, before.2)
     );
     assert_eq!((logged(&pass_retry), logged(&sweep_retry)), (2, 1));
+    // The process's log keeps the hint modules' warnings alone, not every later test's events.
+    let kept: Vec<(String, String)> = String::from_utf8_lossy(&lines.0.lock().unwrap())
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+        .map(|line| {
+            (
+                line["target"].as_str().unwrap_or_default().to_owned(),
+                line["level"].as_str().unwrap_or_default().to_owned(),
+            )
+        })
+        .filter(|(target, level)| {
+            !matches!(
+                target.as_str(),
+                "pinakes_core::same_event" | "pinakes_core::same_recording"
+            ) || !matches!(level.as_str(), "WARN" | "ERROR")
+        })
+        .collect();
+    assert!(kept.is_empty(), "{kept:?}");
 }

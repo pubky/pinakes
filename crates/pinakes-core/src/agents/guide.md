@@ -281,7 +281,7 @@ Errors are `{"error": "…"}` with the status:
 | 413 | Body over 2 MB | Send less |
 | 429 | Over the per-IP budget | Wait the `Retry-After` seconds. Ask fewer, larger questions: one search with `facet`, or `POST /v1/resources/lookup` for up to 500 links at once |
 | 502 | Nexus did not answer a `reach` search in time | Retry once, or drop `reach` |
-| 503 | The instance has read all the new links it takes this hour (`POST /v1/resolve`); or its searches of one kind are all running (a text search, or one with `facet`, `sort=trending` or `related`) | Wait the `Retry-After` seconds (1 for a search) and ask again; links it knows still read, and a search without `facet`, `sort=trending` or `related` still answers |
+| 503 | The instance has read all the new links it takes this hour (`POST /v1/resolve`); or its searches of one kind are all running (a text search, one with `facet`, `sort=trending` or `related`, or a filtered one Postgres reads whole); or a search's read ran past its time (`search ran past its time`) | Wait the `Retry-After` seconds (1 for a search) and ask again; links it knows still read, and a search without `facet`, `sort=trending` or `related` still answers. A search that ran past its time likely does again: narrow the search first (a filter, or a tighter one) |
 | 504 | The request took longer than the instance's timeout (30 s by default) | Retry once with a narrower question |
 | 500 | Internal | Retry once |
 
