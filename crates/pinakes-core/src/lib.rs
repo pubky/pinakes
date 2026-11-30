@@ -1,32 +1,32 @@
 //! Pinakes indexes resource facts; Nexus remains the social source of truth.
 pub mod adapter;
-pub mod agents;
+pub(crate) mod agents;
 pub mod alias;
 pub mod also_on;
 pub mod api;
-pub mod app_ids;
+pub(crate) mod app_ids;
 pub mod barcode;
 pub mod canary;
 pub mod capability;
 pub mod catalogue;
 pub mod change_api;
 pub mod changes;
-pub mod collections;
+pub(crate) mod collections;
 pub mod config;
 pub mod embed;
 pub mod episodes;
 pub mod event;
 pub mod group_keys;
 pub mod groups;
-pub mod hints;
+pub(crate) mod hints;
 pub mod hubs;
-pub mod identity;
+pub(crate) mod identity;
 pub mod ingest;
 pub mod kinds;
 pub mod locks;
 pub mod lookups;
 pub mod maintenance;
-pub mod matching;
+pub(crate) mod matching;
 pub mod model;
 pub mod music;
 pub mod music_enrichment;
@@ -44,13 +44,13 @@ pub mod scheduler;
 pub mod search_index;
 pub mod source;
 pub mod sources;
-pub mod spatial;
+pub(crate) mod spatial;
 pub mod store;
 pub mod telemetry;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_support;
 pub mod wikimedia;
-pub mod wikipedia;
+pub(crate) mod wikipedia;
 
 pub static MIGRATOR: sqlx::migrate::Migrator = sqlx::migrate!("../../migrations");
 
