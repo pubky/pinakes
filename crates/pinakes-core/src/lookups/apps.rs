@@ -75,15 +75,6 @@ impl App {
     }
 }
 
-/// An F-Droid site language (`en`, `fr`, `zh_Hant`, `pt_BR`).
-fn fdroid_language(s: &str) -> bool {
-    let (lang, region) = s.split_once(['_', '-']).unwrap_or((s, "AA"));
-    (2..=3).contains(&lang.len())
-        && lang.bytes().all(|b| b.is_ascii_lowercase())
-        && (2..=4).contains(&region.len())
-        && region.bytes().all(|b| b.is_ascii_alphabetic())
-}
-
 /// The app an app's own store page names; never a page under it (reviews, screenshots, a
 /// developer's page) or a store's other pages.
 pub fn app_from_uri(uri: &str) -> Option<App> {
@@ -112,11 +103,9 @@ pub fn app_from_uri(uri: &str) -> Option<App> {
         }
         // `details?id=…`; `hl=`, `gl=` and the like are the page's language, not another app.
         ("play.google.com", ["store", "apps", "details"]) => (Store::GooglePlay, query("id")?),
-        // The package's page, with or without a language path (`/en/`, `/zh_Hant/`).
-        ("f-droid.org", ["packages", id]) => (Store::FDroid, (*id).to_owned()),
-        ("f-droid.org", [lang, "packages", id]) if fdroid_language(lang) => {
-            (Store::FDroid, (*id).to_owned())
-        }
+        // The package's page, with or without a language path (`/en/`, `/zh_Hant/`), as the
+        // F-Droid source reads it: on `f-droid.org` or `www.` alone, with no port or user.
+        ("f-droid.org", _) => (Store::FDroid, crate::app_ids::fdroid_link(&url)?),
         ("flathub.org", ["apps", "details", id]) | ("flathub.org", ["apps", id]) => {
             (Store::Flathub, (*id).to_owned())
         }
@@ -532,6 +521,11 @@ mod tests {
                 "org.videolan.vlc",
             ),
             (
+                "http://www.f-droid.org/packages/org.videolan.vlc/",
+                Store::FDroid,
+                "org.videolan.vlc",
+            ),
+            (
                 "https://flathub.org/apps/org.mozilla.firefox",
                 Store::Flathub,
                 "org.mozilla.firefox",
@@ -571,6 +565,11 @@ mod tests {
             "https://apps.apple.com/us/app/vlc-media-player/id650377962/reviews",
             "https://f-droid.org/en/packages/org.videolan.vlc/screenshots",
             "https://f-droid.org/repo/packages/org.videolan.vlc",
+            // No F-Droid link for the F-Droid source: none here.
+            "https://www.www.f-droid.org/packages/org.videolan.vlc",
+            "https://f-droid.org:8443/packages/org.videolan.vlc",
+            "https://user@f-droid.org/packages/org.videolan.vlc",
+            "https://user:secret@f-droid.org/en/packages/org.videolan.vlc",
             "https://flathub.org/apps/collection/popular",
             "https://snapcraft.io/docs/x",
             "https://snapcraft.io/Firefox",

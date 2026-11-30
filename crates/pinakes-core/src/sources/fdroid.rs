@@ -19,27 +19,10 @@ fn package(value: &str) -> Option<String> {
     crate::app_ids::android_package(value).then(|| value.to_owned())
 }
 
-/// An F-Droid site language (`en`, `fr`, `zh_Hant`, `pt_BR`).
-fn language(s: &str) -> bool {
-    let (lang, region) = s.split_once(['_', '-']).unwrap_or((s, "AA"));
-    (2..=3).contains(&lang.len())
-        && lang.bytes().all(|b| b.is_ascii_lowercase())
-        && (2..=4).contains(&region.len())
-        && region.bytes().all(|b| b.is_ascii_alphabetic())
-}
-
-/// The package an F-Droid link names: `/packages/{package}/`, with or without a site language.
+/// The package an F-Droid link names: `/packages/{package}/`, with or without a site language
+/// (`app_ids::fdroid_link`).
 pub fn from_uri(uri: &str) -> Option<String> {
-    let url = web_url(uri)?;
-    if !matches!(url.host_str()?, "f-droid.org" | "www.f-droid.org") {
-        return None;
-    }
-    let segments: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
-    match segments.as_slice() {
-        ["packages", id] => package(id),
-        [lang, "packages", id] if language(lang) => package(id),
-        _ => None,
-    }
+    crate::app_ids::fdroid_link(&web_url(uri)?)
 }
 
 pub fn page(package: &str) -> String {
