@@ -1922,6 +1922,29 @@ async fn a_heavy_search_waits_for_a_turn_and_a_card_read_does_not(pool: PgPool) 
     }
 }
 
+/// A search answered 503 for want of a turn costs one unit, not its own cost: a client that asks
+/// again after `Retry-After` as told keeps its budget. Here a 12-unit search is answered busy
+/// twice within a 14-unit budget; with a turn free it runs and is charged in full (the budget
+/// is then spent).
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_search_answered_busy_costs_one_unit(pool: PgPool) {
+    let config = Config::from_value(json!({
+        "api": {"requests_per_minute": 14},
+        "limits": {"facet_cost": 3, "search_heavy_searches": 1, "search_heavy_wait_ms": 100},
+    }))
+    .unwrap();
+    let state = AppState::new(pool.clone(), config).unwrap();
+    let held = state.hold_heavy_search().unwrap();
+    let app = api::router(state);
+    let path = "/v1/search?facet=type,tags,host,category";
+    for _ in 0..2 {
+        assert_eq!(call(&app, "GET", path, None).await.0, 503);
+    }
+    drop(held);
+    assert_eq!(call(&app, "GET", path, None).await.0, 200);
+    assert_eq!(call(&app, "GET", "/v1/info", None).await.0, 429);
+}
+
 /// A heavy search keeps its turn until Postgres is done with it, also when its client leaves
 /// mid-search: the connection it reads on stays busy that long, so the turn does too. Here the
 /// read waits for a lock; its client goes away; another client's facet search finds no turn

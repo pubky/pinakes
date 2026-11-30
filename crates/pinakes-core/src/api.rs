@@ -180,6 +180,12 @@ impl AppState {
         }
         Ok(())
     }
+    /// Gives `units` of what [`AppState::budget`] took for `key` back, within its minute.
+    async fn refund(&self, key: &str, units: usize) {
+        if let Some((_, spent)) = self.limiter.lock().await.get_mut(key) {
+            *spent = spent.saturating_sub(units);
+        }
+    }
     /// `cost` units of the per-IP budget of the public routes for `ip`: what a request that
     /// does not pass `public_budget` costs (an MCP tool's call to Nexus).
     pub(crate) async fn charge(&self, ip: std::net::IpAddr, cost: usize) -> Result<(), ApiError> {
@@ -377,12 +383,10 @@ async fn public_budget(
     } else {
         1
     };
+    let key = format!("api-ip:{client}");
     if let Err(error) = state
         .budget(
-            &[(
-                format!("api-ip:{client}"),
-                state.config.api.requests_per_minute,
-            )],
+            &[(key.clone(), state.config.api.requests_per_minute)],
             state.config.api.cache_capacity,
             "API rate limit exceeded",
             cost,
@@ -391,7 +395,13 @@ async fn public_budget(
     {
         return error.into_response();
     }
-    next.run(request).await
+    let response = next.run(request).await;
+    // A search the instance answered 503 (no turn free) did not run: it costs one unit, so a
+    // client that asks again after its `Retry-After`, as told, keeps its budget for card reads.
+    if cost > 1 && response.status() == StatusCode::SERVICE_UNAVAILABLE {
+        state.refund(&key, cost - 1).await;
+    }
+    response
 }
 
 /// The budget units of a search with this query string. A reach search (`reach` or `boost`, each
