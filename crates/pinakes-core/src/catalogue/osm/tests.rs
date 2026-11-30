@@ -798,12 +798,16 @@ async fn the_import_downloads_once_per_file_and_waits_for_room(pool: PgPool) {
     let mut ctx = Context::new(pool.clone(), cfg.clone());
     ctx.free_disk = Arc::new(|_| Ok(u64::MAX));
     let a = region_importer(&cfg, format!("{base}/a.osm.pbf"), format!("{base}/updates"));
+    let large = crate::locks::CATALOGUE_LARGE_IMPORT;
+    let given_back = runner::released::of(large);
     assert!(runner::step(&a, &ctx).await.is_err());
     assert!(runner::step(&a, &ctx).await.is_err());
     assert_eq!(asked.lock().unwrap().get("/a.osm.pbf"), Some(&1));
-    // A failed attempt has given the large-import turn back by the time it returns: another
-    // session takes it at once.
-    let turn = runner::SessionLock::try_take(&pool, crate::locks::CATALOGUE_LARGE_IMPORT)
+    // Each failed attempt gave the large-import turn back before it returned (not left to its
+    // connection's close, which the server sees a moment later): another session takes it at
+    // once.
+    assert_eq!(runner::released::of(large), given_back + 2);
+    let turn = runner::SessionLock::try_take(&pool, large)
         .await
         .unwrap()
         .expect("the large-import turn is free after a failed attempt");
