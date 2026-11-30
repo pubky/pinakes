@@ -147,19 +147,18 @@ impl Named {
 pub fn rooted(uri: &str) -> Option<(Alias, Named)> {
     use Named::Core;
     let (_, uri, _) = crate::model::identity(uri).ok()?;
-    let found = if let Some(root) = crate::event::adapters::cursor::canonical_root(&uri) {
+    let found = if let Some(root) = crate::links::canonical_root(&uri) {
         Some((root, "cursor", Core(Rule::Cursor)))
-    } else if let Some(osm) = crate::resolver::osm::parse_id(&uri) {
+    } else if let Some(osm) = crate::links::osm::parse_id(&uri) {
         Some((osm.uri(), "osm", Core(Rule::Osm)))
-    } else if let Some(isbn) =
-        crate::resolver::cards::isbn(&uri).or_else(|| crate::resolver::cards::isbn_of_page(&uri))
+    } else if let Some(isbn) = crate::links::isbn(&uri).or_else(|| crate::links::isbn_of_page(&uri))
     {
         Some((
-            format!("isbn:{}", crate::resolver::cards::isbn13(&isbn)),
+            format!("isbn:{}", crate::links::isbn13(&isbn)),
             "identifier",
             Core(Rule::Isbn),
         ))
-    } else if let Some(doi) = crate::resolver::cards::doi(&uri) {
+    } else if let Some(doi) = crate::links::doi(&uri) {
         Some((format!("doi:{doi}"), "identifier", Core(Rule::Doi)))
     } else if let Some((source, root)) = crate::sources::alias_root_by(&uri) {
         Some((root, "identifier", Named::Source(source)))
@@ -167,11 +166,11 @@ pub fn rooted(uri: &str) -> Option<(Alias, Named)> {
         Some((music.canonical, "service", Named::Music(music.service)))
     } else if let Some(article) = crate::wikipedia::parse(&uri) {
         Some((article.canonical, "service", Core(Rule::Wikipedia)))
-    } else if let Some((_, item)) = crate::hubs::wikidata::item_link(&uri) {
+    } else if let Some((_, item)) = crate::links::wikidata::item_link(&uri) {
         Some((item, "service", Core(Rule::Wikidata)))
-    } else if let Some((_, _, page)) = crate::hubs::musicbrainz::entity_link(&uri) {
+    } else if let Some((_, _, page)) = crate::links::musicbrainz::entity_link(&uri) {
         Some((page, "service", Core(Rule::MusicBrainz)))
-    } else if let Some((_, page)) = crate::hubs::musicbrainz::isrc_link(&uri) {
+    } else if let Some((_, page)) = crate::links::musicbrainz::isrc_link(&uri) {
         Some((page, "service", Core(Rule::MusicBrainz)))
     } else {
         untracked(&uri).map(|root| (root, "tracking", Core(Rule::Tracking)))
@@ -206,22 +205,21 @@ pub fn web_page(identifier: &str) -> Option<(String, Named)> {
         // (`root_page_by` folds it with the source's own rule).
         if let Some(number) = written
             .strip_prefix("doi:")
-            .and_then(|_| crate::resolver::cards::doi(&written))
+            .and_then(|_| crate::links::doi(&written))
         {
             // Its page reads back as the DOI (`doi_page` encodes `%`, `?` and `#`); one that
             // would not has no page.
-            let (_, page, _) =
-                crate::model::identity(&crate::resolver::cards::doi_page(&number)).ok()?;
-            return (crate::resolver::cards::doi(&page).as_deref() == Some(number.as_str()))
+            let (_, page, _) = crate::model::identity(&crate::links::doi_page(&number)).ok()?;
+            return (crate::links::doi(&page).as_deref() == Some(number.as_str()))
                 .then_some((page, Core(Rule::Doi)));
         }
         // An ISBN's page is Open Library's ISBN page, under its ISBN-13, which folds back to it.
         if let Some(number) = written
             .strip_prefix("isbn:")
-            .and_then(|_| crate::resolver::cards::isbn(&written))
+            .and_then(|_| crate::links::isbn(&written))
         {
             return Some((
-                crate::resolver::cards::isbn_page(&crate::resolver::cards::isbn13(&number)),
+                crate::links::isbn_page(&crate::links::isbn13(&number)),
                 Core(Rule::Isbn),
             ));
         }
@@ -236,27 +234,27 @@ pub fn web_page(identifier: &str) -> Option<(String, Named)> {
     let (kind, value) = key.split_once(':')?;
     let (page, rule) = match kind {
         "wikidata" => (
-            crate::hubs::wikidata::item_page(&crate::hubs::qid(value)?),
+            crate::links::wikidata::item_page(&crate::links::qid(value)?),
             Rule::Wikidata,
         ),
         "mb" => {
             let (written, mbid) = value.split_once(':')?;
-            let kind = crate::hubs::MbKind::parse(written)
+            let kind = crate::links::MbKind::parse(written)
                 .filter(|k| given_entity.as_deref() == Some(k.as_str()))?;
-            let mbid = crate::hubs::mbid(mbid)?;
+            let mbid = crate::links::mbid(mbid)?;
             (
-                crate::hubs::musicbrainz::entity_page(kind, &mbid),
+                crate::links::musicbrainz::entity_page(kind, &mbid),
                 Rule::MusicBrainz,
             )
         }
         "isrc" => (
-            crate::hubs::musicbrainz::isrc_page(&crate::music::isrc(value)?),
+            crate::links::musicbrainz::isrc_page(&crate::music::isrc(value)?),
             Rule::MusicBrainz,
         ),
         "osm" => {
             crate::lookups::search_key("osm", value)?;
             let osm =
-                crate::resolver::osm::parse_id(&format!("https://www.openstreetmap.org/{value}"))?;
+                crate::links::osm::parse_id(&format!("https://www.openstreetmap.org/{value}"))?;
             (osm.uri(), Rule::Osm)
         }
         _ => return None,

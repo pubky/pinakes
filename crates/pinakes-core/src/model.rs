@@ -7,6 +7,8 @@ use std::{
 };
 use utoipa::ToSchema;
 
+pub use crate::links::OsmId;
+
 pub const DOCUMENT_CAP: usize = 8192;
 pub const ATTRIBUTE_CAP: usize = 32;
 /// The most bytes of an attribute's value kept (`bounded` cuts a longer one).
@@ -401,12 +403,6 @@ pub struct CatalogueRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Deserialize, Serialize, ToSchema)]
-pub struct OsmId {
-    #[serde(rename = "type")]
-    pub osm_type: String,
-    pub id: i64,
-}
 #[derive(Clone, Debug, Default, Deserialize, Serialize, ToSchema)]
 pub struct ResourceMeta {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -437,7 +433,7 @@ pub struct ResourceMeta {
     pub url: String,
     pub site: String,
     /// The service the link is on, by its URL alone ("Spotify", "F-Droid", "Wikidata"), when
-    /// this build knows it (`api::service_site`): only such a member takes a service's one place
+    /// this build knows it (`lookups::service_site`): only such a member takes a service's one place
     /// on a card (`also_on()`), never a page that names itself after one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub service: Option<String>,
@@ -637,7 +633,7 @@ impl ResourceMeta {
                 .unwrap_or_default(),
             // The service the link is on, by its URL alone: what lets it take a service's place on a
             // card, never what the page says about itself.
-            service: crate::api::service_site(uri),
+            service: crate::lookups::service_site(uri),
             source: source.into(),
             fetched_at: Utc::now().timestamp_millis(),
             ttl_secs,

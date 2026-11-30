@@ -8,6 +8,8 @@
 //! `deezer.page.link`, `on.soundcloud.com`) are not folded.
 use url::Url;
 
+pub use crate::links::isrc;
+
 /// A music service a link can be on.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Service {
@@ -90,21 +92,6 @@ pub struct Link {
     /// The service's ID for the object, as it appears in the canonical URL.
     pub id: String,
     pub canonical: String,
-}
-/// An ISRC as keys and facts store it: upper case without hyphens or spaces, two letters (the
-/// country), three letters or digits (the registrant) and seven digits.
-pub fn isrc(code: &str) -> Option<String> {
-    let code: String = code
-        .chars()
-        .filter(|c| !matches!(c, '-' | ' '))
-        .collect::<String>()
-        .to_ascii_uppercase();
-    let b = code.as_bytes();
-    (b.len() == 12
-        && b[..2].iter().all(u8::is_ascii_uppercase)
-        && b[2..5].iter().all(u8::is_ascii_alphanumeric)
-        && b[5..].iter().all(u8::is_ascii_digit))
-    .then_some(code)
 }
 fn link(service: Service, level: Level, id: &str, canonical: String) -> Option<Link> {
     Some(Link {
@@ -590,7 +577,7 @@ fn token(s: &str, min: usize, max: usize) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 fn uuid(s: &str) -> bool {
-    crate::hubs::mbid(s).as_deref() == Some(s)
+    crate::links::mbid(s).as_deref() == Some(s)
 }
 fn soundcloud_name(s: &str) -> bool {
     token(s, 1, 128)

@@ -11,19 +11,7 @@ use serde_json::Value;
 use sqlx::{PgPool, Postgres, Transaction};
 use url::Url;
 
-/// Dataset roots are shared even when an author tags an arbitrary query variant.
-pub fn canonical_root(uri: &str) -> Option<String> {
-    let u = Url::parse(uri).ok()?;
-    match (u.host_str()?, u.path()) {
-        ("api.btcmap.org", "/v4/events") => Some("https://api.btcmap.org/v4/events".into()),
-        ("portal.einundzwanzig.space", "/api/changes" | "/api/meetup-events") => {
-            Some("https://portal.einundzwanzig.space/api/changes".into())
-        }
-        _ => None,
-    }
-}
-
-/// The page a person opens for a cursor feed's API root (`canonical_root`): the service's own
+/// The page a person opens for a cursor feed's API root (`links::canonical_root`): the service's own
 /// calendar page or home, never the API endpoint itself.
 pub fn human_page(uri: &str) -> Option<String> {
     let u = Url::parse(uri).ok()?;
@@ -701,7 +689,7 @@ fn portal_place(v: &Value) -> Result<Option<ResourceMeta>> {
         return Ok(None);
     };
     let uri = format!("https://www.openstreetmap.org/{kind}/{id}");
-    if crate::resolver::osm::parse_id(&uri).is_none() {
+    if crate::links::osm::parse_id(&uri).is_none() {
         return Ok(None);
     }
     let Some(point) = crate::event::page::point(

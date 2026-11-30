@@ -35,6 +35,13 @@ pub fn digits(value: &str) -> bool {
     plain(value, 20, |c| c.is_ascii_digit()) && !value.starts_with('0')
 }
 
+/// A text that says something: trimmed, `None` when nothing is left.
+pub fn present(s: Option<&str>) -> Option<String> {
+    s.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

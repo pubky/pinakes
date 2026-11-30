@@ -388,35 +388,13 @@ fn organic_maps_name(raw: &str) -> Option<String> {
         .collect();
     place_name(&swapped)
 }
-/// openstreetmap-website `ShortLink.decode`: Morton-interleaved x/y, 3 bits each per character,
-/// `@` as the legacy `~`, and up to two trailing `-` for partial zoom levels.
+/// The point an openstreetmap.org shortlink code names (`links::osm::shortlink`).
 pub fn shortlink(code: &str) -> Option<LocationLink> {
-    const ALPHABET: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_~";
-    let digits = code.trim_end_matches('-');
-    let dashes = code.len() - digits.len();
-    if digits.is_empty() || digits.len() > 10 || dashes > 2 {
-        return None;
-    }
-    let (mut x, mut y, mut z) = (0u64, 0u64, 0u32);
-    for c in digits.bytes() {
-        let mut t = ALPHABET
-            .iter()
-            .position(|a| *a == if c == b'@' { b'~' } else { c })? as u64;
-        for _ in 0..3 {
-            x = (x << 1) | u64::from(t & 32 != 0);
-            t <<= 1;
-            y = (y << 1) | u64::from(t & 32 != 0);
-            t <<= 1;
-        }
-        z += 3;
-    }
-    x <<= 32 - z;
-    y <<= 32 - z;
-    let scale = 4_294_967_296.0;
+    let (lat, lon, zoom) = crate::links::osm::shortlink(code)?;
     Some(LocationLink {
-        lat: y as f64 * 180.0 / scale - 90.0,
-        lon: x as f64 * 360.0 / scale - 180.0,
-        zoom: Some(f64::from(z) - 8.0 - [0.0, 2.0, 1.0][dashes]),
+        lat,
+        lon,
+        zoom: Some(zoom),
         text: None,
         place: None,
     })

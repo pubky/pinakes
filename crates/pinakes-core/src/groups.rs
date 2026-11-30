@@ -123,10 +123,10 @@ fn evidence(row: &Value) -> Vec<String> {
     }
     if matches!(row["source"].as_str(), Some("doi" | "isbn")) {
         // The card's own identifier comes from its URI (an alias root: `doi:…` or `isbn:…`).
-        let own = if let Some(doi) = crate::resolver::cards::doi(uri) {
+        let own = if let Some(doi) = crate::links::doi(uri) {
             format!("doi:{doi}")
-        } else if let Some(isbn) = crate::resolver::cards::isbn(uri) {
-            format!("isbn:{}", crate::resolver::cards::isbn13(&isbn))
+        } else if let Some(isbn) = crate::links::isbn(uri) {
+            format!("isbn:{}", crate::links::isbn13(&isbn))
         } else {
             return keys.into_iter().collect();
         };

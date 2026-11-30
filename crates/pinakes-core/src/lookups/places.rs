@@ -3,8 +3,8 @@
 //!
 //! Coordinates never join anything.
 use super::{body, encode, plain, wikidata, Found, Key, Link, Request};
+use crate::links::osm::parse_id;
 use crate::model::OsmId;
-use crate::resolver::osm::parse_id;
 use anyhow::{Context, Result};
 use serde::Deserialize;
 use serde_json::Value;
@@ -276,13 +276,12 @@ pub mod also_on {
             "osm_wikidata"
         }
         fn applies(&self, subject: &Subject) -> bool {
-            crate::resolver::osm::parse_id(&subject.uri).is_some() && osm_tag(subject).is_some()
+            crate::links::osm::parse_id(&subject.uri).is_some() && osm_tag(subject).is_some()
         }
         async fn lookup(&self, cx: &Context, subject: &Subject) -> Result<also_on::Found> {
-            let (Some(osm), Some(qid)) = (
-                crate::resolver::osm::parse_id(&subject.uri),
-                osm_tag(subject),
-            ) else {
+            let (Some(osm), Some(qid)) =
+                (crate::links::osm::parse_id(&subject.uri), osm_tag(subject))
+            else {
                 return Ok(also_on::Found::default());
             };
             let Some((raw, hub)) = item(cx, &qid).await? else {
@@ -367,7 +366,7 @@ pub mod also_on {
             "wikidata_osm"
         }
         fn applies(&self, subject: &Subject) -> bool {
-            crate::resolver::osm::parse_id(&subject.uri).is_none()
+            crate::links::osm::parse_id(&subject.uri).is_none()
                 && (wikidata_item(&subject.uri).is_some()
                     || crate::wikipedia::parse(&subject.uri).is_some()
                     || subject.keys_in("wikidata").next().is_some())
@@ -578,13 +577,13 @@ pub mod also_on {
             "btcmap"
         }
         fn applies(&self, subject: &Subject) -> bool {
-            crate::resolver::osm::parse_id(&subject.uri).is_some()
+            crate::links::osm::parse_id(&subject.uri).is_some()
         }
         fn ttl(&self) -> std::time::Duration {
             std::time::Duration::from_secs(7 * 86_400)
         }
         async fn lookup(&self, cx: &Context, subject: &Subject) -> Result<also_on::Found> {
-            let Some(osm) = crate::resolver::osm::parse_id(&subject.uri) else {
+            let Some(osm) = crate::links::osm::parse_id(&subject.uri) else {
                 return Ok(also_on::Found::default());
             };
             let mut index = BTCMAP.lock().await;

@@ -202,7 +202,7 @@ pub fn card_at(
         .insert("content_type".into(), content_type.into());
     doc.attributes
         .insert("content_length".into(), body.len().to_string());
-    if let Some(app) = crate::api::site(uri, None, None) {
+    if let Some(app) = crate::lookups::site(uri, None, None) {
         doc.site = app;
     }
     let json = serde_json::from_slice::<Value>(body).ok();

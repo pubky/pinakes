@@ -658,7 +658,7 @@ impl pinakes_core::resolver::Resolver for Gone {
         true
     }
     async fn resolve(&self, uri: &str) -> anyhow::Result<ResourceMeta> {
-        let id = pinakes_core::resolver::osm::parse_id(uri).unwrap();
+        let id = pinakes_core::links::osm::parse_id(uri).unwrap();
         let mut doc = ResourceMeta::new(&id.uri(), "osm", 86_400);
         doc.set_type("Place");
         doc.osm_id = Some(id.key());
@@ -714,7 +714,7 @@ async fn following_a_successor_keeps_an_operators_curated_group(pool: PgPool) {
         .await
         .unwrap();
     // An OSM link's card as the OSM route reads it, a web page's as the web route does.
-    let place = |uri: &str, name: &str| match pinakes_core::resolver::osm::parse_id(uri) {
+    let place = |uri: &str, name: &str| match pinakes_core::links::osm::parse_id(uri) {
         Some(id) => {
             let mut doc = ResourceMeta::new(&id.uri(), "osm", 86400);
             doc.set_type("Restaurant");

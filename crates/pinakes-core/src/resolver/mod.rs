@@ -146,7 +146,7 @@ fn classify_route(uri: &str) -> Option<&'static str> {
         {
             None
         }
-        "http" | "https" if osm::parse_id(uri).is_some() => Some(OSM),
+        "http" | "https" if crate::links::osm::parse_id(uri).is_some() => Some(OSM),
         // Map links that name a point; never identity, so they never group.
         "http" | "https" if geo::location_link(uri).is_some() => Some(GEO),
         "nostr" => Some(EVENT_PLATFORM),

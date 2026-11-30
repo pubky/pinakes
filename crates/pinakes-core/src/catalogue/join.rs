@@ -61,26 +61,26 @@ const CANDIDATES: i64 = 32;
 pub fn link_keys(uri: &str) -> Vec<(String, Catalogue)> {
     use crate::lookups::{apps, packages, papers};
     let mut keys: Vec<(String, Catalogue)> = vec![];
-    if let Some((kind, mbid, _)) = crate::hubs::musicbrainz::entity_link(uri) {
+    if let Some((kind, mbid, _)) = crate::links::musicbrainz::entity_link(uri) {
         if let Some(key) = crate::hubs::key::mb(kind, &mbid) {
             keys.push((key, Catalogue::Musicbrainz));
         }
     }
-    if let Some((isrc, _)) = crate::hubs::musicbrainz::isrc_link(uri) {
+    if let Some((isrc, _)) = crate::links::musicbrainz::isrc_link(uri) {
         keys.push((format!("isrc:{isrc}"), Catalogue::Musicbrainz));
     }
-    if let Some((qid, _)) = crate::hubs::wikidata::item_link(uri) {
+    if let Some((qid, _)) = crate::links::wikidata::item_link(uri) {
         if let Some(key) = crate::hubs::key::wikidata(&qid) {
             keys.push((key, Catalogue::Wikidata));
         }
     }
-    if let Some(osm) = crate::resolver::osm::parse_id(uri) {
+    if let Some(osm) = crate::links::osm::parse_id(uri) {
         keys.push((
             crate::lookups::places::key(&osm).to_string(),
             Catalogue::Osm,
         ));
     }
-    if let Some(doi) = crate::resolver::cards::doi(uri) {
+    if let Some(doi) = crate::links::doi(uri) {
         keys.push((format!("doi:{doi}"), Catalogue::Openalex));
     }
     if let Some(id) = papers::arxiv_from_uri(uri) {

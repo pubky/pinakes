@@ -13,10 +13,7 @@ use super::{
     media::{self, digits, property, slug, uuid, Deferred, Property},
     Context, Fact, Found, Key, Link, Source, Subject,
 };
-use crate::{
-    hubs::wikidata,
-    resolver::{cards, egress::FetchOptions},
-};
+use crate::{hubs::wikidata, resolver::egress::FetchOptions};
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -82,7 +79,7 @@ fn goodreads_book(uri: &str) -> Option<Book> {
 }
 fn named(uri: &str) -> Option<Book> {
     if uri.starts_with("isbn:") {
-        return cards::isbn(uri).map(|n| Book::Isbn(cards::isbn13(&n)));
+        return crate::links::isbn(uri).map(|n| Book::Isbn(crate::links::isbn13(&n)));
     }
     let url = url::Url::parse(uri).ok()?;
     if !matches!(url.scheme(), "https" | "http")
@@ -95,12 +92,12 @@ fn named(uri: &str) -> Option<Book> {
     }
     let s: Vec<&str> = url.path_segments()?.filter(|s| !s.is_empty()).collect();
     match s.as_slice() {
-        // The ISBN page as the alias rule reads it (`cards::isbn_of_page`), or its record.
+        // The ISBN page as the alias rule reads it (`links::isbn_of_page`), or its record.
         ["isbn", n] => {
             let page = n
                 .strip_suffix(".json")
                 .map_or_else(|| uri.to_owned(), |n| format!("{OPEN_LIBRARY}/isbn/{n}"));
-            cards::isbn_of_page(&page).map(|n| Book::Isbn(cards::isbn13(&n)))
+            crate::links::isbn_of_page(&page).map(|n| Book::Isbn(crate::links::isbn13(&n)))
         }
         ["books", id, ..] => ol_id(id.strip_suffix(".json").unwrap_or(id), 'M').map(Book::Edition),
         ["works", id, ..] => ol_id(id.strip_suffix(".json").unwrap_or(id), 'W').map(Book::Work),
@@ -219,8 +216,8 @@ pub fn parse_edition(status: u16, raw: &[u8], book: &Book) -> Result<Option<Edit
         .iter()
         .flat_map(|f| v[*f].as_array().into_iter().flatten())
         .filter_map(Value::as_str)
-        .filter_map(|n| cards::isbn(&format!("isbn:{n}")))
-        .map(|n| cards::isbn13(&n))
+        .filter_map(|n| crate::links::isbn(&format!("isbn:{n}")))
+        .map(|n| crate::links::isbn13(&n))
         .fold(Vec::new(), |mut all, n| {
             if !all.contains(&n) {
                 all.push(n);

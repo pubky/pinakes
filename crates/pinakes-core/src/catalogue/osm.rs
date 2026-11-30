@@ -1859,7 +1859,7 @@ pub(crate) async fn unfollow(pool: &PgPool, source_ids: &[String]) -> Result<()>
             .fetch_all(pool)
             .await?;
             for (alias, uri) in aliases {
-                if crate::resolver::osm::parse_id(&uri).as_ref() != Some(&old) {
+                if crate::links::osm::parse_id(&uri).as_ref() != Some(&old) {
                     continue;
                 }
                 let mut tx = pool.begin().await?;
@@ -2077,7 +2077,8 @@ pub async fn card_by_link(pool: &PgPool, id: &str) -> Result<Option<OsmCard>> {
 /// Nominatim's answer, and the display name its place row keeps. `None` for a card that makes no
 /// valid document.
 pub fn document(card: &OsmCard, ttl: u64) -> Option<(crate::model::ResourceMeta, String)> {
-    use crate::resolver::osm::{parse_id, ATTRIBUTES, ATTRIBUTION};
+    use crate::links::osm::parse_id;
+    use crate::resolver::osm::{ATTRIBUTES, ATTRIBUTION};
     let id = parse_id(&card.uri)?;
     let mut doc = crate::model::ResourceMeta::new(&id.uri(), "osm", ttl);
     doc.osm_id = Some(id.key());

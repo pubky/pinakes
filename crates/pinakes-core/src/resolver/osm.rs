@@ -1,6 +1,7 @@
 use super::Resolver;
 use crate::{
     config::OsmConfig,
+    links::osm::parse_id,
     model::{LocationSource, OsmId, Point, ResourceMeta, Status},
 };
 use anyhow::{ensure, Context, Result};
@@ -37,25 +38,6 @@ pub const ATTRIBUTES: &[&str] = &[
     "capacity",
 ];
 
-impl OsmId {
-    pub fn key(&self) -> String {
-        format!("{}/{}", self.osm_type, self.id)
-    }
-    pub fn lookup_id(&self) -> String {
-        format!(
-            "{}{}",
-            match self.osm_type.as_str() {
-                "node" => "N",
-                "way" => "W",
-                _ => "R",
-            },
-            self.id
-        )
-    }
-    pub fn uri(&self) -> String {
-        format!("https://www.openstreetmap.org/{}", self.key())
-    }
-}
 pub fn osm_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     host == "openstreetmap.org"
@@ -70,105 +52,6 @@ pub fn public_upstream(url: &url::Url) -> bool {
         Some(url::Host::Domain(host)) => osm_host(host),
         None => false,
     }
-}
-/// An OSM object named by its canonical URL or an alias of it: `/{type}/{id}` with an optional
-/// trailing slash or query, `/{type}/{id}/history[/{version}]`, `/edit?{type}={id}`, object
-/// shortlinks `/go/<code>?{type}={id}`, the editing API
-/// `api.openstreetmap.org/api/0.6/{type}/{id}[/full][.json|.xml]` (`full` for ways and
-/// relations) and Nominatim `details`/`ui/details.html?osmtype=N|W|R&osmid=` (each exactly once,
-/// without `place_id` or `postcode`). `/edit` and shortlinks name exactly one object. Every alias
-/// resolves through the shared `osm_place` row and carries the same `osm:` group key.
-pub fn parse_id(uri: &str) -> Option<OsmId> {
-    let url = url::Url::parse(uri).ok()?;
-    let host = url.host_str()?.trim_end_matches('.').to_ascii_lowercase();
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-        || url.port().is_some()
-    {
-        return None;
-    }
-    let path = url.path().strip_prefix('/')?;
-    let (osm_type, digits) = match host.as_str() {
-        "www.openstreetmap.org" | "openstreetmap.org" | "osm.org" | "www.osm.org" => {
-            // osm.org's Share → Short link on an object page is `/go/<code>?way=N`, whose
-            // permalink redirects to `/way/N`; the code is only the map centre.
-            let shortlink = path
-                .strip_prefix("go/")
-                .is_some_and(|code| crate::resolver::geo::shortlink(code).is_some());
-            if path == "edit" || shortlink {
-                let mut found = url
-                    .query_pairs()
-                    .filter(|(k, _)| matches!(k.as_ref(), "node" | "way" | "relation"));
-                let (k, v) = found.next()?;
-                if found.next().is_some() {
-                    return None;
-                }
-                (k.into_owned(), v.into_owned())
-            } else {
-                let path = path.strip_suffix('/').unwrap_or(path);
-                let mut parts = path.split('/');
-                let (osm_type, digits) = (parts.next()?, parts.next()?);
-                match (parts.next(), parts.next(), parts.next()) {
-                    (None, _, _) | (Some("history"), None, _) => {}
-                    (Some("history"), Some(version), None) if positive(version).is_some() => {}
-                    _ => return None,
-                }
-                (osm_type.to_owned(), digits.to_owned())
-            }
-        }
-        "api.openstreetmap.org" => {
-            let rest = path.strip_prefix("api/0.6/")?;
-            let rest = [".json", ".xml"]
-                .iter()
-                .find_map(|ext| rest.strip_suffix(ext))
-                .unwrap_or(rest);
-            let (osm_type, rest) = rest.split_once('/')?;
-            let digits = match rest.split_once('/') {
-                Some((digits, "full")) if osm_type != "node" => digits,
-                Some(_) => return None,
-                None => rest,
-            };
-            (osm_type.to_owned(), digits.to_owned())
-        }
-        "nominatim.openstreetmap.org" if matches!(path, "details" | "ui/details.html") => {
-            // Nominatim's details endpoint reads `place_id`, then `postcode`, before `osmtype`,
-            // and accepts only N, W and R; anything ambiguous is not an alias.
-            let only = |name: &str| {
-                let mut values = url.query_pairs().filter(|(k, _)| k == name);
-                let (_, value) = values.next()?;
-                values.next().is_none().then(|| value.into_owned())
-            };
-            if url
-                .query_pairs()
-                .any(|(k, _)| matches!(k.as_ref(), "place_id" | "postcode"))
-            {
-                return None;
-            }
-            let osm_type = match only("osmtype")?.as_str() {
-                "N" => "node",
-                "W" => "way",
-                "R" => "relation",
-                _ => return None,
-            };
-            (osm_type.to_owned(), only("osmid")?)
-        }
-        _ => return None,
-    };
-    if !matches!(osm_type.as_str(), "node" | "way" | "relation") {
-        return None;
-    }
-    Some(OsmId {
-        osm_type,
-        id: positive(&digits)?,
-    })
-}
-/// A positive decimal id without sign or leading zero that fits in i64.
-fn positive(digits: &str) -> Option<i64> {
-    if digits.is_empty() || digits.starts_with('0') || !digits.bytes().all(|c| c.is_ascii_digit()) {
-        return None;
-    }
-    digits.parse::<i64>().ok().filter(|id| *id > 0)
 }
 /// When a link is read again after the upstream refused Pinakes (401, 403) without saying when.
 const DENIED_RETRY_SECS: u64 = 900;

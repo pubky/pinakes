@@ -65,7 +65,9 @@ thread clock (`CLOCK_THREAD_CPUTIME_ID`).
     `hubs.rs` (MusicBrainz, Wikidata), `music.rs`, `music_sources.rs`, `music_identity.rs`,
     `music_enrichment.rs`, `wikipedia.rs`, `wikimedia.rs` (Commons files), `episodes.rs` (a
     show's latest episodes), `podcast_index_api.rs`, `app_ids.rs` and `barcode.rs` (ID forms
-    several modules read), `embed.rs` (a card's `embed`).
+    several modules read), `links.rs` (link forms every layer reads: ISBN, DOI, ISRC,
+    OpenStreetMap, MusicBrainz and Wikidata links), `forms.rs` (plain values and their
+    percent-encoding), `embed.rs` (a card's `embed`).
   - `groups.rs`, `group_keys.rs`, `same_event.rs`, `same_recording.rs`, `hints.rs`,
     `matching.rs`: groups, the same-event and same-recording hints and what they share.
   - `api.rs`, `change_api.rs`, `spatial.rs`, `recipes.rs`: the HTTP API, its OpenAPI document

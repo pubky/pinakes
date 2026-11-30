@@ -9,7 +9,7 @@
 //! Every join is exact: a key read from the service that owns it, compared byte for byte (after
 //! the key's own normalisation). No title or name matching.
 pub(crate) use crate::forms::digits;
-use crate::forms::{encode, encode_path, plain};
+use crate::forms::{encode, encode_path, plain, present};
 use anyhow::{bail, Result};
 use std::fmt;
 use url::Url;
@@ -135,24 +135,60 @@ impl Found {
 /// (`also_on::Source::service_name`).
 pub fn service_name(uri: &str) -> Option<&'static str> {
     if uri.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("doi:")) {
-        return crate::resolver::cards::doi(uri).map(|_| "DOI");
+        return crate::links::doi(uri).map(|_| "DOI");
     }
     let url = web_url(uri)?;
     let host = url.host_str()?.to_ascii_lowercase();
     let host = host.strip_prefix("www.").unwrap_or(&host);
     match host {
         "openstreetmap.org" | "osm.org" => {
-            return crate::resolver::osm::parse_id(uri).map(|_| "OpenStreetMap")
+            return crate::links::osm::parse_id(uri).map(|_| "OpenStreetMap")
         }
         "wikidata.org" | "m.wikidata.org" => {
             return wikidata::wikidata_item(uri).map(|_| "Wikidata")
         }
-        "doi.org" | "dx.doi.org" => return crate::resolver::cards::doi(uri).map(|_| "DOI"),
+        "doi.org" | "dx.doi.org" => return crate::links::doi(uri).map(|_| "DOI"),
         _ => {}
     }
     crate::also_on::registered()
         .iter()
         .find_map(|s| s.service_name(host, &url))
+}
+
+/// The site a card names: the app path segment of a `pubky://` object, else the service a link
+/// is on when its URL alone says (a music service, a Wikipedia edition, MusicBrainz, Wikidata, a
+/// service the lookups know), so a card not read yet never shows a raw host for it, else the
+/// document's site or the host.
+pub fn site(uri: &str, doc_site: Option<&str>, host: Option<&str>) -> Option<String> {
+    if let Some(path) = uri.strip_prefix("pubky://") {
+        let mut parts = path.split('/').skip(1);
+        if parts.next() == Some("pub") {
+            if let Some(app) = present(parts.next()) {
+                return Some(app);
+            }
+        }
+    }
+    service_site(uri)
+        .or_else(|| present(doc_site))
+        .or_else(|| present(host))
+}
+/// The service a link is on, by its URL alone.
+pub(crate) fn service_site(uri: &str) -> Option<String> {
+    if let Some(link) = crate::music::parse(uri) {
+        return Some(link.service.name().to_owned());
+    }
+    if let Some(article) = crate::wikipedia::parse(uri) {
+        return Some(format!("Wikipedia ({})", article.lang));
+    }
+    if crate::links::musicbrainz::entity_link(uri).is_some()
+        || crate::links::musicbrainz::isrc_link(uri).is_some()
+    {
+        return Some("MusicBrainz".into());
+    }
+    if crate::links::wikidata::item_link(uri).is_some() {
+        return Some("Wikidata".into());
+    }
+    service_name(uri).map(Into::into)
 }
 
 /// The join key a search names (`key={namespace}:{value}`), normalized as the sources record
@@ -165,10 +201,7 @@ pub fn search_key(namespace: &str, value: &str) -> Option<String> {
             (matches!(kind, "node" | "way" | "relation") && digits(id))
                 .then(|| Key::new("osm", value))?
         }
-        "doi" => Key::new(
-            "doi",
-            &crate::resolver::cards::doi(&format!("doi:{value}"))?,
-        ),
+        "doi" => Key::new("doi", &crate::links::doi(&format!("doi:{value}"))?),
         _ => {
             return crate::also_on::registered()
                 .iter()

@@ -22,8 +22,8 @@ pub fn gtin13(code: &str) -> Option<String> {
 }
 /// The GTIN-13 of an ISBN (ISBN-10 or ISBN-13, hyphens allowed): a book's barcode.
 pub fn of_isbn(isbn: &str) -> Option<String> {
-    let number = crate::resolver::cards::isbn(&format!("isbn:{}", isbn.trim()))?;
-    gtin13(&crate::resolver::cards::isbn13(&number))
+    let number = crate::links::isbn(&format!("isbn:{}", isbn.trim()))?;
+    gtin13(&crate::links::isbn13(&number))
 }
 
 #[cfg(test)]

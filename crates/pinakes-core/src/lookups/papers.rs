@@ -1,7 +1,7 @@
 //! Papers (DOI cards): open copies from Unpaywall, PubMed and PubMed Central from the NCBI ID
 //! Converter, the arXiv ↔ journal version pair from DataCite, alphaXiv, and Hugging Face Papers.
 use super::{body, encode, encode_path, plain, web_url, Found, Key, Link, Request};
-use crate::resolver::cards::doi;
+use crate::links::doi;
 use anyhow::{Context, Result};
 use serde_json::Value;
 
@@ -457,7 +457,7 @@ pub mod also_on {
 
     /// The DOI of a card, unless it is arXiv's own (`10.48550/arXiv.…`, read as an arXiv paper).
     fn journal_doi(subject: &Subject) -> Option<String> {
-        let doi = crate::resolver::cards::doi(&subject.uri)?;
+        let doi = crate::links::doi(&subject.uri)?;
         (!doi.starts_with("10.48550/")).then_some(doi)
     }
 

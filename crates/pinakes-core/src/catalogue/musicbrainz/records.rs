@@ -448,7 +448,7 @@ fn music_links(relations: &[Relation], level: Level, kind: MbKind) -> Vec<String
 fn wikidata(relations: &[Relation]) -> Vec<String> {
     let mut out: Vec<String> = urls(relations)
         .filter(|(kind, _)| *kind == "wikidata")
-        .filter_map(|(_, url)| hubs::wikidata::item_link(url).map(|(qid, _)| qid))
+        .filter_map(|(_, url)| crate::links::wikidata::item_link(url).map(|(qid, _)| qid))
         .collect();
     out.sort();
     out.dedup();
@@ -803,7 +803,7 @@ fn artist_card(mbid: &str, recs: Vec<Rec>, releases: u64) -> Option<Card> {
     }
     Some(Card {
         source_id: key(MbKind::Artist, mbid),
-        uri: hubs::musicbrainz::entity_page(MbKind::Artist, mbid),
+        uri: crate::links::musicbrainz::entity_page(MbKind::Artist, mbid),
         r#type: if a.kind == "Person" {
             "Person"
         } else {
@@ -867,7 +867,7 @@ fn group_card(mbid: &str, recs: Vec<Rec>, releases: u64) -> Option<Card> {
     }
     Some(Card {
         source_id: key(MbKind::ReleaseGroup, mbid),
-        uri: hubs::musicbrainz::entity_page(MbKind::ReleaseGroup, mbid),
+        uri: crate::links::musicbrainz::entity_page(MbKind::ReleaseGroup, mbid),
         r#type: "MusicAlbum".into(),
         name: g.title,
         other_names: g.aliases,
@@ -971,7 +971,7 @@ fn recording_card(mbid: &str, recs: Vec<Rec>, tracks_seen: u64, shared: &Shared)
     }
     Some(Card {
         source_id: key(MbKind::Recording, mbid),
-        uri: hubs::musicbrainz::entity_page(MbKind::Recording, mbid),
+        uri: crate::links::musicbrainz::entity_page(MbKind::Recording, mbid),
         r#type: "MusicRecording".into(),
         name: first.title.clone(),
         other_names,

@@ -285,7 +285,7 @@ async fn reextract_pass(pool: &PgPool, routes: &[String], all: bool, moves: bool
                 continue;
             }
             let osm = (route == "osm")
-                .then(|| crate::resolver::osm::parse_id(&uri))
+                .then(|| crate::links::osm::parse_id(&uri))
                 .flatten();
             ids.push(id);
             new_routes.push(route);
@@ -725,7 +725,7 @@ async fn guarded_finish_job(
     // The service its URL names, which alone lets it take a service's place on a card.
     let result = result.map(|mut doc| {
         if doc.status == crate::model::Status::Ok {
-            doc.service = crate::api::service_site(&job.uri);
+            doc.service = crate::lookups::service_site(&job.uri);
         }
         doc
     });
@@ -1063,7 +1063,7 @@ async fn after_save(
     // A deleted OSM object whose successor the OSM catalogue found on evidence: its link becomes
     // an alias of the successor's (`catalogue::osm::follow`), while the catalogue is on.
     if cfg.osm_catalogue && doc.status == Status::Missing && doc.source == "osm" {
-        if let Some(object) = crate::resolver::osm::parse_id(&job.uri) {
+        if let Some(object) = crate::links::osm::parse_id(&job.uri) {
             if let Some(new) =
                 crate::catalogue::osm::successor(pool, &object.osm_type, object.id).await?
             {

@@ -130,13 +130,13 @@ pub fn add(doc: &mut ResourceMeta, basis: &str, value: &str) {
             id
         }
         "isbn" => {
-            let Some(number) = crate::resolver::cards::isbn(&format!("isbn:{value}")) else {
+            let Some(number) = crate::links::isbn(&format!("isbn:{value}")) else {
                 return;
             };
-            crate::resolver::cards::isbn13(&number)
+            crate::links::isbn13(&number)
         }
         "doi" => {
-            let Some(number) = crate::resolver::cards::doi(&format!("doi:{value}")) else {
+            let Some(number) = crate::links::doi(&format!("doi:{value}")) else {
                 return;
             };
             number

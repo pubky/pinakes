@@ -749,7 +749,7 @@ mod tests {
             if let Some(card) = read(kind, id, &tags, at()) {
                 let row = card.checked(crate::catalogue::Catalogue::Osm).expect("a valid card");
                 proptest::prop_assert_eq!(&row.uri, &format!("https://www.openstreetmap.org/{kind}/{id}"));
-                let object = crate::resolver::osm::parse_id(&row.uri).expect("an OSM link");
+                let object = crate::links::osm::parse_id(&row.uri).expect("an OSM link");
                 proptest::prop_assert_eq!(object.key(), format!("{kind}/{id}"));
                 let key = format!("osm:{kind}/{id}");
                 proptest::prop_assert!(row.keys.contains(&key));

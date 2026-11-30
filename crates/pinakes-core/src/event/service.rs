@@ -624,7 +624,7 @@ impl EventService {
         if place.name.is_none() {
             place.name = hit["name"].as_str().map(str::to_owned);
         }
-        let key = crate::resolver::osm::parse_id(&place.url).expect("mapped OSM id");
+        let key = crate::links::osm::parse_id(&place.url).expect("mapped OSM id");
         let version = self
             .osm
             .save(&key, &place, hit["display_name"].as_str())
