@@ -1681,7 +1681,7 @@ impl SearchIndex {
             .await
             .map_err(|reason| {
                 crate::telemetry::search_index_busy(reason);
-                Busy
+                anyhow::Error::new(Busy).context(NoTurn)
             })?;
         let budget = Budget::new(deadline);
         let (turn, units) = tokio::task::spawn_blocking(move || {
@@ -1729,7 +1729,7 @@ impl SearchIndex {
             .await
             .map_err(|reason| {
                 crate::telemetry::search_index_busy(reason);
-                Busy
+                anyhow::Error::new(Busy).context(NoTurn)
             })?;
         Ok((turn, deadline))
     }
@@ -2800,6 +2800,15 @@ impl std::fmt::Display for Busy {
     }
 }
 impl std::error::Error for Busy {}
+/// On a [`Busy`]: no turn was free within the budget, so the search read nothing (not one that
+/// ran past it).
+#[derive(Debug)]
+pub struct NoTurn;
+impl std::fmt::Display for NoTurn {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no turn of the text searches was free")
+    }
+}
 /// A query that stops matching once its search's [`Budget`] has run out: each segment checks it
 /// before it starts, and every `every` posting steps.
 #[derive(Debug)]

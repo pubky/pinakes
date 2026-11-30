@@ -144,13 +144,15 @@ impl AppState {
     pub fn now(&self) -> DateTime<Utc> {
         self.clock.as_ref().map_or_else(Utc::now, |clock| clock())
     }
+    /// `cost` units of each of `keys`' budgets for this minute, or 429 with `message` when one has
+    /// too few left; the start of the first key's minute (its entry, for [`AppState::refund`]).
     async fn budget(
         &self,
         keys: &[(String, usize)],
         capacity: usize,
         message: &str,
         cost: usize,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Instant, ApiError> {
         let mut limits = self.limiter.lock().await;
         limits.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
         if keys.iter().any(|(key, limit)| {
@@ -178,12 +180,18 @@ impl AppState {
                 .or_insert_with(|| (Instant::now(), 0))
                 .1 += cost;
         }
-        Ok(())
+        Ok(keys
+            .first()
+            .and_then(|(key, _)| limits.get(key))
+            .map_or_else(Instant::now, |(at, _)| *at))
     }
-    /// Gives `units` of what [`AppState::budget`] took for `key` back, within its minute.
-    async fn refund(&self, key: &str, units: usize) {
-        if let Some((_, spent)) = self.limiter.lock().await.get_mut(key) {
-            *spent = spent.saturating_sub(units);
+    /// Gives `units` of what [`AppState::budget`] took for `key` back, into the minute that
+    /// started `at` only: once that minute has ended, the units stay spent.
+    async fn refund(&self, key: &str, at: Instant, units: usize) {
+        if let Some((started, spent)) = self.limiter.lock().await.get_mut(key) {
+            if *started == at {
+                *spent = spent.saturating_sub(units);
+            }
         }
     }
     /// `cost` units of the per-IP budget of the public routes for `ip`: what a request that
@@ -196,6 +204,7 @@ impl AppState {
             cost,
         )
         .await
+        .map(drop)
     }
     /// One ODbL dump download for `ip` in its current hour, at most
     /// `limits.osm_dump_downloads_per_hour`.
@@ -274,6 +283,7 @@ impl AppState {
             1,
         )
         .await
+        .map(drop)
     }
 }
 /// The API's pool: 10 connections, each statement cut at 5 s, and no JIT. The search statements
@@ -376,15 +386,15 @@ async fn public_budget(
             client
         }
     };
-    let cost = if request.method() != axum::http::Method::OPTIONS
+    let SearchCost { cost, heavy } = if request.method() != axum::http::Method::OPTIONS
         && request.uri().path() == "/v1/search"
     {
         search_cost(request.uri().query().unwrap_or_default(), &state.config.api)
     } else {
-        1
+        SearchCost { cost: 1, heavy: 0 }
     };
     let key = format!("api-ip:{client}");
-    if let Err(error) = state
+    let minute = match state
         .budget(
             &[(key.clone(), state.config.api.requests_per_minute)],
             state.config.api.cache_capacity,
@@ -393,14 +403,18 @@ async fn public_budget(
         )
         .await
     {
-        return error.into_response();
-    }
+        Ok(minute) => minute,
+        Err(error) => return error.into_response(),
+    };
     let response = next.run(request).await;
-    // A search answered 503 because it found no turn read nothing: it costs one unit, so a
-    // client that asks again after its `Retry-After`, as told, keeps its budget for card reads.
-    // A 503 after its reads began (a read past its time) costs in full.
-    if cost > 1 && response.extensions().get::<NotRun>().is_some() {
-        state.refund(&key, cost - 1).await;
+    // A search answered 503 because it found no turn read nothing it is charged for by its
+    // facets, trending window or relation: those units come back, so a client that asks again
+    // after its `Retry-After`, as told, keeps its budget for card reads. Its reach and boost
+    // units stay paid (their Nexus reads ran before the turn was looked for), and so does a
+    // 503 after its reads began (a read past its time).
+    let refund = heavy.min(cost - 1);
+    if refund > 0 && response.extensions().get::<NotRun>().is_some() {
+        state.refund(&key, minute, refund).await;
     }
     response
 }
@@ -411,7 +425,7 @@ async fn public_budget(
 /// every reference inside it) cost their own units, a search with several all of them together;
 /// any other search costs one. An unknown facet adds nothing and a window the search refuses
 /// counts as one week: such a search answers 400.
-pub(crate) fn search_cost(query: &str, api: &crate::config::ApiConfig) -> usize {
+pub(crate) fn search_cost(query: &str, api: &crate::config::ApiConfig) -> SearchCost {
     let (mut reach, mut boost, mut related, mut trending) = (false, false, false, false);
     let mut facets = std::collections::BTreeSet::new();
     let mut window = None;
@@ -438,11 +452,20 @@ pub(crate) fn search_cost(query: &str, api: &crate::config::ApiConfig) -> usize 
     } else {
         0
     };
-    let cost = (usize::from(reach) + usize::from(boost)) * api.reach_cost
-        + usize::from(related) * api.related_cost
+    let heavy = usize::from(related) * api.related_cost
         + facets.len() * api.facet_cost
         + weeks * api.trending_cost;
-    cost.max(1)
+    let cost = (usize::from(reach) + usize::from(boost)) * api.reach_cost + heavy;
+    SearchCost {
+        cost: cost.max(1),
+        heavy,
+    }
+}
+/// What a search costs ([`search_cost`]): all its units, and those of its heavy part (facets, a
+/// trending window, a relation), which come back when it finds no turn.
+pub(crate) struct SearchCost {
+    pub(crate) cost: usize,
+    pub(crate) heavy: usize,
 }
 
 /// Whether `origin` may call the public listener (`api.cors_allow_origins`).
@@ -3494,11 +3517,16 @@ fn search_busy() -> Response {
     response
         .headers_mut()
         .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
+    not_run(response)
+}
+/// `response`, marked for the budget layer as a search that read nothing for want of a turn
+/// (`public_budget` gives its heavy units back).
+fn not_run(mut response: Response) -> Response {
     response.extensions_mut().insert(NotRun);
     response
 }
-/// On a response: the request read nothing (a search that found no turn), so the budget layer
-/// charges it one unit (`public_budget`).
+/// On a response: a search that found no turn (heavy, or of the text searches) and read
+/// nothing past its reach and boost sets ([`not_run`]).
 #[derive(Clone, Copy)]
 struct NotRun;
 /// The answer to a text search the text index could not serve in time: `503` with
@@ -4162,7 +4190,12 @@ async fn search_in_turn(
                 // runs its share of turns already: a 503, not a read of Postgres, which the same load
                 // would hold up next. Asked again a second later, a turn is likely free.
                 Err(error) if error.is::<crate::search_index::Busy>() => {
-                    return Ok(text_search_busy());
+                    // No turn: the index read nothing (unlike a search past its budget).
+                    return Ok(if error.is::<crate::search_index::NoTurn>() {
+                        not_run(text_search_busy())
+                    } else {
+                        text_search_busy()
+                    });
                 }
                 Err(error) => {
                     tracing::warn!(error=%crate::resolver::log_error(&error),"text index unavailable; this search reads Postgres");
@@ -4185,7 +4218,8 @@ async fn search_in_turn(
         (None, true) if query_text(&q).is_none() && related.is_none() => {
             let client = client.map(|axum::Extension(ClientAddr(ip))| ip);
             let Ok((turn, deadline)) = state.search_index.card_read_turn(client).await else {
-                return Ok(text_search_busy());
+                // No turn: nothing read.
+                return Ok(not_run(text_search_busy()));
             };
             _postgres_turn = Some(turn);
             postgres_deadline = Some(deadline);
@@ -7106,6 +7140,28 @@ pub async fn uncurate_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A refund goes into the minute it was charged in: once that minute's entry has ended and a
+    /// new one began, the units stay spent; within it, they come back.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_refund_goes_into_the_minute_it_was_charged_in(pool: PgPool) {
+        let state = AppState::new(pool, Config::default()).unwrap();
+        let key = "api-ip:127.0.0.9".to_owned();
+        let keys = [(key.clone(), 100)];
+        let spent = || async { state.limiter.lock().await.get(&key).map(|(_, n)| *n) };
+        let minute = state.budget(&keys, 10, "over", 12).await.unwrap();
+        state.refund(&key, minute, 11).await;
+        assert_eq!(spent().await, Some(1));
+        let minute = state.budget(&keys, 10, "over", 12).await.unwrap();
+        // The minute ends and the next begins (another request of the same address).
+        state
+            .limiter
+            .lock()
+            .await
+            .insert(key.clone(), (Instant::now() + Duration::from_millis(1), 3));
+        state.refund(&key, minute, 11).await;
+        assert_eq!(spent().await, Some(3));
+    }
 
     /// A statement cancelled by its `statement_timeout` is a busy search (503, counted as
     /// `budget`) only when the read had a turn's deadline; without one (a read of the pool's own

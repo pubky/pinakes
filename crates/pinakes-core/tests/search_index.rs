@@ -765,6 +765,46 @@ async fn a_busy_text_index_answers_503(pool: PgPool) {
     );
 }
 
+/// A facet search that finds no turn of the text searches within its budget has read nothing:
+/// answered 503, it gets its facet units back, whether it waited for the text index (`q`) or for
+/// the catalogue card reads (no text). One that got a turn and ran past its budget is charged in
+/// full. A 12-unit search within a 14-unit budget: two busy answers in a row, or one and 429.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_search_with_no_text_turn_gets_its_facet_units_back(pool: PgPool) {
+    let _counted = BUSY_COUNTED.lock().await;
+    card(&pool, 1, "Aurora", "Northern lights.", "sky", 1).await;
+    let index = SearchIndex::in_memory();
+    let app = || {
+        let config = Config::from_value(serde_json::json!({
+            "api": {"requests_per_minute": 14},
+            "limits": {"facet_cost": 3},
+        }))
+        .unwrap();
+        let mut state = AppState::new(pool.clone(), config).unwrap();
+        state.search_index = index.clone();
+        api::router(state)
+    };
+    let facets = "facet=type,tags,host,category";
+    index.set_bounds(1, Duration::from_millis(300));
+    let turn = index.hold_turn().unwrap();
+    for path in [
+        format!("/v1/search?q=aurora&{facets}"),
+        format!("/v1/search?tags=sky&{facets}"),
+    ] {
+        let app = app();
+        for _ in 0..2 {
+            assert_eq!(status_of(&app, &path).await.0, 503, "{path}");
+        }
+    }
+    drop(turn);
+    // Past its budget, with a turn: charged in full.
+    index.set_bounds(1, Duration::ZERO);
+    let app = app();
+    let path = format!("/v1/search?q=aurora&{facets}");
+    assert_eq!(status_of(&app, &path).await.0, 503);
+    assert_eq!(status_of(&app, &path).await.0, 429);
+}
+
 /// One character to find inside names (a symbol, a letter of a script without spaces) is read by
 /// Postgres alone (`ILIKE`), as it matches: the index would have to read its whole dictionary of
 /// the names' pieces. A symbol outside ASCII (`€`) is found too.

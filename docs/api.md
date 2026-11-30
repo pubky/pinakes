@@ -3395,7 +3395,9 @@ Facet, trending and related searches also share `limits.search_heavy_searches` (
 whole instance: each waits for one at most `limits.search_heavy_wait_ms` (1 s), and a client
 address past half of them yields to others waiting. With no turn, the search answers 503 with
 `Retry-After: 1`; card reads and other searches go on. A search answered 503 because it found no
-turn costs one unit, not its own cost; one answered 503 after its reads began costs in full.
+turn (a heavy turn, or a turn of the text searches before any read) gets its facet, trending and
+related units back: it costs its reach and boost units (their Nexus reads ran first), or one. One
+answered 503 after its reads began costs in full.
 
 ### Errors
 
