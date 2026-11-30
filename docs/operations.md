@@ -247,7 +247,7 @@ resolver limits apply to pubky and to each card route.
 
 | Limit | Default | Range | Meaning |
 | --- | --- | --- | --- |
-| `request_timeout_secs` | `30` | 8–600 | Seconds a request may take on either listener before it is answered 504. An MCP tool call has two seconds less for all its reads together. |
+| `request_timeout_secs` | `30` | 8–600 | Seconds a request may take on either listener before it is answered 504. An MCP tool call has two seconds less for all its reads together. A search answered 504, or whose client left, still runs to its end on its own connection (each statement within the pool's 5 s), holding its turn. |
 | `shutdown_grace_secs` | `30` | 1–600 | Seconds a stopping daemon gives open requests, running jobs and background passes. |
 | `reach_timeout_secs` | `5` | 1–60 | Nexus reach deadline per search, and for all of an MCP `social` call's Nexus reads (seconds). Must be more than two seconds below `request_timeout_secs`. |
 | `reach_cost` | `6` | 2–100 | Budget units a search costs for each of `reach` and `boost`. |

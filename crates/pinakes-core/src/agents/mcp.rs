@@ -102,7 +102,7 @@ impl Failure {
             400 => "fix the argument the error names",
             404 => "unknown here: nobody referenced it on Pubky, or it has not been read; try `card` with resolve: true, or `search` by q or key",
             429 => "over a per-IP limit: wait `retry_after_s` seconds (a minute when absent), then ask fewer, larger questions",
-            503 if self.error.contains("search is busy") => "the instance's searches of this kind are all taken (a text search, or one with facets, trending or related): wait `retry_after_s` seconds and ask again, or ask without facets",
+            503 if self.error.contains("search is busy") => "the instance's searches of this kind are all taken (a text search, or one with facets, trending or related): wait `retry_after_s` seconds and ask again, or ask without `facet`, `sort=trending` or `related`",
             503 => "not available for now (the instance's new previews for this hour are taken): wait `retry_after_s` seconds; a link the index knows still reads",
             501 => "this instance does not serve that: for `wot_2`, use `following` or `friends`",
             502 | 504 => "not answered in time (an upstream, or the request's own deadline): retry once",
@@ -1282,7 +1282,8 @@ mod tests {
     /// that follows their number, in the same order: by taggers, then by label. Four times the
     /// labels take about four times as long; a merge that searched the labels so far would take
     /// sixteen. The two sizes run in turn, five rounds, and the fastest run of each is compared,
-    /// so a loaded machine slows both alike.
+    /// in this thread's CPU time, so a loaded machine neither slows one alone nor counts its
+    /// waits.
     #[test]
     fn social_merges_many_labels_in_linear_time() {
         let views = |labels: usize| {
@@ -1310,13 +1311,15 @@ mod tests {
         let (large_ask, large_views) = views(40_000);
         let (mut small, mut large) = (Duration::MAX, Duration::MAX);
         let mut answer = Value::Null;
+        // This thread's CPU time, not the wall clock: a loaded machine slows both alike.
+        let cpu = crate::capability::thread_cpu_time;
         for _ in 0..5 {
-            let started = std::time::Instant::now();
+            let started = cpu();
             social_answer(std::slice::from_ref(&small_ask), &small_views, None);
-            small = small.min(started.elapsed());
-            let started = std::time::Instant::now();
+            small = small.min(cpu() - started);
+            let started = cpu();
             answer = social_answer(std::slice::from_ref(&large_ask), &large_views, None);
-            large = large.min(started.elapsed());
+            large = large.min(cpu() - started);
         }
         let tags = answer["items"][0]["tags"].as_array().unwrap();
         assert_eq!(tags.len(), 40_000);

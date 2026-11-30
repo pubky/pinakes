@@ -834,8 +834,9 @@ pub(crate) fn share_key(client: std::net::IpAddr) -> std::net::IpAddr {
         v4 => v4,
     }
 }
-/// The turns of text searches ([`SearchIndex::set_bounds`]), shared between clients: a search
-/// waits for a free turn; a client past its share (half the turns, at least one) takes one only
+/// A bounded set of turns shared between clients: the text index's searches
+/// ([`SearchIndex::set_bounds`]) and the heavy searches (facet, trending, related:
+/// `AppState::heavy_searches`) each have their own. A search waits for a free turn; a client past its share (half the turns, at least one) takes one only
 /// while no other client under its share waits, so alone it takes every free turn. A waiting
 /// search holds nothing.
 pub(crate) struct Turns {
@@ -859,7 +860,7 @@ impl TurnState {
         client.is_some() && self.running.get(&client).copied().unwrap_or(0) >= share
     }
 }
-/// One turn of a text search, given back when dropped.
+/// One turn of [`Turns`] (a text search's or a heavy search's), given back when dropped.
 pub struct Turn {
     turns: Arc<Turns>,
     client: Option<std::net::IpAddr>,
