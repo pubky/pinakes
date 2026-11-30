@@ -244,7 +244,7 @@ docker buildx imagetools inspect "ghcr.io/pubky/pinakes:$VERSION"
 | Service | What Pinakes uses it for | Requirements |
 | --- | --- | --- |
 | `pinakesd` | The public API and a separate private admin listener | One daemon per database; the instance lock enforces it. Request budgets are per process: several instances behind one address share the services' limits. Load-test your own mix of links for sizing. |
-| PostgreSQL 16 (tested in CI; 17 passed the full test suite, run by hand at c480de66; 18 expected to work, untested) | Documents, references, queues, groups and the change journal | PostGIS 3.4 or newer and `pg_trgm`. Size it from the [storage model](#storage-model). |
+| PostgreSQL 16 (tested in CI; 17 passed the full test suite, run by hand at 64f25ffb; 18 expected to work, untested) | Documents, references, queues, groups and the change journal | PostGIS 3.4 or newer and `pg_trgm`. Size it from the [storage model](#storage-model). |
 | Nominatim | Venue geocoding and OpenStreetMap place details (`osm.nominatim_url`) | The public instance, a self-hosted or a hosted one ([Nominatim](#nominatim)). For hardware, see [Nominatim's installation guide](https://nominatim.org/release-docs/5.2/admin/Installation/). |
 | Nexus | The reference feed and social and reach reads (`nexus_url`) | A Nexus that serves the `/v1` routes Pinakes reads ([README](../README.md)). It is a fixed, trusted upstream; optional authorization comes from the environment. |
 | Dump directory | `osm.dump_dir`, served at `/v1/dumps/osm_place.ndjson.gz` | Persistent and writable, with room for two copies of the file ([ODbL dump](operations.md#odbl-dump)). A CDN can cache the file by its `ETag`. |
@@ -565,7 +565,7 @@ renamed or unknown key fails it.
 Follow these steps in order:
 
 1. **PostgreSQL.** Run PostgreSQL 16 (the version CI tests; 17 passed the full test suite, run by
-   hand at c480de66; 18 is untested) with PostGIS 3.4 or newer and `pg_trgm` installed. Size its
+   hand at 64f25ffb; 18 is untested) with PostGIS 3.4 or newer and `pg_trgm` installed. Size its
    data disk from [what each instance needs](#what-each-instance-needs).
 2. **An empty database.** As a superuser, create the role, the database it owns, and the two
    extensions in that database ([roles and extensions](operations.md#roles-and-extensions)). The
