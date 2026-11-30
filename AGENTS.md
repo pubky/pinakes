@@ -6,7 +6,9 @@ the pipeline fits together; read it first.
 ## Build and test
 
 All commands run from the repository root. Tests that touch the database need a PostgreSQL
-server with PostGIS and `pg_trgm` (see the README) and a role that can create databases:
+server with PostGIS and `pg_trgm` (see the README) and a role that can create databases and set
+`deadlock_timeout` (a superuser, or one granted `SET ON PARAMETER deadlock_timeout`; the deadlock
+tests set it on their connections):
 
 ```sh
 export DATABASE_URL='postgresql:///postgres?host=/var/run/postgresql'

@@ -182,7 +182,9 @@ replace the file's value. The [API-key guide](docs/api-keys.md) explains each cr
 ## Test
 
 ```sh
-# The role needs CREATEDB and permission to create the PostGIS extension.
+# The role needs CREATEDB and permission to create the PostGIS extension, and may set
+# deadlock_timeout (a superuser, or granted SET ON PARAMETER deadlock_timeout): the deadlock
+# tests set it on their connections.
 export DATABASE_URL='postgresql:///postgres?host=/var/run/postgresql'
 scripts/test
 ```
