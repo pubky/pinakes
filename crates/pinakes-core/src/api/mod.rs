@@ -1,9 +1,13 @@
 use crate::{
     config::Config,
-    forms::present,
+    forms::{present, unspaced_script, word_char},
     lookups::{service_site, site},
     model::{self, ResourceMeta},
     nexus::Nexus,
+    osm_dump::{
+        OsmDumpImportedPlace, OsmDumpLine, OsmDumpNotice, OsmDumpPlace, OsmDumpRemoved,
+        OsmDumpRename, OsmDumpSuccessor,
+    },
     store,
 };
 use anyhow::Context;
@@ -29,274 +33,23 @@ use std::{
 use tokio::sync::{Mutex, Notify};
 use utoipa::{IntoParams, OpenApi, ToSchema};
 
-/// When each new preview of the last hour was taken and by which client address, oldest first
-/// (`AppState::reserve_preview`).
-type Previews = Arc<std::sync::Mutex<std::collections::VecDeque<(Instant, std::net::IpAddr)>>>;
-/// A place taken in the instance's hour of new previews. It is given back when dropped, unless
-/// kept once the link is stored: a request that fails or is cancelled first frees it.
-struct PreviewSlot {
-    previews: Previews,
-    at: Instant,
-    by: std::net::IpAddr,
-    kept: bool,
-}
-impl PreviewSlot {
-    fn keep(mut self) {
-        self.kept = true;
-    }
-}
-impl Drop for PreviewSlot {
-    fn drop(&mut self) {
-        if self.kept {
-            return;
-        }
-        let mut previews = self
-            .previews
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(at) = previews
-            .iter()
-            .rposition(|taken| *taken == (self.at, self.by))
-        {
-            previews.remove(at);
-        }
-    }
-}
-/// A request clock (`AppState::clock`).
-pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
-/// When [`shown_providers`] read, and what it found.
-type Shown = (Instant, Vec<model::CreditProvider>);
-#[derive(Clone)]
-pub struct AppState {
-    pub pool: PgPool,
-    pub config: Config,
-    pub nexus: Nexus,
-    pub wake: Arc<Notify>,
-    pub metrics: Arc<crate::telemetry::Metrics>,
-    limiter: Arc<Mutex<HashMap<String, (Instant, usize)>>>,
-    /// ODbL dump downloads per client address in the current hour.
-    downloads: Arc<Mutex<HashMap<std::net::IpAddr, (Instant, usize)>>>,
-    /// When each new preview of the last hour was taken, oldest first: at most
-    /// `limits.preview_new_per_hour` for the whole instance.
-    previews: Previews,
-    info_cache: Arc<Mutex<Option<(Instant, Value)>>>,
-    /// The providers whose values some stored card holds, and when that was read
-    /// ([`shown_providers`]).
-    shown: Arc<Mutex<Option<Shown>>>,
-    pub(crate) cursor_mac: SimpleHmac<blake3::Hasher>,
-    /// The request clock for relative times and search cursors; tests set it, the daemon never
-    /// does (wall clock).
-    pub clock: Option<Clock>,
-    /// `api.trusted_proxies`, parsed.
-    trusted_proxies: Arc<Vec<ipnet::IpNet>>,
-    /// Set by the daemon once a background task or worker has ended or the daemon is stopping:
-    /// `GET /healthz` then answers 503.
-    pub stopping: Arc<std::sync::atomic::AtomicBool>,
-    /// The text index a search with `q` reads its candidates from: one in memory, read up before
-    /// each search, until the daemon sets its own on disk (`search_index`).
-    pub search_index: Arc<crate::search_index::SearchIndex>,
-    /// The turns of heavy searches (`limits.search_heavy_searches`): facets, trending, related.
-    pub(crate) heavy_searches: Arc<crate::search_index::Turns>,
-    /// The turns of searches whose page Postgres reads whole outside a text turn
-    /// (`limits.search_plain_reads`).
-    pub(crate) plain_reads: Arc<crate::search_index::Turns>,
-}
-impl AppState {
-    pub fn new(pool: PgPool, mut config: Config) -> anyhow::Result<Self> {
-        config.queue.catalogues = crate::catalogue::join::joinable(&config.catalogues);
-        config.queue.osm_catalogue = config.catalogues.enabled(crate::catalogue::Catalogue::Osm);
-        let config_catalogues = config.catalogues.enabled_names();
-        let mut cursor_key = [0; 32];
-        getrandom::fill(&mut cursor_key).context("cursor key entropy unavailable")?;
-        let metrics = Arc::new(crate::telemetry::Metrics::new()?);
-        metrics.catalogue_switches(&config.catalogues);
-        metrics.catalogue_contact(&config);
-        let trusted_proxies = Arc::new(config.api.trusted_proxy_nets()?);
-        let heavy_searches = crate::search_index::Turns::new(config.search.heavy_searches);
-        let plain_reads = crate::search_index::Turns::new(config.search.plain_reads);
-        Ok(Self {
-            pool,
-            trusted_proxies,
-            nexus: Nexus::configured(&config)?,
-            config,
-            wake: Arc::default(),
-            metrics,
-            limiter: Arc::default(),
-            downloads: Arc::default(),
-            previews: Arc::default(),
-            info_cache: Arc::default(),
-            shown: Arc::default(),
-            cursor_mac: SimpleHmac::<blake3::Hasher>::new_from_slice(&cursor_key)
-                .context("initialize cursor MAC")?,
-            clock: None,
-            stopping: Arc::default(),
-            search_index: {
-                let index = crate::search_index::SearchIndex::in_memory();
-                index.set_catalogues(&config_catalogues);
-                index
-            },
-            heavy_searches,
-            plain_reads,
-        })
-    }
-    /// Take one turn of the heavy searches now and keep it until the guard is dropped (tests: a
-    /// busy instance).
-    #[doc(hidden)]
-    pub fn hold_heavy_search(&self) -> Option<crate::search_index::Turn> {
-        self.heavy_searches.hold(None)
-    }
-    /// Take one turn of the plain reads now and keep it until the guard is dropped (tests: a
-    /// busy instance).
-    #[doc(hidden)]
-    pub fn hold_plain_read(&self) -> Option<crate::search_index::Turn> {
-        self.plain_reads.hold(None)
-    }
-    /// Now, for relative times and search cursors.
-    pub fn now(&self) -> DateTime<Utc> {
-        self.clock.as_ref().map_or_else(Utc::now, |clock| clock())
-    }
-    /// `cost` units of each of `keys`' budgets for this minute, or 429 with `message` when one has
-    /// too few left; the start of the first key's minute (its entry, for [`AppState::refund`]).
-    async fn budget(
-        &self,
-        keys: &[(String, usize)],
-        capacity: usize,
-        message: &str,
-        cost: usize,
-    ) -> Result<Instant, ApiError> {
-        let mut limits = self.limiter.lock().await;
-        limits.retain(|_, (at, _)| at.elapsed() < Duration::from_secs(60));
-        if keys.iter().any(|(key, limit)| {
-            limits.get(key).map_or(0, |(_, n)| *n).saturating_add(cost) > *limit
-        }) {
-            return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, message.into()));
-        }
-        for (key, _) in keys {
-            // Memory is bounded by eviction. At >10,000 distinct public source IPs/minute
-            // this is intentionally fail-open for evicted entries, not a global quota.
-            // IPv6 /64 bucketing could limit rotation but would share budgets across users;
-            // keep exact-IP semantics and let the deployment edge enforce network quotas.
-            if !limits.contains_key(key) && limits.len() >= capacity {
-                if let Some(oldest) = limits
-                    .iter()
-                    .filter(|(k, _)| !keys.iter().any(|(key, _)| key == *k))
-                    .min_by_key(|(_, v)| v.0)
-                    .map(|(k, _)| k.clone())
-                {
-                    limits.remove(&oldest);
-                }
-            }
-            limits
-                .entry(key.clone())
-                .or_insert_with(|| (Instant::now(), 0))
-                .1 += cost;
-        }
-        Ok(keys
-            .first()
-            .and_then(|(key, _)| limits.get(key))
-            .map_or_else(Instant::now, |(at, _)| *at))
-    }
-    /// Gives `units` of what [`AppState::budget`] took for `key` back, into the minute that
-    /// started `at` only: once that minute has ended, the units stay spent.
-    async fn refund(&self, key: &str, at: Instant, units: usize) {
-        if let Some((started, spent)) = self.limiter.lock().await.get_mut(key) {
-            if *started == at {
-                *spent = spent.saturating_sub(units);
-            }
-        }
-    }
-    /// `cost` units of the per-IP budget of the public routes for `ip`: what a request that
-    /// does not pass `public_budget` costs (an MCP tool's call to Nexus).
-    pub(crate) async fn charge(&self, ip: std::net::IpAddr, cost: usize) -> Result<(), ApiError> {
-        self.budget(
-            &[(format!("api-ip:{ip}"), self.config.api.requests_per_minute)],
-            self.config.api.cache_capacity,
-            "API rate limit exceeded",
-            cost,
-        )
-        .await
-        .map(drop)
-    }
-    /// One ODbL dump download for `ip` in its current hour, at most
-    /// `limits.osm_dump_downloads_per_hour`.
-    async fn download_budget(&self, ip: std::net::IpAddr) -> Result<(), ApiError> {
-        let hour = Duration::from_secs(3600);
-        let mut downloads = self.downloads.lock().await;
-        downloads.retain(|_, (at, _)| at.elapsed() < hour);
-        if !downloads.contains_key(&ip) && downloads.len() >= self.config.api.cache_capacity {
-            if let Some(oldest) = downloads.iter().min_by_key(|(_, v)| v.0).map(|(k, _)| *k) {
-                downloads.remove(&oldest);
-            }
-        }
-        let (_, count) = downloads.entry(ip).or_insert_with(|| (Instant::now(), 0));
-        if *count >= self.config.osm.dump_downloads_per_hour {
-            return Err(ApiError(
-                StatusCode::TOO_MANY_REQUESTS,
-                "dump download limit exceeded".into(),
-            ));
-        }
-        *count += 1;
-        Ok(())
-    }
-    /// A place for one new preview from `by` in the instance's hour; or the refusal and the
-    /// seconds until a place frees: 429 when `by` has taken its share, 503 when the hour is full.
-    fn reserve_preview(&self, by: std::net::IpAddr) -> Result<PreviewSlot, (StatusCode, u64)> {
-        let hour = Duration::from_secs(3600);
-        let wait = |at: &Instant| hour.saturating_sub(at.elapsed()).as_secs().max(1);
-        let mut previews = self
-            .previews
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        while previews.front().is_some_and(|(at, _)| at.elapsed() >= hour) {
-            previews.pop_front();
-        }
-        let own: Vec<&Instant> = previews
-            .iter()
-            .filter(|(_, taker)| *taker == by)
-            .map(|(at, _)| at)
-            .collect();
-        let share = self.config.preview_new_per_client_per_hour;
-        if share > 0 && own.len() >= share {
-            return Err((
-                StatusCode::TOO_MANY_REQUESTS,
-                own.first().map_or(1, |at| wait(at)),
-            ));
-        }
-        if previews.len() >= self.config.preview_new_per_hour {
-            return Err((
-                StatusCode::SERVICE_UNAVAILABLE,
-                previews.front().map_or(1, |(at, _)| wait(at)),
-            ));
-        }
-        let at = Instant::now();
-        previews.push_back((at, by));
-        Ok(PreviewSlot {
-            previews: self.previews.clone(),
-            at,
-            by,
-            kept: false,
-        })
-    }
-    async fn preview_budget(&self, ip: std::net::IpAddr, id: &str) -> Result<(), ApiError> {
-        self.budget(
-            &[
-                (
-                    format!("preview-ip:{ip}"),
-                    self.config.preview.requests_per_minute,
-                ),
-                (
-                    format!("uri:{id}"),
-                    self.config.preview.uri_requests_per_minute,
-                ),
-            ],
-            self.config.preview.cache_capacity.max(2),
-            "preview rate limit exceeded",
-            1,
-        )
-        .await
-        .map(drop)
-    }
-}
+mod card;
+mod collections;
+mod cursor;
+mod episodes;
+mod error;
+mod music_identity;
+mod occurrences;
+mod state;
+
+pub use card::{
+    AlsoOn, Because, Card, Details, GroupRef, OccurrenceKey, OrganizerRef, Replaced,
+    ResourceDetail, SameEvent, VenueRef,
+};
+use cursor::{open, seal};
+pub use error::ApiError;
+pub use state::{AppState, Clock};
+
 /// The API's pool: 10 connections, each statement cut at 5 s, and no JIT. The search statements
 /// are planned near PostgreSQL's JIT threshold, where compiling their expressions takes longer
 /// than the query itself.
@@ -625,19 +378,10 @@ fn rest_routes() -> Router<AppState> {
         .route("/v1/resources/lookup", post(lookup))
         .route("/v1/resources/by-uri", get(by_uri))
         .route("/v1/resources/{id}", get(resource))
-        .route(
-            "/v1/resources/{id}/occurrences",
-            get(crate::event::storage::list),
-        )
-        .route("/v1/resources/{id}/episodes", get(crate::episodes::list))
-        .route(
-            "/v1/resources/{id}/collections",
-            get(crate::collections::list),
-        )
-        .route(
-            "/v1/occurrences/lookup",
-            post(crate::event::storage::lookup),
-        )
+        .route("/v1/resources/{id}/occurrences", get(occurrences::list))
+        .route("/v1/resources/{id}/episodes", get(episodes::list))
+        .route("/v1/resources/{id}/collections", get(collections::list))
+        .route("/v1/occurrences/lookup", post(occurrences::lookup))
         .route("/v1/resolve", post(resolve))
         .route("/v1/openapi.json", get(openapi))
         .route("/v1/dumps/osm_place.ndjson.gz", get(osm_dump))
@@ -849,13 +593,7 @@ fn panic_backstop(
         ))
         .layer(axum::middleware::from_fn(rejection_without_input))
 }
-#[derive(Debug)]
-pub struct ApiError(pub(crate) StatusCode, pub(crate) String);
-impl ApiError {
-    pub(crate) fn bad(s: impl Into<String>) -> Self {
-        Self(StatusCode::BAD_REQUEST, s.into())
-    }
-}
+// Here and not beside `ApiError`: the line it logs is this module's (`pinakes_core::api`).
 impl<E: Into<anyhow::Error>> From<E> for ApiError {
     fn from(error: E) -> Self {
         let error: anyhow::Error = error.into();
@@ -864,21 +602,6 @@ impl<E: Into<anyhow::Error>> From<E> for ApiError {
             StatusCode::INTERNAL_SERVER_ERROR,
             "internal server error".into(),
         )
-    }
-}
-impl IntoResponse for ApiError {
-    fn into_response(self) -> Response {
-        let status = self.0;
-        let mut response = (status, Json(json!({"error":self.1}))).into_response();
-        if matches!(
-            status,
-            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-        ) {
-            response
-                .headers_mut()
-                .insert(header::RETRY_AFTER, header::HeaderValue::from_static("60"));
-        }
-        response
     }
 }
 #[derive(Clone, Debug, Default, Deserialize, Serialize, IntoParams)]
@@ -978,33 +701,6 @@ pub struct SearchQuery {
 pub enum CollapseMode {
     Group,
 }
-/// A cursor of `payload`, signed with the daemon's cursor key: the MAC, then the payload, as
-/// unpadded URL-safe base64. Every signed cursor (search, collections, occurrences) is made
-/// here and read by [`open`].
-pub(crate) fn seal(payload: &[u8], key: &SimpleHmac<blake3::Hasher>) -> String {
-    let mut mac = key.clone();
-    mac.update(payload);
-    let mut signed = mac.finalize().into_bytes().to_vec();
-    signed.extend_from_slice(payload);
-    URL_SAFE_NO_PAD.encode(signed)
-}
-/// The payload of a cursor of at most `max` bytes that [`seal`] made with this key; `None` for
-/// anything else.
-pub(crate) fn open(cursor: &str, max: usize, key: &SimpleHmac<blake3::Hasher>) -> Option<Vec<u8>> {
-    if cursor.len() > max {
-        return None;
-    }
-    let signed = URL_SAFE_NO_PAD.decode(cursor).ok()?;
-    if signed.len() <= 32 {
-        return None;
-    }
-    let (tag, payload) = signed.split_at(32);
-    let mut mac = key.clone();
-    mac.update(payload);
-    // RustCrypto's verify_slice compares the complete MAC in constant time.
-    mac.verify_slice(tag).ok()?;
-    Some(payload.to_vec())
-}
 #[derive(Deserialize, Serialize)]
 struct PageCursor {
     score: f64,
@@ -1021,282 +717,6 @@ impl PageCursor {
             .and_then(|payload| serde_json::from_slice(&payload).ok())
             .ok_or_else(|| ApiError::bad("invalid cursor"))
     }
-}
-/// The one card every route returns for a resource or an occurrence. Absent values are null,
-/// never "".
-#[derive(Serialize, ToSchema)]
-pub struct Card {
-    pub id: String,
-    pub uri: String,
-    pub status: String,
-    #[serde(rename = "type")]
-    pub type_name: Option<String>,
-    /// The type's ancestors, root first (`["Thing", "Event", "MusicEvent"]`): a search for
-    /// `type=Event` matches this card when `Event` is among them.
-    pub type_path: Vec<String>,
-    /// Plain text, entity-decoded: escape it before rendering it as HTML.
-    pub name: Option<String>,
-    /// Plain text, entity-decoded: escape it before rendering it as HTML.
-    pub description: Option<String>,
-    pub image: Option<String>,
-    /// Audio a client can play with one player for every kind: a podcast episode's enclosure,
-    /// or a recording's public preview (`preview: true`). Only public, direct links, never
-    /// signed, expiring or behind a login (docs/api.md, Stream). Absent when the card has none.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub stream: Option<model::Stream>,
-    /// The frame a client may load, sandboxed, to show the link as its own site does
-    /// (docs/api.md, Embed): a service's player, a social post, a map, slides. From the link
-    /// itself for the services Pinakes knows, else from the page's oEmbed answer or its own player
-    /// tags. Null when there is none, and on a card whose link is gone (`missing`).
-    pub embed: Option<crate::embed::Embed>,
-    /// On a podcast show's card (`PodcastSeries`, status `ok`): its latest episodes that have a
-    /// `stream`, newest first, at most 5, each as `GET /v1/resources/{id}/episodes` lists it (its
-    /// group's list when it has none of its own: an Apple Podcasts or Spotify show grouped with
-    /// its feed). Read from the list the show's last read stored, never from the feed. Absent
-    /// on every other card and on a show without one (docs/api.md, Episodes).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub episodes: Option<Vec<crate::episodes::Episode>>,
-    /// The publishing site: the app for `pubky://` objects (e.g. `loopky`); the service a
-    /// link's URL names (`Apple Music`, `Wikipedia (de)`, `MusicBrainz`, `Wikidata`,
-    /// `OpenStreetMap`); else the site name the document gives, else the host. Plain text, like
-    /// every text field.
-    pub site: Option<String>,
-    pub point: Option<model::Point>,
-    pub start: Option<DateTime<Utc>>,
-    pub end: Option<DateTime<Utc>>,
-    pub group: Option<GroupRef>,
-    /// The same thing elsewhere: the other members of its group (tagged links, with their ID),
-    /// then derived links nobody tagged (`derived: true`), by service name; one per service, and
-    /// never another link on the card's own service. Of a recording's or an album's links, the one
-    /// on the card's own release, else on the original edition (docs/api.md, Also on). At most 8
-    /// on a search, lookup or group card, 256 on a resource read. A hint: every member keeps its
-    /// own card.
-    pub also_on: Vec<AlsoOn>,
-    /// The links people referenced on Pubky that resolve to this card: its own `uri` and its
-    /// `aliases` that carry references (the 31 most recently referenced), most referenced first
-    /// (counted up to 1,000 each, then by URI), at most 5, normalized as every URI is. A typed
-    /// card's `uri` is often not a link anyone wrote (`btc:block/…`, `isbn:…`): ask Nexus by
-    /// these to find the tags (docs/api.md, Card). An occurrence's are its feed's.
-    /// A gone social post's are its own link's alone.
-    /// Empty when nothing references the card.
-    pub refs: Vec<String>,
-    /// How many public collection posts hold the card's link, its own or one of its aliases' (the
-    /// 31 most recently collected), each once, counted up to 1,000 (`1000`: 1,000 or more); 0
-    /// when none does. The collections are
-    /// `GET /v1/resources/{id}/collections` (docs/api.md, Collections). An occurrence's are its
-    /// feed's.
-    pub collections: i64,
-    /// The clients that open a Pubky app's object, from the app's profile (docs/pubky-apps.md).
-    /// On a card whose link is not a web page (`btc:`, `uniprot:`, ...), the web page its source
-    /// reads it from, named by its site. Empty for every other card.
-    pub open_in: Vec<model::OpenIn>,
-    /// OpenStreetMap cards, events placed at an OSM venue and events whose zone was derived from
-    /// coordinates: the ODbL attribution to display with the card.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub attribution: Option<String>,
-    /// Where `image` and `description` came from when Pinakes added them from another source
-    /// than the link itself (a MusicBrainz card's Wikipedia or Wikidata text, its Commons image,
-    /// or an album's front cover from the Cover Art Archive; a Wikidata item's card's Commons
-    /// image; a film's or series' poster or overview from TMDB): one credit per such field, with
-    /// its source page and, when it has them, its author and licence (a cover and TMDB's values
-    /// have neither: both are null), to show with the value (docs/api.md, Credits; a value
-    /// credited to `tmdb` also with TMDB's logo and notice, `/v1/info` `attributions`). At most
-    /// 4; `[]` when none. A field without a credit came from the link itself.
-    pub credits: Vec<model::Credit>,
-    /// For a calendar occurrence: which feed instance this card is.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub occurrence: Option<OccurrenceKey>,
-    /// On an event card: other events that are possibly the same one, best first (the rule:
-    /// "Possibly the same event" in docs/api.md); on an app's store card, other store cards that
-    /// are possibly the same app ("Possibly the same app"); on a MusicRecording card, other
-    /// recordings that are possibly the same one ("Possibly the same recording"). Up to three on
-    /// a search, lookup or group card and up to ten on a resource read. A hint only: never a
-    /// group, never counted, and never a member of this card's own group. Absent on other cards,
-    /// and on a kind's cards when its hint is off (`[event] same_event_hint` for events and apps,
-    /// `[groups] same_recording_hint`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub maybe_same: Option<Vec<SameEvent>>,
-    /// On a `related` search row only: why it is listed, from what its rank counted.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub because: Option<Because>,
-    /// On a search row, and on a card built from a catalogue card: the labels the catalogue gives
-    /// it, as valid tag labels. Kept apart from people's tags, which Nexus serves for the card's
-    /// `uri` and `refs`; a client may offer them as suggested tags. `[]` when the card has none.
-    /// Absent on other cards.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub labels: Option<Vec<String>>,
-    /// The catalogue the card is built from (`labels` and `from` show only while it is on).
-    #[serde(skip)]
-    #[schema(ignore)]
-    pub catalogue: Option<String>,
-}
-/// Why a `related` row is listed: the resource's taggers who also referenced it.
-#[derive(Clone, Serialize, ToSchema)]
-pub struct Because {
-    /// How many of the resource's sampled taggers referenced this row (with `collapse=group`,
-    /// its group's members together, each tagger once): the count the row is ranked by.
-    pub shared: i64,
-    /// Up to three of them (Pubky public keys), those who tagged the resource most recently
-    /// first. Ask Nexus for their names and tags.
-    pub taggers: Vec<String>,
-}
-/// Another event, app or recording that is possibly the same one. An event: it starts together
-/// with this one, near it (or, when either has no place, at the same venue or under the same
-/// organizer), under a similar name, on another page. On an app's store card: another store card
-/// with the same website host and name (`start` is null, `score` 1). A recording: the same title
-/// and first artist, and a length within 3 s when both are known, on another page, with no key
-/// that joins them.
-#[derive(Clone, Serialize, ToSchema)]
-pub struct SameEvent {
-    /// Its card's ID (a feed's, for an occurrence).
-    pub id: String,
-    /// Its page: the occurrence's own page, or the feed's or event's link (for a feed read from a
-    /// service's API, that service's page); a recording's link.
-    pub uri: String,
-    pub site: Option<String>,
-    /// An event's start; null for an app and a recording.
-    pub start: Option<DateTime<Utc>>,
-    /// An event: how alike the two names are, from 0.5 to 1 (pg_trgm similarity of the normalised
-    /// names). An app: 1. A recording: 1 when both lengths are known and within 3 s, 0.7 when one
-    /// is unknown.
-    pub score: f64,
-}
-/// The group this card is in (its other members are in `also_on`). Nothing is merged; every
-/// member keeps its own card.
-#[derive(Serialize, ToSchema)]
-pub struct GroupRef {
-    pub id: String,
-    /// Members in the group, this one included.
-    pub size: i64,
-}
-/// One entry of a card's `also_on`: a tagged member of its group (with `id`) or a derived link.
-#[derive(Serialize, ToSchema)]
-pub struct AlsoOn {
-    /// A tagged member's resource ID; absent on a derived link.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub id: Option<String>,
-    pub uri: String,
-    /// An exact, non-derived member's referenced links, selected and ordered as its card's
-    /// `refs` (at most 5). Omitted when empty or just `uri`; absent on derived and maybe links.
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    #[schema(max_items = 5)]
-    pub refs: Vec<String>,
-    /// The service: a member's site as its card names it, a derived link's service name.
-    pub site: Option<String>,
-    /// A link nobody tagged, found by a source: never fetched, counted or ranked.
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    pub derived: bool,
-    /// For a derived link: the hub or service it came through (`musicbrainz`, `wikidata`).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub via: Option<String>,
-    /// For a derived link, a qualifier (`archived`, `work`, `source`, `submitted`, `published`,
-    /// `pdf`), or `maybe`: possibly the same thing, a match by metadata (artist, title, length)
-    /// or another publisher's record naming it, never by the thing's own exact ID; it joins no
-    /// group.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
-    /// For a derived link, a time that belongs to it (an archived copy's capture).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub at: Option<DateTime<Utc>>,
-    /// The frame that shows this link (docs/api.md, Embed), as on a card: from the link itself,
-    /// else, for a tagged member, the one its own card stores. Null when there is none.
-    pub embed: Option<crate::embed::Embed>,
-}
-#[derive(Serialize, ToSchema)]
-pub struct OccurrenceKey {
-    pub feed_id: String,
-    /// The feed's URI: the link people tagged. To combine with Nexus, send this, not the card's
-    /// own `uri` (the occurrence's URL, which nobody tagged).
-    pub feed_uri: String,
-    pub uid: String,
-    pub recurrence_id: Option<String>,
-    /// The instance's lifecycle: `scheduled`, `cancelled`, `postponed`, `rescheduled` or
-    /// `moved_online`. The card's own `status` is the feed's fetch health.
-    pub status: String,
-}
-/// `GET /v1/resources/{id}`, `GET /v1/resources/by-uri` and `POST /v1/resolve`: the card with
-/// the resource's further fields, one flat object (`api_shape` 2 in `/v1/info`).
-#[derive(Serialize, ToSchema)]
-pub struct ResourceDetail {
-    #[serde(flatten)]
-    pub card: Card,
-    #[serde(flatten)]
-    pub details: Details,
-}
-/// The fields a resource read adds to the card.
-#[derive(Serialize, ToSchema)]
-pub struct Details {
-    pub category: Option<String>,
-    #[schema(value_type = Option<Object>)]
-    pub address: Option<Value>,
-    pub bbox: Option<[f64; 4]>,
-    pub tz: Option<String>,
-    pub all_day: Option<bool>,
-    pub event_status: Option<String>,
-    pub attendance: Option<String>,
-    pub venue: Option<VenueRef>,
-    pub organizer: Option<OrganizerRef>,
-    /// Where the card's metadata came from when it is not the page itself: the official API
-    /// that answered (docs/sources).
-    pub from: Option<String>,
-    /// The fields that API names for the object, or a Pubky app profile's facts, or a
-    /// MusicBrainz page's own (`artist`, `duration` in seconds, `genre`, `disambiguation`, an
-    /// artist's `country_code`, an album's `release_type`, …; docs/api.md), or a YouTube or Vimeo
-    /// video's (a label upload's `artist`, else the channel as `author`; `duration`), then the
-    /// facts the also-on sources read for it (such as a music link's `isrc`, `upc` and `mbid`;
-    /// each source's page in docs/sources lists its own), by name; several values are joined
-    /// with "; ". `null` when there are none.
-    #[schema(value_type = Option<Object>)]
-    pub facts: Option<std::collections::BTreeMap<String, String>>,
-    /// The objects the card points at, each with its own card (docs/api.md, Related objects): a
-    /// Bitcoin transaction's block, inputs and outputs; a block's previous and next block and
-    /// coinbase transaction; an address's latest transactions; a Lightning node's biggest
-    /// channels and their peers; a channel's nodes and funding transaction; a podcast episode's
-    /// show (`show`). Each is `{rel, uri, name?, amount_sat?, at?}`; `uri` is a root
-    /// `POST /v1/resolve` reads, or null for an input or output without an address (`name` says
-    /// what it is). At most 10 of a `rel`, read with the card; `[]` on every other card.
-    pub related: Vec<model::Related>,
-    /// How many entries of a `rel` there are when `related` lists fewer of them
-    /// (`{"input": 400}`); null when it lists them all.
-    #[schema(value_type = Option<Object>)]
-    pub related_total: Option<std::collections::BTreeMap<String, u64>>,
-    /// The public identifiers this resource is keyed by, as `GET /v1/search?key=` takes them
-    /// (`isrc:…`, `upc:…`, `doi:…`, `isbn:…`, `mb:recording:…`, `wikidata:Q…`, `osm:node/…`):
-    /// the keys its sources vouch for, sorted; `[]` when there are none.
-    pub keys: Vec<String>,
-    /// Other spellings of this link that resolve to it (its aliases), by URI, at most 50. A
-    /// page's own claims (`url`, `@id`, `sameAs`, canonical links) are not aliases and are not
-    /// listed. The card's `uri` is the canonical one: an alias is answered with its root's card.
-    /// A gone social post lists none: a spelling's link can carry the post's title.
-    pub aliases: Vec<String>,
-    pub updated_at: Option<DateTime<Utc>>,
-    /// On an OpenStreetMap place whose name changed to an unrelated one (another business moved
-    /// in under the same OSM object): the places it was, oldest first, each with when it was
-    /// replaced and how many references the link got before that (those belong to that place).
-    /// Absent on every other card (docs/api.md, Places).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub replaced: Option<Vec<Replaced>>,
-}
-/// A place an OpenStreetMap object was before an unrelated name replaced its own.
-#[derive(Serialize, ToSchema)]
-pub struct Replaced {
-    pub name: String,
-    /// Its OSM `key/value` category.
-    pub category: Option<String>,
-    /// When the new name replaced it.
-    pub until: DateTime<Utc>,
-    /// The references the link got before `until`.
-    pub references: i64,
-}
-#[derive(Serialize, ToSchema)]
-pub struct OrganizerRef {
-    pub name: Option<String>,
-    pub url: Option<String>,
-}
-#[derive(Serialize, ToSchema)]
-pub struct VenueRef {
-    pub name: Option<String>,
-    pub id: Option<String>,
 }
 #[derive(Serialize, ToSchema)]
 pub struct TagFacet {
@@ -1794,10 +1214,10 @@ pub(crate) async fn with_refs<'a>(
                 .map(|e| e.settled(&card.type_path));
         }
     }
-    crate::music_identity::images(pool, &mut cards).await?;
+    music_identity::images(pool, &mut cards).await?;
     member_embeds(pool, &mut cards).await?;
-    crate::collections::count(pool, cards.iter_mut().map(|c| &mut **c)).await?;
-    crate::episodes::on_cards(pool, cards).await
+    collections::count(pool, cards.iter_mut().map(|c| &mut **c)).await?;
+    episodes::on_cards(pool, cards).await
 }
 /// A tagged member as `member_embeds` reads it: ID, URI, whether it is `missing`, the keys
 /// `EmbedDoc` reads (only when its link names no frame), its type path, whether it is an OSM row.
@@ -3680,31 +3100,6 @@ fn word_start_regex() -> &'static str {
         format!("(^|[^{class}])")
     })
 }
-/// A character inside a word, for [`word_start_regex`], outside the scripts written without
-/// spaces ([`unspaced_script`]): a letter or digit (`char::is_alphanumeric`, which counts most
-/// vowel signs as letters), or a combining mark or joiner a word is written with (combining
-/// diacritics, so an accent written apart, Hebrew points, Arabic vowel marks, the viramas and
-/// other marks of the Indic scripts, ZWNJ and ZWJ).
-pub(crate) fn word_char(c: char) -> bool {
-    // A script written without spaces has no word starts of its own: a Latin word right after
-    // one starts there (`AI` in `我的AI助手`).
-    !unspaced_script(c)
-        && (c.is_alphanumeric()
-            || matches!(
-            u32::from(c),
-            0x0300..=0x036F // combining diacritical marks
-                | 0x0483..=0x0489 // Cyrillic combining marks
-                | 0x0591..=0x05BD | 0x05BF | 0x05C1..=0x05C2 | 0x05C4..=0x05C5 | 0x05C7 // Hebrew points
-                | 0x0610..=0x061A | 0x064B..=0x065F | 0x0670 // Arabic marks
-                | 0x06D6..=0x06DC | 0x06DF..=0x06E4 | 0x06E7..=0x06E8 | 0x06EA..=0x06ED
-                | 0x0900..=0x0963 | 0x0966..=0x0DFF // Indic scripts, but the dandas
-                | 0x1AB0..=0x1AFF // combining diacritical marks extended
-                | 0x1DC0..=0x1DFF // combining diacritical marks supplement
-                | 0x200C..=0x200D // ZWNJ, ZWJ
-                | 0x20D0..=0x20FF // combining marks for symbols
-                | 0xFE20..=0xFE2F // combining half marks
-            ))
-}
 /// The [`WordStart`] match of `text`. `None` for longer text, for text with other signs (`c++`
 /// and `c#` stay as precise as a match inside the name), for a script written without spaces
 /// between words (Chinese, Japanese, Thai, ...), where only a match inside a run finds a word,
@@ -3762,38 +3157,6 @@ fn prefixing_script(c: char) -> bool {
         0x0590..=0x08FF // Hebrew, Arabic, Syriac, Thaana, NKo, Samaritan, Mandaic, Arabic extended
             | 0xFB1D..=0xFDFF // Hebrew and Arabic presentation forms A
             | 0xFE70..=0xFEFF // Arabic presentation forms B
-    )
-}
-/// A letter of a script written without spaces between words.
-pub(crate) fn unspaced_script(c: char) -> bool {
-    matches!(
-        u32::from(c),
-        0x0E00..=0x0EFF // Thai, Lao
-            | 0x0F00..=0x0FFF // Tibetan
-            | 0x1000..=0x109F // Myanmar
-            | 0x1780..=0x17FF // Khmer
-            | 0x1980..=0x19DF // New Tai Lue
-            | 0x1A00..=0x1AAF // Buginese, Tai Tham
-            | 0x1B00..=0x1B7F // Balinese
-            | 0x3005..=0x303C // ideographic marks, Hangzhou numerals, kana repeat marks
-            | 0x3040..=0x30FF // Hiragana, Katakana
-            | 0x3100..=0x312F // Bopomofo
-            | 0x31A0..=0x31BF // Bopomofo extended
-            | 0x31F0..=0x31FF // Katakana extensions
-            | 0x3400..=0x4DBF // CJK extension A
-            | 0x4E00..=0x9FFF // CJK
-            | 0xA000..=0xA4CF // Yi
-            | 0xA980..=0xA9DF // Javanese
-            | 0xA9E0..=0xA9FF // Myanmar extended-B
-            | 0xAA60..=0xAA7F // Myanmar extended-A
-            | 0xAA80..=0xAADF // Tai Viet
-            | 0xF900..=0xFAFF // CJK compatibility
-            | 0xFF66..=0xFF9F // halfwidth Katakana
-            | 0x1950..=0x197F // Tai Le
-            | 0x11700..=0x1174F // Ahom
-            | 0x17000..=0x18D7F // Tangut, Khitan
-            | 0x1AFF0..=0x1B2FF // Kana extensions and supplement, Nushu
-            | 0x20000..=0x3FFFF // CJK extensions
     )
 }
 /// `text` anywhere, as an `ILIKE` pattern.
@@ -5378,7 +4741,7 @@ async fn read(
         return Ok(None);
     };
     with_refs(pool, std::iter::once(&mut detail.card)).await?;
-    crate::music_identity::keys(pool, &mut detail).await?;
+    music_identity::keys(pool, &mut detail).await?;
     shown_detail(&mut detail, config);
     Ok(Some(detail))
 }
@@ -6697,10 +6060,10 @@ async fn full_info(state: &AppState) -> Result<Value, ApiError> {
     paths(
         map_clusters,
         group,
-        crate::event::storage::list,
-        crate::event::storage::lookup,
-        crate::episodes::list,
-        crate::collections::list,
+        occurrences::list,
+        occurrences::lookup,
+        episodes::list,
+        collections::list,
         search,
         resource,
         by_uri,
@@ -6719,8 +6082,8 @@ async fn full_info(state: &AppState) -> Result<Value, ApiError> {
         MapCluster,
         Replaced,
         CollapseMode,
-        crate::event::storage::OccurrencePage,
-        crate::event::storage::OccurrenceLookup,
+        occurrences::OccurrencePage,
+        occurrences::OccurrenceLookup,
         crate::episodes::EpisodePage,
         crate::episodes::Episode,
         crate::collections::CollectionPage,
@@ -6898,135 +6261,6 @@ async fn openapi(State(state): State<AppState>) -> Json<&'static Value> {
     Json(openapi_document_for(&state.config))
 }
 
-/// First line of the OSM dump: the ODbL notice.
-#[derive(ToSchema)]
-#[allow(dead_code)]
-pub struct OsmDumpNotice {
-    notice: String,
-    #[schema(example = "ODbL-1.0")]
-    licence: String,
-    licence_url: String,
-    attribution_url: String,
-    #[schema(example = "osm_place")]
-    table: String,
-}
-/// One cached OSM object per line after the notice; every field is present, null where unknown.
-/// The projection is explicit (`OSM_DUMP_LINE`): internal columns never reach the dump.
-#[derive(ToSchema)]
-#[allow(dead_code)]
-pub struct OsmDumpPlace {
-    #[schema(example = "node")]
-    osm_type: String,
-    #[schema(example = 240109189)]
-    osm_id: i64,
-    #[schema(required = true)]
-    name: Option<String>,
-    /// Schema.org type, e.g. `City`.
-    r#type: String,
-    type_path: Vec<String>,
-    /// OSM `key/value` category, e.g. `place/city`.
-    #[schema(required = true)]
-    category: Option<String>,
-    /// Null for cached missing objects.
-    #[schema(required = true)]
-    point: Option<model::Point>,
-    /// `[min_lon, min_lat, max_lon, max_lat]`.
-    #[schema(required = true)]
-    bbox: Option<Vec<f64>>,
-    #[schema(value_type = Object)]
-    address: Value,
-    /// Allowlisted OSM tags.
-    #[schema(value_type = Object)]
-    tags: Value,
-    #[schema(required = true)]
-    display_name: Option<String>,
-    /// `ok` or `missing`.
-    status: String,
-    fetched_at: DateTime<Utc>,
-    /// Every derived document served publicly, keyed by the version hash that change entries
-    /// and pinned resource documents name.
-    #[schema(value_type = Object)]
-    versions: Value,
-}
-/// One place of the OSM catalogue's import per line after the cached objects, while the catalogue
-/// is on: an `OsmDumpPlace` (`display_name` null, `status` `ok`, `fetched_at` the card's last
-/// write, `versions` empty) with three more fields; every field is present.
-#[derive(ToSchema)]
-#[allow(dead_code)]
-pub struct OsmDumpImportedPlace {
-    #[serde(flatten)]
-    place: OsmDumpPlace,
-    /// `catalogue`.
-    #[schema(example = "catalogue")]
-    from: String,
-    /// Its other names (`name:*`, `alt_name`, …).
-    other_names: Vec<String>,
-    /// Its earlier, unrelated names, oldest first: `name`, `category`, `until` (when it was
-    /// replaced).
-    #[schema(value_type = Vec<Object>)]
-    replaced: Value,
-}
-/// A dump line: the notice first, then one place per line.
-#[derive(ToSchema)]
-#[allow(dead_code, clippy::large_enum_variant)]
-#[serde(untagged)]
-pub enum OsmDumpLine {
-    Notice(OsmDumpNotice),
-    Place(OsmDumpPlace),
-    Imported(OsmDumpImportedPlace),
-    Rename(OsmDumpRename),
-    Successor(OsmDumpSuccessor),
-    Removed(OsmDumpRemoved),
-}
-/// After the imported places, while the OSM catalogue is on: an earlier name of an OSM object
-/// that has no imported place now.
-#[derive(ToSchema)]
-#[allow(dead_code)]
-pub struct OsmDumpRename {
-    /// `rename`.
-    #[schema(example = "rename")]
-    from: String,
-    osm_type: String,
-    osm_id: i64,
-    /// The earlier name.
-    name: String,
-    #[schema(required = true)]
-    category: Option<String>,
-    /// The name that replaced it.
-    new_name: String,
-    until: DateTime<Utc>,
-}
-/// After the renames, while the OSM catalogue is on: a deleted OSM object's successor.
-#[derive(ToSchema)]
-#[allow(dead_code)]
-pub struct OsmDumpSuccessor {
-    /// `successor`.
-    #[schema(example = "successor")]
-    from: String,
-    old_type: String,
-    old_id: i64,
-    new_type: String,
-    new_id: i64,
-    /// `wikidata` or `changeset`.
-    basis: String,
-    found_at: DateTime<Utc>,
-}
-/// After the successors, while the OSM catalogue is on: a named OSM object an update removed (it
-/// was deleted), as its card last was.
-#[derive(ToSchema)]
-#[allow(dead_code)]
-pub struct OsmDumpRemoved {
-    /// `removed`.
-    #[schema(example = "removed")]
-    from: String,
-    osm_type: String,
-    osm_id: i64,
-    name: String,
-    #[schema(required = true)]
-    category: Option<String>,
-    point: model::Point,
-    removed_at: DateTime<Utc>,
-}
 #[utoipa::path(get,tag="Licensing",path="/v1/dumps/osm_place.ndjson.gz",responses((status=200,description="The ODbL derivative database, written daily, as a gzip file download. Decompressed it is one JSON object per line: the licence notice first (`OsmDumpNotice`), then one cached OSM object per line (`OsmDumpPlace`), then, while the OpenStreetMap catalogue is on, one imported place per line (`OsmDumpImportedPlace`; an object both cached and imported has a line of each), the earlier names of objects with no imported place (`OsmDumpRename`), the successors found (`OsmDumpSuccessor`) and the named objects an update removed, as their cards last were (`OsmDumpRemoved`). Single byte ranges are served (206)",content_type="application/gzip",headers(("Content-Disposition"=String,description="`attachment; filename=\"osm_place.ndjson.gz\"`"),("ETag"=String),("Last-Modified"=String),("Accept-Ranges"=String,description="`bytes`"))),(status=206,description="The requested byte range of the file",content_type="application/gzip"),(status=304,description="ETag or Last-Modified unchanged"),(status=416,description="Range not satisfiable"),(status=429,description="Over `limits.osm_dump_downloads_per_hour` transfers (200 or 206) to this address in the last hour; HEAD, 304 and 416 are free"),(status=503,description="No dump file written yet; retry later")))]
 async fn osm_dump(
     State(state): State<AppState>,
@@ -7506,6 +6740,7 @@ pub async fn uncurate_group(
 }
 #[cfg(test)]
 mod tests {
+    use super::state::{PreviewSlot, Previews};
     use super::*;
 
     /// A refund goes into the minute it was charged in: once that minute's entry has ended and a

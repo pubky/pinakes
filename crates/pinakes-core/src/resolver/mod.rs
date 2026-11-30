@@ -714,7 +714,7 @@ mod tests {
     #[test]
     fn no_fetch_path_logs_an_error_s_text() {
         let own = [
-            "/api.rs",
+            "/api/mod.rs",
             "/changes.rs",
             "/groups.rs",
             "/hints.rs",

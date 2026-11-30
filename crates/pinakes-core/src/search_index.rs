@@ -227,7 +227,7 @@ fn schema() -> (Schema, Fields) {
     (s.build(), fields)
 }
 
-/// Words as search reads them (`api::word_char`): letters, digits and the marks words are
+/// Words as search reads them (`forms::word_char`): letters, digits and the marks words are
 /// written with, apart at every other character; a character of a script written without spaces
 /// (Chinese, Japanese, Thai, ...) is a word of its own, so a run of them matches as a phrase and a
 /// Latin word right after one starts there (`AI` in `我的AI助手`).
@@ -256,12 +256,12 @@ impl TokenStream for WordStream<'_> {
         self.token.text.clear();
         self.token.position = self.token.position.wrapping_add(1);
         while let Some((from, c)) = self.chars.next() {
-            let end = if crate::api::unspaced_script(c) && c.is_alphanumeric() {
+            let end = if crate::forms::unspaced_script(c) && c.is_alphanumeric() {
                 from + c.len_utf8()
-            } else if crate::api::word_char(c) {
+            } else if crate::forms::word_char(c) {
                 let mut end = from + c.len_utf8();
                 while let Some(&(at, next)) = self.chars.peek() {
-                    if !crate::api::word_char(next) {
+                    if !crate::forms::word_char(next) {
                         break;
                     }
                     end = at + next.len_utf8();
@@ -2671,7 +2671,7 @@ fn next_item<'a>(index: &Index, rest: &'a str) -> Option<(Option<Item>, &'a str)
     }
     let whole = !quoted
         && raw.chars().all(|c| {
-            crate::api::word_char(c) || (crate::api::unspaced_script(c) && c.is_alphanumeric())
+            crate::forms::word_char(c) || (crate::forms::unspaced_script(c) && c.is_alphanumeric())
         });
     Some((
         Some(if negated {
@@ -3905,7 +3905,7 @@ mod tests {
 
     /// Random text of every kind of character the parser treats apart (quotes, `-`, signs,
     /// letters with and without accents, combining marks, scripts without spaces, emoji): the
-    /// parser never panics, and the word tokenizer splits exactly as `api::word_char` says, each
+    /// parser never panics, and the word tokenizer splits exactly as `forms::word_char` says, each
     /// character of a script without spaces a word of its own.
     #[test]
     fn the_parser_and_the_tokenizer_take_any_text() {
@@ -3931,12 +3931,12 @@ mod tests {
             let mut expected = vec![];
             let mut word = String::new();
             for c in text.chars() {
-                if crate::api::unspaced_script(c) && c.is_alphanumeric() {
+                if crate::forms::unspaced_script(c) && c.is_alphanumeric() {
                     if !word.is_empty() {
                         expected.push(std::mem::take(&mut word));
                     }
                     expected.push(c.to_string());
-                } else if crate::api::word_char(c) {
+                } else if crate::forms::word_char(c) {
                     word.push(c);
                 } else if !word.is_empty() {
                     expected.push(std::mem::take(&mut word));

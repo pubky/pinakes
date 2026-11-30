@@ -5,10 +5,8 @@
 //! drops its row. Pinakes never fetches a collection post: it lists what Nexus saw, and a client
 //! hydrates names and counts from Nexus. Served by `GET /v1/resources/{id}/collections`, counted
 //! on every card (`collections`), and a search filter (`in_collection`) (docs/api.md, Collections).
-use crate::api::{ApiError, AppState, Card};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use sqlx::PgPool;
 use utoipa::ToSchema;
 
 /// The most collections counted for one card: a card with more says this many.
@@ -17,8 +15,8 @@ pub const COUNTED: i64 = 1000;
 /// collected, each found by its newest collection reference alone (as `refs` bounds its aliases).
 pub const ALIASES: i64 = 31;
 /// The default and largest page of the route.
-const DEFAULT_LIMIT: usize = 20;
-const MAX_LIMIT: usize = 100;
+pub(crate) const DEFAULT_LIMIT: usize = 20;
+pub(crate) const MAX_LIMIT: usize = 100;
 /// How many of the viewer's own collections of a card come first: their newest. Any more are
 /// listed with the others, by time, so the others' walk steps over this many posts at most.
 pub const PINNED: usize = 100;
@@ -237,7 +235,7 @@ fn walk(
 /// the count, and otherwise each link's walk is whole. Each file the walks found is one
 /// collection (ingest keeps a collection at one file, `settle`) and counts once, until `$2`
 /// have. So a card costs at most `$2` steps per link, however many collections hold it.
-fn count_sql() -> String {
+pub(crate) fn count_sql() -> String {
     format!(
         "WITH RECURSIVE cards AS (SELECT DISTINCT id FROM unnest($1::text[]) id), \
          starts AS (SELECT c.id AS card,l.link,'infinity'::timestamptz AS at,''::text AS author,''::text AS path \
@@ -252,32 +250,6 @@ fn count_sql() -> String {
             |l, a, w, p| next(l, a, w, p, "")
         ),
     )
-}
-
-/// Fills each card's `collections`: the collection posts holding its own link or one of its
-/// [`ALIASES`] most recently collected aliases', each once, counted up to [`COUNTED`]
-/// (`count_sql`). One query for every card of a response.
-pub(crate) async fn count<'a>(
-    pool: &PgPool,
-    cards: impl IntoIterator<Item = &'a mut Card>,
-) -> Result<(), ApiError> {
-    let mut cards: Vec<&mut Card> = cards.into_iter().collect();
-    let ids: Vec<String> = cards.iter().map(|c| c.id.clone()).collect();
-    if ids.is_empty() {
-        return Ok(());
-    }
-    let counts: Vec<(String, i64)> = sqlx::query_as(&count_sql())
-        .bind(&ids)
-        .bind(COUNTED)
-        .fetch_all(pool)
-        .await?;
-    for card in cards.iter_mut() {
-        card.collections = counts
-            .iter()
-            .find(|(id, _)| *id == card.id)
-            .map_or(0, |(_, n)| *n);
-    }
-    Ok(())
 }
 
 #[derive(Deserialize, utoipa::IntoParams)]
@@ -314,133 +286,37 @@ pub struct CollectionPage {
 type Place = (DateTime<Utc>, String);
 /// A row of a page ([`push_page`]): whether the post is one of the viewer's pinned, its instant,
 /// author and file.
-type PageRow = (bool, DateTime<Utc>, String, String);
+pub(crate) type PageRow = (bool, DateTime<Utc>, String, String);
 /// The viewer's pinned posts as the first page found them: the window from the instant of their
 /// newest post to their [`PINNED`]th. Later pages keep it, so no post moves between the viewer's
 /// own and the others while a client pages, and the others' walk steps over this window alone.
 #[derive(Clone, Default, Deserialize, Serialize)]
-struct Pinned {
+pub(crate) struct Pinned {
     /// Their newest post's instant, the window's top: `None` when they held none. Its instant
     /// alone: a post of theirs added later is newer, unless Nexus appended it later within that
     /// millisecond (a late arrival inside the window, docs/api.md).
-    top: Option<DateTime<Utc>>,
+    pub(crate) top: Option<DateTime<Utc>>,
     /// Their [`PINNED`]th newest, the window's end: `None` when they held fewer.
-    boundary: Option<Place>,
+    pub(crate) boundary: Option<Place>,
 }
 /// A page's cursor: where the page ended and the viewer's pinned window, signed. At most two
-/// paths (the place's and the boundary's), as bytes ([`encode`]), so the longest fits
+/// paths (the place's and the boundary's), as bytes (postcard, in `api/collections.rs`), so the longest fits
 /// [`MAX_CURSOR`].
 #[derive(Deserialize, Serialize)]
-struct PageCursor {
-    scope: String,
-    viewer: Option<String>,
-    own: bool,
-    at: DateTime<Utc>,
-    author: String,
-    path: String,
+pub(crate) struct PageCursor {
+    pub(crate) scope: String,
+    pub(crate) viewer: Option<String>,
+    pub(crate) own: bool,
+    pub(crate) at: DateTime<Utc>,
+    pub(crate) author: String,
+    pub(crate) path: String,
     /// With a viewer: their pinned window as the first page found it.
-    pinned: Pinned,
+    pub(crate) pinned: Pinned,
 }
 /// The longest cursor the route reads: one of the longest paths ingest accepts
 /// (`max_object_path_bytes`, at most 2,048) twice, with the rest, encoded, is under 6,000.
-const MAX_CURSOR: usize = 8192;
+pub(crate) const MAX_CURSOR: usize = 8192;
 
-#[utoipa::path(get,path="/v1/resources/{id}/collections",operation_id="list_collections",tag="Previews",params(("id"=String,Path,description="32 lowercase hex resource ID"),CollectionQuery),responses((status=200,body=CollectionPage),(status=400,description="Invalid resource ID, viewer, limit or cursor"),(status=404,description="Resource not found")),description="The public collection posts that hold this card's link, its own or an alias's, as Nexus indexed them: the viewer's own first when `viewer` is given (their 100 newest), then newest first. Each once, however many of the card's links it holds. A card's `collections` counts them. Private collections are never seen.")]
-pub async fn list(
-    axum::extract::State(state): axum::extract::State<AppState>,
-    axum::extract::Path(id): axum::extract::Path<String>,
-    axum::extract::Query(q): axum::extract::Query<CollectionQuery>,
-) -> Result<axum::Json<CollectionPage>, ApiError> {
-    if !crate::model::valid_id(&id) {
-        return Err(ApiError::bad("invalid resource ID"));
-    }
-    if q.viewer
-        .as_deref()
-        .is_some_and(|v| !crate::nexus::valid_author(v))
-    {
-        return Err(ApiError::bad("viewer must be a public key"));
-    }
-    let limit = q.limit.unwrap_or(DEFAULT_LIMIT);
-    if !(1..=MAX_LIMIT).contains(&limit) {
-        return Err(ApiError::bad("limit must be 1–100"));
-    }
-    let root: Option<String> = sqlx::query_scalar("SELECT r.id FROM resource r WHERE r.id=coalesce((SELECT root_id FROM resource_alias WHERE alias_id=$1),$1)")
-        .bind(&id)
-        .fetch_optional(&state.pool)
-        .await?;
-    let Some(root) = root else {
-        return Err(ApiError(
-            axum::http::StatusCode::NOT_FOUND,
-            "resource not found".into(),
-        ));
-    };
-    let cursor = q
-        .cursor
-        .as_deref()
-        .map(|c| decode(c, &state.cursor_mac))
-        .transpose()?;
-    if cursor
-        .as_ref()
-        .is_some_and(|c| c.scope != root || c.viewer != q.viewer)
-    {
-        return Err(ApiError::bad(
-            "cursor belongs to another resource or viewer",
-        ));
-    }
-    // The first page reads the viewer's pinned window and the page from one snapshot; later
-    // pages take the window from their cursor.
-    let mut tx = state.pool.begin().await?;
-    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-        .execute(&mut *tx)
-        .await?;
-    let pinned = match (&q.viewer, &cursor) {
-        (Some(_), Some(c)) => c.pinned.clone(),
-        (Some(viewer), None) => {
-            let mut sql = sqlx::QueryBuilder::new("");
-            push_pinned(&mut sql, root.clone(), viewer.clone());
-            pinned(sql.build_query_as().fetch_all(&mut *tx).await?)
-        }
-        (None, _) => Pinned::default(),
-    };
-    let mut sql = sqlx::QueryBuilder::new("");
-    push_page(
-        &mut sql,
-        root.clone(),
-        q.viewer.clone(),
-        pinned.clone(),
-        cursor.as_ref(),
-        limit + 1,
-    );
-    let rows: Vec<PageRow> = sql.build_query_as().fetch_all(&mut *tx).await?;
-    tx.commit().await?;
-    // The page is the first `limit` places, and the cursor is the last of them.
-    let more = rows.len() > limit;
-    let rows = &rows[..rows.len().min(limit)];
-    let cursor = match rows.last() {
-        Some((own, at, author, path)) if more => Some(encode(
-            &PageCursor {
-                scope: root,
-                viewer: q.viewer.clone(),
-                own: *own,
-                at: *at,
-                author: author.clone(),
-                path: path.clone(),
-                pinned,
-            },
-            &state.cursor_mac,
-        )?),
-        _ => None,
-    };
-    let items = rows
-        .iter()
-        .map(|(_, at, author, path)| Collection {
-            uri: uri(author, path),
-            author: author.clone(),
-            indexed_at: *at,
-        })
-        .collect();
-    Ok(axum::Json(CollectionPage { items, cursor }))
-}
 /// Pushes the head of a page query: `q` (`root`, `viewer`, `n`, the pinned window's top `tt` and
 /// its boundary `bt`, `bp`) and the card's `links`.
 fn push_head(
@@ -471,7 +347,11 @@ fn push_head(
 /// Pushes the query for the viewer's pinned window: their newest post and their [`PINNED`]th
 /// newest among `root`'s links (`at`, file), in that order, as many as they hold. At most
 /// [`PINNED`] steps per link.
-fn push_pinned(sql: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>, root: String, viewer: String) {
+pub(crate) fn push_pinned(
+    sql: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
+    root: String,
+    viewer: String,
+) {
     push_head(sql, root, Some(viewer), PINNED, Pinned::default());
     sql.push(
         ", own_start AS (SELECT link,'infinity'::timestamptz AS at,''::text AS author,''::text AS path FROM links), ",
@@ -485,7 +365,7 @@ fn push_pinned(sql: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>, root: String, v
     .push(") ORDER BY i");
 }
 /// The pinned window from [`push_pinned`]'s rows.
-fn pinned(rows: Vec<Place>) -> Pinned {
+pub(crate) fn pinned(rows: Vec<Place>) -> Pinned {
     let mut rows = rows.into_iter();
     Pinned {
         top: rows.next().map(|(at, _)| at),
@@ -502,7 +382,7 @@ fn pinned(rows: Vec<Place>) -> Pinned {
 ///
 /// Every place is its collection's one file at its one instant, as ingest keeps them (`settle`),
 /// so a post two of the card's links name is one place and none is left out.
-fn push_page(
+pub(crate) fn push_page(
     sql: &mut sqlx::QueryBuilder<'_, sqlx::Postgres>,
     root: String,
     viewer: Option<String>,
@@ -573,19 +453,11 @@ fn push_page(
     }
     sql.push("SELECT false AS own,at,author,path FROM others) x GROUP BY own,author,path ORDER BY own DESC,max(at) DESC,author COLLATE \"C\",path COLLATE \"C\" LIMIT (SELECT n FROM q)");
 }
-fn encode(cursor: &PageCursor, key: &hmac::SimpleHmac<blake3::Hasher>) -> anyhow::Result<String> {
-    // Bytes, not JSON: a path is its length and bytes, never escaped.
-    Ok(crate::api::seal(&postcard::to_allocvec(cursor)?, key))
-}
-fn decode(s: &str, key: &hmac::SimpleHmac<blake3::Hasher>) -> Result<PageCursor, ApiError> {
-    crate::api::open(s, MAX_CURSOR, key)
-        .and_then(|payload| postcard::from_bytes(&payload).ok())
-        .ok_or_else(|| ApiError::bad("invalid cursor"))
-}
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use sqlx::PgPool;
 
     #[test]
     fn a_collections_uri_is_its_post_and_reads_back() {
@@ -668,42 +540,6 @@ mod tests {
         assert_eq!(post(paths[0]), "/pub/social/v1/posts/P");
         assert_eq!(post(paths[4]), paths[4]);
         assert_eq!(post(paths[5]), paths[5]);
-    }
-
-    /// A cursor whose every field is as long as the API accepts (paths of
-    /// `max_object_path_bytes`, of the characters JSON would escape six-fold or of four bytes
-    /// each) fits the decoder's cap and reads back as it was written; anything longer, or not
-    /// signed by this key, is refused.
-    #[test]
-    fn the_longest_cursor_fits_and_reads_back() {
-        use hmac::KeyInit;
-        let key = hmac::SimpleHmac::<blake3::Hasher>::new_from_slice(b"key").unwrap();
-        let max = crate::config::IngestConfig::default().max_object_path_bytes;
-        let at: DateTime<Utc> = "9999-12-31T23:59:59.999999Z".parse().unwrap();
-        for unit in ["\u{1}", "\"", "𝄞"] {
-            let path = unit.repeat(max / unit.len());
-            assert_eq!(path.len(), max);
-            let cursor = PageCursor {
-                scope: "f".repeat(32),
-                viewer: Some("z".repeat(52)),
-                own: true,
-                at,
-                author: "z".repeat(52),
-                path: path.clone(),
-                pinned: Pinned {
-                    top: Some(at),
-                    boundary: Some((at, path)),
-                },
-            };
-            let encoded = encode(&cursor, &key).unwrap();
-            assert!(encoded.len() < 6_000, "{unit:?}: {}", encoded.len());
-            let read = decode(&encoded, &key).unwrap();
-            assert_eq!(encode(&read, &key).unwrap(), encoded);
-            assert_eq!(read.pinned.boundary, cursor.pinned.boundary);
-            let other = hmac::SimpleHmac::<blake3::Hasher>::new_from_slice(b"other").unwrap();
-            assert!(decode(&encoded, &other).is_err());
-        }
-        assert!(decode(&"A".repeat(MAX_CURSOR + 1), &key).is_err());
     }
 
     /// What a statement did with `reference`: the rows its scans of the table produced or
