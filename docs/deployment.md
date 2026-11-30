@@ -46,11 +46,14 @@ docker run --rm pinakes:local --help
 
 ### Prepare the configuration
 
-1. Copy `pinakes.example.toml` to a path the container can mount. Set `nexus_url`,
-   `osm.nominatim_url` and `[http] contact`, and switch off the sources you don't use.
+1. Copy a configuration to a path the container can mount: [`deploy/staging.toml`](../deploy/staging.toml)
+   or [`deploy/production.toml`](../deploy/production.toml) ([staging and
+   production](#staging-and-production)), or `pinakes.example.toml`. In the example, set `nexus_url`
+   (and `osm.nominatim_url` if you don't use the public Nominatim), and switch off the sources you
+   don't use.
 2. Create the environment file from [`.env.example`](../.env.example), readable only by its owner
-   (`chmod 600`). Set `PINAKES__DATABASE_URL`, `PINAKES__ADMIN_TOKEN` and any provider credentials
-   there.
+   (`chmod 600`). Set `PINAKES__DATABASE_URL`, `PINAKES__ADMIN_TOKEN`, `PINAKES__HTTP__CONTACT` and
+   any provider credentials there.
 
 The daemon reads `PINAKES__DATABASE_URL`. `DATABASE_URL` alone is a setting of the test tools.
 
@@ -60,13 +63,13 @@ PostgreSQL, Nexus and Nominatim.
 ### Run the container
 
 Set `PINAKES_IMAGE` to a published version or digest, or to `pinakes:local` for a local build.
-The commands start the daemon with a read-only root file system, a named volume for the ODbL
-dump, and the public port published on the host's loopback only:
+The commands start the daemon with a read-only root file system, named volumes for the ODbL dump,
+the catalogue files and the text index, and the public port published on the host's loopback only:
 
 ```sh
 PINAKES_IMAGE=ghcr.io/pubky/pinakes:v0.1.0
 docker pull "$PINAKES_IMAGE"
-docker volume create pinakes-dumps
+for v in pinakes-dumps pinakes-catalogues pinakes-search-index; do docker volume create "$v"; done
 docker run --detach --name pinakes --restart unless-stopped \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:rw,noexec,nosuid,size=64m \
@@ -74,6 +77,8 @@ docker run --detach --name pinakes --restart unless-stopped \
   --env-file /absolute/path/pinakes.env \
   --mount type=bind,source=/absolute/path/pinakes.toml,target=/etc/pinakes/pinakes.toml,readonly \
   --mount type=volume,source=pinakes-dumps,target=/var/lib/pinakes/dumps \
+  --mount type=volume,source=pinakes-catalogues,target=/var/lib/pinakes/catalogues \
+  --mount type=volume,source=pinakes-search-index,target=/var/lib/pinakes/search-index \
   "$PINAKES_IMAGE" --config /etc/pinakes/pinakes.toml
 curl --fail http://127.0.0.1:8090/v1/info
 curl --fail 'http://127.0.0.1:8090/v1/search?limit=1'
@@ -240,7 +245,7 @@ docker buildx imagetools inspect "ghcr.io/pubky/pinakes:$VERSION"
 | --- | --- | --- |
 | `pinakesd` | The public API and a separate private admin listener | One daemon per database; the instance lock enforces it. Request budgets are per process: several instances behind one address share the services' limits. Load-test your own mix of links for sizing. |
 | PostgreSQL 16 (tested in CI; 17 tested once manually; 18 expected to work, untested) | Documents, references, queues, groups and the change journal | PostGIS 3.4 or newer and `pg_trgm`. Size it from the [storage model](#storage-model). |
-| Nominatim | Venue geocoding and OpenStreetMap place details (`osm.nominatim_url`) | Self-hosted or hosted ([Nominatim](#nominatim)). For hardware, see [Nominatim's installation guide](https://nominatim.org/release-docs/5.2/admin/Installation/). |
+| Nominatim | Venue geocoding and OpenStreetMap place details (`osm.nominatim_url`) | The public instance, a self-hosted or a hosted one ([Nominatim](#nominatim)). For hardware, see [Nominatim's installation guide](https://nominatim.org/release-docs/5.2/admin/Installation/). |
 | Nexus | The reference feed and social and reach reads (`nexus_url`) | A Nexus that serves the `/v1` routes Pinakes reads ([README](../README.md)). It is a fixed, trusted upstream; optional authorization comes from the environment. |
 | Dump directory | `osm.dump_dir`, served at `/v1/dumps/osm_place.ndjson.gz` | Persistent and writable, with room for two copies of the file ([ODbL dump](operations.md#odbl-dump)). A CDN can cache the file by its `ETag`. |
 | Catalogue directory | `catalogues.dir`: downloads and temporary files of catalogue imports, one directory per catalogue | Writable by UID 10001, with room for the largest large import and the runs beside it ([catalogues](#catalogues)). It need not be backed up. |
@@ -255,8 +260,16 @@ Pinakes calls no place search, autocomplete or map tile service. Clients that ne
 ## Nominatim
 
 Pinakes geocodes venues and reads OpenStreetMap place details from one Nominatim, at
-`osm.nominatim_url`. There is no other geocoding provider and no failover. Run one of these:
+`osm.nominatim_url`. There is no other geocoding provider and no failover. Use one of these:
 
+- **The public Nominatim,** `https://nominatim.openstreetmap.org`, the default, at
+  `osm.requests_per_second = 0.5` (the default; the public instance allows at most one request a
+  second) and with `[http] contact` set, so that its requests name the operator. It suits an
+  instance with the OpenStreetMap catalogue on: a linked OpenStreetMap place that the catalogue
+  holds is read from its card, and Nominatim is not asked. Nominatim is still asked for places the
+  catalogue doesn't hold, such as places outside an imported region, and for event venues given
+  as an address. The two configurations in [staging and production](#staging-and-production) use
+  it.
 - **A self-hosted Nominatim.** Its URL carries no secret and can stay in the TOML file.
 - **A hosted Nominatim,** such as [Geofabrik's](https://geofabrik.de/data/geocoding.html). Its
   URL may carry the account's key, so treat the whole URL as a secret: set it as
@@ -266,8 +279,9 @@ Pinakes geocodes venues and reads OpenStreetMap place details from one Nominatim
   `[REDACTED]` in debug output and serialization, and never shows it in `/v1/info`. Set
   `osm.requests_per_second` to the plan's allowance.
 
-The default, the public `nominatim.openstreetmap.org` at 0.5 requests per second, is for a small
-development run only ([operations](operations.md#nominatim-and-nexus)).
+To move from the public Nominatim to a hosted or self-hosted one, set its URL (for a hosted one,
+`PINAKES__OSM__NOMINATIM_URL` in the environment file) and `osm.requests_per_second`, then restart
+the daemon ([operations](operations.md#nominatim-and-nexus)).
 
 ## Storage model
 
@@ -530,65 +544,90 @@ about 1.4 KB a card in PostgreSQL. Switzerland's 552 MB extract gives 400,838 ca
 
 ## Staging and production
 
-### Configuration
+Two configuration files hold the whole configuration of each environment:
 
-A staging instance takes a region and limited Wikidata and MusicBrainz, with the other catalogues
-on:
+- [`deploy/staging.toml`](../deploy/staging.toml): the staging Nexus, one region of OpenStreetMap
+  (`europe/switzerland`), the first million items of Wikidata and of MusicBrainz, and the other
+  catalogues whole.
+- [`deploy/production.toml`](../deploy/production.toml): the production Nexus and every catalogue
+  whole, the OpenStreetMap planet included.
 
-```toml
-[http]
-# contact = "operator@example.org" # Set your own address (or PINAKES__HTTP__CONTACT): the importers start once it is set.
+Both use the public Nominatim ([Nominatim](#nominatim)), switch on the reach set
+(`nexus_reach_set`, for a Nexus that serves `/v1/user/{id}/reach-set`) and leave every other key at
+its default; a comment names each value that matters and its size. Neither holds a secret: the
+database URL, the admin token, the contact and the provider keys come from the environment file,
+[`.env.example`](../.env.example), which says for each provider key what it turns on and where to
+get it. A test loads both files and `pinakes.example.toml` with the daemon's own loader, so a
+renamed or unknown key fails it.
 
-[catalogues]
-enabled = true
-dir = "catalogues" # The container image sets /var/lib/pinakes/catalogues.
-[catalogues.wikidata]
-enabled = true
-limit = 1000000
-[catalogues.musicbrainz]
-enabled = true
-limit = 1000000
-[catalogues.osm]
-enabled = true
-region = "europe/switzerland"
-[catalogues.openalex]
-enabled = true
-min_citations = 50
-[catalogues.podcastindex]
-enabled = true
-[catalogues.tranco]
-enabled = true
-[catalogues.software]
-enabled = true
-```
+### Set up an instance
 
-A production instance imports every catalogue whole. These are the defaults, so a configuration
-without a `[catalogues]` section does the same once `http.contact` is set:
+Follow these steps in order:
 
-```toml
-[http]
-# contact = "operator@example.org" # Set your own address: the importers start once it is set.
+1. **PostgreSQL.** Run PostgreSQL 16 (the version CI tests; 17 was tested once, 18 is untested)
+   with PostGIS 3.4 or newer and `pg_trgm` installed. Size its data disk from [what each instance
+   needs](#what-each-instance-needs).
+2. **An empty database.** As a superuser, create the role, the database it owns, and the two
+   extensions in that database ([roles and extensions](operations.md#roles-and-extensions)). The
+   role is no superuser:
 
-[catalogues]
-enabled = true
-dir = "catalogues"
-[catalogues.wikidata]
-enabled = true
-[catalogues.musicbrainz]
-enabled = true
-[catalogues.osm]
-enabled = true
-region = "planet"
-[catalogues.openalex]
-enabled = true
-min_citations = 50
-[catalogues.podcastindex]
-enabled = true
-[catalogues.tranco]
-enabled = true
-[catalogues.software]
-enabled = true
-```
+   ```sh
+   createuser --pwprompt pinakes
+   createdb --owner pinakes pinakes
+   psql --dbname pinakes --command 'CREATE EXTENSION postgis' --command 'CREATE EXTENSION pg_trgm'
+   ```
+
+3. **Volumes.** Create three, writable by UID/GID `10001:10001`, for the paths the image sets
+   (estimates):
+
+   | Volume | Mounted at | Staging | Production | Backup |
+   | --- | --- | --- | --- | --- |
+   | `pinakes-dumps` | `/var/lib/pinakes/dumps` (`osm.dump_dir`) | About 50 MB | About 4 GB | Yes ([ODbL dump](operations.md#odbl-dump)) |
+   | `pinakes-catalogues` | `/var/lib/pinakes/catalogues` (`catalogues.dir`) | About 30-35 GB | About 270 GB | No |
+   | `pinakes-search-index` | `/var/lib/pinakes/search-index` (`search.index_dir`) | About 18 GB (9 GB, twice during `reindex`) | About 95 GB (48 GB, twice during `reindex`) | No: rebuilt from the database when missing. Use local disk. |
+
+4. **Environment file.** Copy `.env.example` to a file only its owner can read (`chmod 600`), and set
+   `PINAKES__DATABASE_URL`, `PINAKES__ADMIN_TOKEN` (make one with `openssl rand -hex 32`),
+   `PINAKES__HTTP__CONTACT` and the provider keys you have. The catalogue importers start once the
+   contact is set.
+5. **Configuration.** Copy `deploy/staging.toml` or `deploy/production.toml` and set
+   `api.trusted_proxies` to the TLS proxy's address as the daemon sees it
+   ([client addresses](#network-and-secrets)). UID 10001 must be able to read the file.
+6. **Start.** The first start creates the schema on the empty database, then follows the Nexus feed
+   and starts the catalogue imports (`--migrate` instead creates the schema and exits):
+
+   ```sh
+   PINAKES_IMAGE=ghcr.io/pubky/pinakes:v0.1.0
+   for v in pinakes-dumps pinakes-catalogues pinakes-search-index; do docker volume create "$v"; done
+   docker run --detach --name pinakes --restart unless-stopped \
+     --read-only --cap-drop ALL --security-opt no-new-privileges \
+     --tmpfs /tmp:rw,noexec,nosuid,size=64m \
+     --publish 127.0.0.1:8090:8090 \
+     --env-file /absolute/path/pinakes.env \
+     --mount type=bind,source=/absolute/path/pinakes.toml,target=/etc/pinakes/pinakes.toml,readonly \
+     --mount type=volume,source=pinakes-dumps,target=/var/lib/pinakes/dumps \
+     --mount type=volume,source=pinakes-catalogues,target=/var/lib/pinakes/catalogues \
+     --mount type=volume,source=pinakes-search-index,target=/var/lib/pinakes/search-index \
+     "$PINAKES_IMAGE" --config /etc/pinakes/pinakes.toml
+   ```
+
+7. **TLS proxy.** Put it in front of the published port, and have it append the client's address
+   to `X-Forwarded-For` ([network and secrets](#network-and-secrets)).
+8. **Monitoring.** Scrape the private `/metrics` with the admin token and load the
+   [supplied rules](../ops/README.md). The admin listener is on loopback inside the container, so
+   either run the scraper in the container's network namespace (`--network container:pinakes`,
+   target `127.0.0.1:9090`), or put both containers on a private network: add `--network <name>`
+   and `--env PINAKES__ADMIN_LISTEN=0.0.0.0:9090` (the image's variable wins over the file) to
+   step 6's `docker run`, set `admin_hosts` to the name the scraper uses, and don't publish port
+   9090 ([network and secrets](#network-and-secrets)).
+9. **Check the deployment.** After the first start and after each deploy:
+   - `docker inspect --format '{{.State.Health.Status}}' pinakes` says `healthy`.
+   - `curl --fail https://<public host>/v1/info` and `curl --fail 'https://<public host>/v1/search?limit=1'` answer.
+   - `docker exec pinakes pinakesd --config /etc/pinakes/pinakes.toml catalogue status` shows each
+     catalogue importing, or why it waits (`CatalogueNeedsContact` fires while no contact is set).
+   - A few known links get full cards (`GET /v1/resources/by-uri?uri=…`).
+   - `ProviderKeyRefused` stays quiet. It fires when a provider refuses a key (wrong, expired or
+     revoked): replace the key and restart the container.
 
 ### What each instance needs
 

@@ -159,7 +159,9 @@ Settings live in one TOML file; [`pinakes.example.toml`](pinakes.example.toml) l
 comments. It holds the listen addresses, one `enabled` switch per resolver, source and feature,
 event platforms, egress allow and deny lists, and the public API's budget and CORS. Every cap,
 timeout and refresh interval has a default and can be set in an optional `[limits]` section
-([operations](docs/operations.md#configuration)).
+([operations](docs/operations.md#configuration)). [`deploy/staging.toml`](deploy/staging.toml) and
+[`deploy/production.toml`](deploy/production.toml) are complete configurations for a staging and a
+production instance ([deployment](docs/deployment.md#staging-and-production)).
 
 Any key can also be set in the environment as `PINAKES__SECTION__KEY`, for example
 `PINAKES__WEB__ENABLED=false` or `PINAKES__LIMITS__POLL_SECS=10`. Strings are literal; numbers,
