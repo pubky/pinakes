@@ -63,7 +63,7 @@ tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-webpki-roots"]
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 webpki-roots = "1"
 psl = "2.1.241"
-tower-http = { version = "0.6.11", default-features = false, features = ["catch-panic"] }
+tower-http = { version = "0.7.1", default-features = false, features = ["catch-panic"] }
 flate2 = "1.1.10"
 httpdate = "1.0.3"
 # The MCP endpoint (`agents::mcp`): the official Rust SDK, its stateless Streamable HTTP server.
