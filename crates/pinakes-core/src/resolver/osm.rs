@@ -38,6 +38,15 @@ pub const ATTRIBUTES: &[&str] = &[
     "capacity",
 ];
 
+/// The OSM tags whose value is a link a client may open: kept only as a web link.
+const LINK_TAGS: &[&str] = &["website", "contact:website", "url"];
+/// Whether a place keeps tag `key` with `value`: a link tag ([`LINK_TAGS`]) only as an `http` or
+/// `https` URL with a host (never a `javascript:` or schemeless value an editor typed), any
+/// other tag as it is.
+pub fn link_tag_kept(key: &str, value: &str) -> bool {
+    !LINK_TAGS.contains(&key) || crate::sources::web_url(value).is_some()
+}
+
 pub fn osm_host(host: &str) -> bool {
     let host = host.trim_end_matches('.').to_ascii_lowercase();
     host == "openstreetmap.org"
@@ -159,7 +168,9 @@ pub fn map_place(value: &Value, ttl: u64) -> Result<ResourceMeta> {
     if let Some(tags) = value["extratags"].as_object() {
         for key in ATTRIBUTES {
             if let Some(s) = tags.get(*key).and_then(Value::as_str) {
-                doc.attributes.insert((*key).into(), s.into());
+                if link_tag_kept(key, s) {
+                    doc.attributes.insert((*key).into(), s.into());
+                }
             }
         }
     }
@@ -677,6 +688,45 @@ mod tests {
             assert!(public_upstream(&url.parse().unwrap()), "{url}");
         }
         assert!(!public_upstream(&"http://127.0.0.1:1234".parse().unwrap()));
+    }
+    /// A place's link tags (`website`, `contact:website`) are kept only as `http(s)` URLs with
+    /// a host: an editor's `javascript:` value or a bare host name never reaches a card, while
+    /// the other tags keep their text.
+    #[test]
+    fn a_place_keeps_only_web_links_in_its_link_tags() {
+        let place = |website: &str, contact: &str| {
+            map_place(
+                &json!({
+                    "osm_type": "node", "osm_id": 7, "lat": "47.1", "lon": "9.5",
+                    "category": "amenity", "type": "cafe",
+                    "extratags": {
+                        "website": website, "contact:website": contact,
+                        "opening_hours": "Mo-Fr 08:00-18:00",
+                    },
+                }),
+                60,
+            )
+            .unwrap()
+            .attributes
+        };
+        let kept = place("https://cafe.example/menu", "http://cafe.example");
+        assert_eq!(kept["website"], "https://cafe.example/menu");
+        assert_eq!(kept["contact:website"], "http://cafe.example");
+        for (website, contact) in [
+            ("javascript:alert(document.domain)", "cafe.example"),
+            ("JavaScript:alert(1)", "www.cafe.example/menu"),
+            ("data:text/html,<script>alert(1)</script>", "https://"),
+            ("ftp://cafe.example/", "mailto:cafe@example.org"),
+        ] {
+            let attributes = place(website, contact);
+            assert!(!attributes.contains_key("website"), "{website}");
+            assert!(!attributes.contains_key("contact:website"), "{contact}");
+            assert_eq!(attributes["opening_hours"], "Mo-Fr 08:00-18:00");
+        }
+        assert!(link_tag_kept("url", "https://cafe.example/"));
+        assert!(!link_tag_kept("url", "javascript:alert(1)"));
+        // Tags that are no links keep any text.
+        assert!(link_tag_kept("opening_hours", "javascript:alert(1)"));
     }
     #[test]
     fn mappings_keep_multiple_inheritance() {

@@ -820,12 +820,19 @@ pub struct SearchIndex {
     /// The turns of text searches and each one's budget ([`SearchIndex::set_bounds`]).
     bounds: std::sync::RwLock<(Arc<Turns>, Duration)>,
 }
-/// The address a client's share of turns is counted by: an IPv4 address, or an IPv6 address's
-/// /64 (one host's or one network's addresses, which a client may rotate through); an IPv4
-/// address written as IPv6 (`::ffff:a.b.c.d`) is that IPv4 address.
+/// The address a client's share of turns and its per-client limits are counted by: an IPv4
+/// address, or an IPv6 address's /64 (one host's or one network's addresses, which a client may
+/// rotate through); an IPv4 address written as IPv6 (`::ffff:a.b.c.d`) or translated into the
+/// NAT64 well-known prefix (`64:ff9b::a.b.c.d`, a translator in front of an IPv6-only host) is
+/// that IPv4 address.
 pub(crate) fn share_key(client: std::net::IpAddr) -> std::net::IpAddr {
+    /// The top 96 bits of `64:ff9b::/96`.
+    const NAT64: u128 = 0x0064_ff9b_0000_0000_0000_0000;
     match client {
-        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+        std::net::IpAddr::V6(v6) => match v6.to_ipv4_mapped().or_else(|| {
+            let bits = u128::from(v6);
+            (bits >> 32 == NAT64).then(|| std::net::Ipv4Addr::from(bits as u32))
+        }) {
             Some(v4) => std::net::IpAddr::V4(v4),
             None => std::net::IpAddr::V6(std::net::Ipv6Addr::from(
                 u128::from(v6) & !((1u128 << 64) - 1),
@@ -4378,7 +4385,7 @@ mod tests {
     }
 
     /// A client's share is counted by its IPv4 address or its IPv6 address's /64; an IPv4 address
-    /// written as IPv6 is that address.
+    /// written as IPv6 or translated into the NAT64 well-known prefix is that address.
     #[test]
     fn a_client_is_its_address_or_its_v6_network() {
         let key = |a: &str| share_key(a.parse().unwrap());
@@ -4386,6 +4393,11 @@ mod tests {
         assert_ne!(key("2001:db8::1"), key("2001:db8:0:1::1"));
         assert_eq!(key("::ffff:192.0.2.1"), key("192.0.2.1"));
         assert_ne!(key("192.0.2.1"), key("192.0.2.2"));
+        assert_eq!(key("64:ff9b::192.0.2.1"), key("192.0.2.1"));
+        assert_ne!(key("64:ff9b::192.0.2.1"), key("64:ff9b::192.0.2.2"));
+        // Outside the /96 it is an IPv6 network like any other.
+        assert_eq!(key("64:ff9b:0:0:1::1"), key("64:ff9b:0:0:2::2"));
+        assert_ne!(key("64:ff9b:0:0:1::1"), key("192.0.2.1"));
     }
 
     /// A text that is one chain of `or`s, cut at MAX_ITEMS and read whole, finds a unit only its

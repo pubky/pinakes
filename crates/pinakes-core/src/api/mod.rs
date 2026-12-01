@@ -67,9 +67,10 @@ pub fn pool_options() -> sqlx::postgres::PgPoolOptions {
             })
         })
 }
-/// The address a public request is counted under: its per-IP budgets, its ODbL dump downloads and
-/// its share of the hour's new previews. Set by the per-IP budget layer for every public request
-/// ([`client_address`]); an MCP tool's requests carry their MCP request's.
+/// The address of a public request's client. Its per-IP budgets, its ODbL dump downloads and its
+/// share of the hour's new previews count it as `search_index::share_key` (an IPv6 address by its
+/// /64). Set by the per-IP budget layer for every public request ([`client_address`]); an MCP
+/// tool's requests carry their MCP request's.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ClientAddr(pub std::net::IpAddr);
 impl<S: Send + Sync> axum::extract::FromRequestParts<S> for ClientAddr {
@@ -157,7 +158,7 @@ async fn public_budget(
     } else {
         SearchCost { cost: 1, heavy: 0 }
     };
-    let key = format!("api-ip:{client}");
+    let key = state::api_key(client);
     let minute = match state
         .budget(
             &[(key.clone(), state.config.api.requests_per_minute)],
@@ -7278,6 +7279,57 @@ mod tests {
         );
         assert!(validate_search(&search(None, Some("relevance"), false)).is_err());
         assert!(validate_search(&search(Some("music"), Some("relevance"), false)).is_ok());
+    }
+    /// Every per-client limit counts an IPv6 client by its /64 and an IPv4 address written as
+    /// IPv6 as that IPv4 address: the per-IP budget an MCP tool's Nexus reads spend (`charge`),
+    /// a preview's per-client budget, the share of the hour's new previews (whose place, given
+    /// back, frees the share again) and the ODbL dump downloads. Another /64 has its own.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn every_per_client_limit_counts_an_ipv6_client_by_its_64(pool: PgPool) {
+        let ip = |a: &str| a.parse::<std::net::IpAddr>().unwrap();
+        let (one, same, other) = (
+            ip("2001:db8:9:1::1"),
+            ip("2001:db8:9:1:ffff::2"),
+            ip("2001:db8:9:2::1"),
+        );
+        let (v4, mapped) = (ip("192.0.2.40"), ip("::ffff:192.0.2.40"));
+        let mut config = Config::default();
+        config.api.requests_per_minute = 1;
+        config.preview.requests_per_minute = 1;
+        config.preview.uri_requests_per_minute = 100;
+        config.preview_new_per_hour = 100;
+        config.preview_new_per_client_per_hour = 1;
+        config.osm.dump_downloads_per_hour = 1;
+        let state = AppState::new(pool, config).unwrap();
+        for (first, second) in [(one, same), (mapped, v4)] {
+            state.charge(first, 1).await.unwrap();
+            assert_eq!(
+                state.charge(second, 1).await.unwrap_err().0,
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            state.preview_budget(first, "a").await.unwrap();
+            assert_eq!(
+                state.preview_budget(second, "b").await.unwrap_err().0,
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            state.download_budget(first).await.unwrap();
+            assert_eq!(
+                state.download_budget(second).await.unwrap_err().0,
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            let place = state.reserve_preview(first).ok().unwrap();
+            assert_eq!(
+                state.reserve_preview(second).err().unwrap().0,
+                StatusCode::TOO_MANY_REQUESTS
+            );
+            drop(place);
+            state.reserve_preview(second).ok().unwrap().keep();
+            assert!(state.reserve_preview(first).is_err());
+        }
+        state.charge(other, 1).await.unwrap();
+        state.preview_budget(other, "c").await.unwrap();
+        state.download_budget(other).await.unwrap();
+        state.reserve_preview(other).ok().unwrap().keep();
     }
     /// A place in the hour of new previews is given back when its request ends before the link
     /// is stored (an error, a client gone), and stays once kept.

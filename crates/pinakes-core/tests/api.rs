@@ -1002,9 +1002,12 @@ async fn resolve_from(
         .header("content-type", "application/json")
         .body(Body::from(json!({ "uri": uri }).to_string()))
         .unwrap();
-    request.extensions_mut().insert(axum::extract::ConnectInfo(
-        format!("{ip}:1234").parse::<SocketAddr>().unwrap(),
-    ));
+    request
+        .extensions_mut()
+        .insert(axum::extract::ConnectInfo(SocketAddr::new(
+            ip.parse().unwrap(),
+            1234,
+        )));
     let response = app.clone().oneshot(request).await.unwrap();
     let (id, _, _) = identity(uri).unwrap();
     let stored: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM resource WHERE id=$1)")
@@ -1039,6 +1042,91 @@ async fn one_client_takes_at_most_its_share_of_new_previews(pool: PgPool) {
     let (code, _, stored) = resolve_from(&app, &pool, "127.0.0.3", "https://example.org/b").await;
     assert!((code == 200 || code == 202) && stored, "{code}");
     assert_eq!(refused.with_label_values(&["client"]).get(), 1);
+}
+
+/// An IPv6 client counts by its /64 for the share of new previews, as it does for the text
+/// search turns: a second address of the same /64 is over the share the first one took, while
+/// another /64 still previews. An IPv4 address written as IPv6 is that IPv4 address.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_ipv6_client_counts_by_its_64_for_new_previews(pool: PgPool) {
+    let config = Config::from_value(json!({"limits": {
+        "preview_new_per_hour": 10,
+        "preview_new_per_client_per_hour": 1,
+    }}))
+    .unwrap();
+    let app = api::router(AppState::new(pool.clone(), config).unwrap());
+    let ok = |code: StatusCode| code == 200 || code == 202;
+    let (code, _, stored) =
+        resolve_from(&app, &pool, "2001:db8:1:2::1", "https://example.org/v6-a").await;
+    assert!(ok(code) && stored, "{code}");
+    let (code, _, stored) = resolve_from(
+        &app,
+        &pool,
+        "2001:db8:1:2:ffff:ffff:ffff:ffff",
+        "https://example.org/v6-b",
+    )
+    .await;
+    assert_eq!(code, StatusCode::TOO_MANY_REQUESTS, "same /64");
+    assert!(!stored);
+    let (code, _, stored) =
+        resolve_from(&app, &pool, "2001:db8:1:3::1", "https://example.org/v6-b").await;
+    assert!(ok(code) && stored, "another /64: {code}");
+    let (code, _, stored) =
+        resolve_from(&app, &pool, "::ffff:192.0.2.7", "https://example.org/v4-a").await;
+    assert!(ok(code) && stored, "{code}");
+    let (code, _, stored) =
+        resolve_from(&app, &pool, "192.0.2.7", "https://example.org/v4-b").await;
+    assert_eq!(
+        code,
+        StatusCode::TOO_MANY_REQUESTS,
+        "mapped IPv4 is the IPv4"
+    );
+    assert!(!stored);
+    let (code, _, _) = resolve_from(&app, &pool, "192.0.2.8", "https://example.org/v4-b").await;
+    assert!(ok(code), "another IPv4 address: {code}");
+}
+
+/// An IPv6 client counts by its /64 for the per-client budget of the public routes: two
+/// addresses of one /64 spend one budget, another /64 has its own, and an IPv4 address written
+/// as IPv6 spends the IPv4 address's.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_ipv6_client_counts_by_its_64_for_the_api_budget(pool: PgPool) {
+    let config = Config {
+        api: pinakes_core::config::ApiConfig {
+            requests_per_minute: 2,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let app = api::router(AppState::new(pool, config).unwrap());
+    async fn info_from(app: &Router, ip: &str) -> u16 {
+        let mut r = Request::builder()
+            .uri("/v1/info")
+            .body(Body::empty())
+            .unwrap();
+        r.extensions_mut()
+            .insert(axum::extract::ConnectInfo(SocketAddr::new(
+                ip.parse().unwrap(),
+                1,
+            )));
+        app.clone().oneshot(r).await.unwrap().status().as_u16()
+    }
+    assert_eq!(info_from(&app, "2001:db8:5:6::1").await, 200);
+    assert_eq!(info_from(&app, "2001:db8:5:6::2").await, 200);
+    assert_eq!(
+        info_from(&app, "2001:db8:5:6:a:b:c:d").await,
+        429,
+        "same /64"
+    );
+    assert_eq!(info_from(&app, "2001:db8:5:7::1").await, 200, "another /64");
+    assert_eq!(info_from(&app, "::ffff:198.51.100.4").await, 200);
+    assert_eq!(info_from(&app, "198.51.100.4").await, 200);
+    assert_eq!(
+        info_from(&app, "::ffff:198.51.100.4").await,
+        429,
+        "mapped IPv4"
+    );
+    assert_eq!(info_from(&app, "198.51.100.5").await, 200, "another IPv4");
 }
 
 /// The per-client share of new previews is 100 an hour by default; 0 is no share.

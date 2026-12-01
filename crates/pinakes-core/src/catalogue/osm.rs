@@ -2099,9 +2099,12 @@ pub fn document(card: &OsmCard, ttl: u64) -> Option<(crate::model::ResourceMeta,
         }
     }
     if let Some(tags) = card.details["tags"].as_object() {
+        // A card stored before a link tag had to be a web link keeps it out too.
         for key in ATTRIBUTES {
             if let Some(v) = tags.get(*key).and_then(Value::as_str) {
-                doc.attributes.insert((*key).into(), v.into());
+                if crate::resolver::osm::link_tag_kept(key, v) {
+                    doc.attributes.insert((*key).into(), v.into());
+                }
             }
         }
     }

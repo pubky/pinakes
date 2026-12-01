@@ -292,12 +292,13 @@ pub fn card(kind: &str, id: i64, tags: &Tags<'_>, kept: &Kept, geometry: Geometr
             address.insert(field.into(), v.into());
         }
     }
-    // The tags a place page shows, as the OSM route keeps them; a value naming a credential
-    // (a website with a key in its query) is left out.
+    // The tags a place page shows, as the OSM route keeps them (a link tag only as a web link);
+    // a value naming a credential (a website with a key in its query) is left out.
     let mut kept_tags = Map::new();
     for k in crate::resolver::osm::ATTRIBUTES {
         if let Some(v) = label(k) {
-            if !crate::capability::names_credential(v) {
+            if crate::resolver::osm::link_tag_kept(k, v) && !crate::capability::names_credential(v)
+            {
                 kept_tags.insert((*k).into(), v.into());
             }
         }
@@ -319,7 +320,7 @@ pub fn card(kind: &str, id: i64, tags: &Tags<'_>, kept: &Kept, geometry: Geometr
     let related_uris = ["website", "contact:website", "url"]
         .iter()
         .filter_map(|k| label(k))
-        .filter(|w| w.starts_with("https://") || w.starts_with("http://"))
+        .filter(|w| crate::sources::web_url(w).is_some())
         .filter(|w| !crate::capability::names_credential(w))
         .take(1)
         .map(str::to_owned)
@@ -683,6 +684,46 @@ mod tests {
             "{:?}",
             card.related_uris
         );
+    }
+
+    /// A catalogue place's link tags are kept only as `http(s)` URLs with a host, as the OSM
+    /// route keeps them: an editor's `javascript:` or schemeless value is left out of the card's
+    /// details (and of its related links).
+    #[test]
+    fn a_card_keeps_only_web_links_in_its_link_tags() {
+        let card = |website: &str, contact: &str| {
+            read(
+                "node",
+                3,
+                &t(&[
+                    ("amenity", "cafe"),
+                    ("name", "C"),
+                    ("website", website),
+                    ("contact:website", contact),
+                    ("opening_hours", "24/7"),
+                ]),
+                at(),
+            )
+            .unwrap()
+        };
+        let kept = card("https://c.example/", "http://c.example/menu");
+        assert_eq!(kept.details["tags"]["website"], "https://c.example/");
+        assert_eq!(
+            kept.details["tags"]["contact:website"],
+            "http://c.example/menu"
+        );
+        for (website, contact) in [
+            ("javascript:alert(document.cookie)", "c.example"),
+            ("vbscript:msgbox(1)", "www.c.example/menu"),
+            ("data:text/html,x", "https://"),
+        ] {
+            let card = card(website, contact);
+            let tags = &card.details["tags"];
+            assert!(tags.get("website").is_none(), "{website}: {tags}");
+            assert!(tags.get("contact:website").is_none(), "{contact}: {tags}");
+            assert_eq!(tags["opening_hours"], "24/7");
+            assert!(card.related_uris.is_empty(), "{:?}", card.related_uris);
+        }
     }
 
     #[test]

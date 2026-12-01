@@ -831,6 +831,13 @@ top.
 | New previews | instance and client address, an hour | `limits.preview_new_per_hour`, `limits.preview_new_per_client_per_hour` |
 | ODbL dump downloads | client address, an hour | `limits.osm_dump_downloads_per_hour` |
 
+Every per-client limit here, like the search turns, counts an IPv6 client by its /64: one host
+usually holds the whole /64, so its addresses share one budget, one share of new previews and one
+download count. A client with a wider prefix (a /56, a /48) still counts once per /64; no limit
+groups wider. An IPv4 client counts by its address, and an IPv4 address written as IPv6
+(`::ffff:a.b.c.d`) or translated into the NAT64 prefix (`64:ff9b::a.b.c.d`) counts as that IPv4
+address.
+
 **Client address.** The address is the connecting peer's, unless the peer is in `api.trusted_proxies`
 (addresses or networks, such as `["172.17.0.1"]` for a proxy at the Docker bridge gateway). From a
 trusted proxy it is the right-most `X-Forwarded-For` entry that isn't itself a trusted proxy; with no

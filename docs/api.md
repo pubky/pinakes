@@ -1629,7 +1629,8 @@ search result, and expires after `limits.preview_grace_hours` (a day).
 Previews are limited per client address and per URI: `limits.preview_requests_per_minute` and
 `limits.preview_uri_requests_per_minute`, 30 each. Over either, the answer is 429 with
 `Retry-After: 60`. The client address is the connecting one, or behind a proxy in
-`api.trusted_proxies` the one it forwards.
+`api.trusted_proxies` the one it forwards; an IPv6 address counts by its /64, here and in every
+other per-client limit.
 
 New links are limited too. The instance stores at most `limits.preview_new_per_hour` (1,000)
 links it did not know in any hour, and one client address at most
@@ -3428,7 +3429,8 @@ Coordinate-derived time zones use ODbL boundary data too; see `data/README.md`.
 Every public route (`/v1`, Swagger UI, the agents' guide and index, and `/mcp`) shares a per-IP
 budget of `api.requests_per_minute` (120) units. The client address is the connecting address,
 or, behind a reverse proxy listed in `api.trusted_proxies`, the right-most `X-Forwarded-For`
-entry that is not one of them ([operations](operations.md#clients-and-budgets)).
+entry that is not one of them; an IPv6 address counts by its /64
+([operations](operations.md#clients-and-budgets)).
 
 | Request | Cost in units |
 | --- | --- |
