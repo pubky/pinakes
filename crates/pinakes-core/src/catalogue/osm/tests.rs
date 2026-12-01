@@ -1862,3 +1862,29 @@ async fn a_change_file_that_removes_too_much_is_refused(pool: PgPool) {
     assert_eq!(hashes(&pool).await.len(), 16);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// The OSM route's document of an imported card keeps a link tag only as a web link, also for a
+/// card stored before the import left such a value out.
+#[test]
+fn a_stored_cards_document_keeps_only_web_links_in_its_link_tags() {
+    let card = |website: &str| OsmCard {
+        source_id: "node/5".into(),
+        uri: "https://www.openstreetmap.org/node/5".into(),
+        name: "C".into(),
+        r#type: "CafeOrCoffeeShop".into(),
+        lon: Some(9.5),
+        lat: Some(47.1),
+        details: serde_json::json!({
+            "category": "amenity/cafe",
+            "tags": {"website": website, "contact:website": "c.example", "opening_hours": "24/7"},
+        }),
+    };
+    let (doc, _) = document(&card("https://c.example/"), 60).unwrap();
+    assert_eq!(doc.attributes["website"], "https://c.example/");
+    for website in ["javascript:alert(1)", "data:text/html,x", "https://"] {
+        let (doc, _) = document(&card(website), 60).unwrap();
+        assert!(!doc.attributes.contains_key("website"), "{website}");
+        assert!(!doc.attributes.contains_key("contact:website"));
+        assert_eq!(doc.attributes["opening_hours"], "24/7");
+    }
+}

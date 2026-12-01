@@ -132,10 +132,11 @@ For example:
 
 The object's `website` (or `contact:website`, `url`) is stored on the card and in the ODbL dump
 when it is an `http` or `https` link with a host; any other value (a `javascript:` link, a bare
-host name) and one naming a credential are left out, in the card's tags too. A shared website joins the place's group (it takes the
-place's `osm:` key, which the place's shared link carries) when exactly one imported place names
-it; a chain's website, named by several branches, joins none. An OSM card still backs no link,
-and no resource row holds a value read from OpenStreetMap.
+host name) and one naming a credential are left out, in the card's tags too, and the OSM route
+leaves such a value of a card stored before out of its document. A shared website joins the
+place's group (it takes the place's `osm:` key, which the place's shared link carries) when
+exactly one imported place names it; a chain's website, named by several branches, joins none.
+An OSM card still backs no link, and no resource row holds a value read from OpenStreetMap.
 
 ## Updates
 
