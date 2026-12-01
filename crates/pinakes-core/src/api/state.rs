@@ -1,8 +1,8 @@
 //! What every handler shares: the pool, the configuration, the budgets and the cursor key.
 use super::*;
 
-/// When each new preview of the last hour was taken and by which client address, oldest first
-/// (`AppState::reserve_preview`).
+/// When each new preview of the last hour was taken and by which client, oldest first: its
+/// address as counted (`search_index::share_key`, `AppState::reserve_preview`).
 pub(super) type Previews =
     Arc<std::sync::Mutex<std::collections::VecDeque<(Instant, std::net::IpAddr)>>>;
 /// A place taken in the instance's hour of new previews. It is given back when dropped, unless
@@ -34,6 +34,11 @@ impl Drop for PreviewSlot {
             previews.remove(at);
         }
     }
+}
+/// The key of `client`'s per-IP budget of the public routes: its address as counted
+/// (`search_index::share_key`: an IPv4 address, an IPv6 address's /64).
+pub(super) fn api_key(client: std::net::IpAddr) -> String {
+    format!("api-ip:{}", crate::search_index::share_key(client))
 }
 /// A request clock (`AppState::clock`).
 pub type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
@@ -145,10 +150,10 @@ impl AppState {
             return Err(ApiError(StatusCode::TOO_MANY_REQUESTS, message.into()));
         }
         for (key, _) in keys {
-            // Memory is bounded by eviction. At >10,000 distinct public source IPs/minute
-            // this is intentionally fail-open for evicted entries, not a global quota.
-            // IPv6 /64 bucketing could limit rotation but would share budgets across users;
-            // keep exact-IP semantics and let the deployment edge enforce network quotas.
+            // Memory is bounded by eviction. At >10,000 distinct clients a minute this is
+            // intentionally fail-open for evicted entries, not a global quota. Callers key a
+            // client by `search_index::share_key` (an IPv6 address by its /64), so rotating
+            // through the addresses of one /64 neither multiplies a budget nor fills the map.
             if !limits.contains_key(key) && limits.len() >= capacity {
                 if let Some(oldest) = limits
                     .iter()
@@ -178,11 +183,12 @@ impl AppState {
             }
         }
     }
-    /// `cost` units of the per-IP budget of the public routes for `ip`: what a request that
-    /// does not pass `public_budget` costs (an MCP tool's call to Nexus).
+    /// `cost` units of the per-IP budget of the public routes for `ip` (counted as
+    /// [`api_key`]): what a request that does not pass `public_budget` costs (an MCP tool's call
+    /// to Nexus).
     pub(crate) async fn charge(&self, ip: std::net::IpAddr, cost: usize) -> Result<(), ApiError> {
         self.budget(
-            &[(format!("api-ip:{ip}"), self.config.api.requests_per_minute)],
+            &[(api_key(ip), self.config.api.requests_per_minute)],
             self.config.api.cache_capacity,
             "API rate limit exceeded",
             cost,
@@ -190,9 +196,10 @@ impl AppState {
         .await
         .map(drop)
     }
-    /// One ODbL dump download for `ip` in its current hour, at most
-    /// `limits.osm_dump_downloads_per_hour`.
+    /// One ODbL dump download for `ip` (counted as `search_index::share_key`) in its current
+    /// hour, at most `limits.osm_dump_downloads_per_hour`.
     pub(super) async fn download_budget(&self, ip: std::net::IpAddr) -> Result<(), ApiError> {
+        let ip = crate::search_index::share_key(ip);
         let hour = Duration::from_secs(3600);
         let mut downloads = self.downloads.lock().await;
         downloads.retain(|_, (at, _)| at.elapsed() < hour);
@@ -211,12 +218,14 @@ impl AppState {
         *count += 1;
         Ok(())
     }
-    /// A place for one new preview from `by` in the instance's hour; or the refusal and the
-    /// seconds until a place frees: 429 when `by` has taken its share, 503 when the hour is full.
+    /// A place for one new preview from `by` (counted as `search_index::share_key`) in the
+    /// instance's hour; or the refusal and the seconds until a place frees: 429 when `by` has
+    /// taken its share, 503 when the hour is full.
     pub(super) fn reserve_preview(
         &self,
         by: std::net::IpAddr,
     ) -> Result<PreviewSlot, (StatusCode, u64)> {
+        let by = crate::search_index::share_key(by);
         let hour = Duration::from_secs(3600);
         let wait = |at: &Instant| hour.saturating_sub(at.elapsed()).as_secs().max(1);
         let mut previews = self
@@ -253,6 +262,8 @@ impl AppState {
             kept: false,
         })
     }
+    /// One preview request of `ip` (counted as `search_index::share_key`) and of the link `id`
+    /// in their minutes.
     pub(super) async fn preview_budget(
         &self,
         ip: std::net::IpAddr,
@@ -261,7 +272,7 @@ impl AppState {
         self.budget(
             &[
                 (
-                    format!("preview-ip:{ip}"),
+                    format!("preview-ip:{}", crate::search_index::share_key(ip)),
                     self.config.preview.requests_per_minute,
                 ),
                 (
