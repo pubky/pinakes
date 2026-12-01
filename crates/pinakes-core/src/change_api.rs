@@ -129,7 +129,7 @@ pub fn capped_since(
             .unwrap_or(cursor_at),
     )
 }
-#[utoipa::path(post,tag="Changes",path="/v1/changes/lookup",operation_id="lookup_changes",request_body=ChangeLookup,responses((status=200,body=ChangePage),(status=400,description="Invalid IDs or since"),(status=410,description="Cursor expired")))]
+#[utoipa::path(post,tag="Changes",path="/v1/changes/lookup",operation_id="lookup_changes",request_body=ChangeLookup,responses((status=200,body=ChangePage,description="A page of changes"),(status=400,description="Invalid IDs or since"),(status=410,description="Cursor expired")))]
 pub async fn lookup(
     State(state): State<AppState>,
     Json(body): Json<ChangeLookup>,

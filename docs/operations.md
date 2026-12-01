@@ -867,7 +867,7 @@ checked; this keeps out a web page that rebinds its own DNS name to this machine
 `Host` passes. A Prometheus in another container that scrapes `pinakes:9090` needs
 `admin_hosts = ["pinakes"]`.
 
-**Swagger UI.** `api.swagger_ui` serves the vendored `utoipa-swagger-ui` bundle (Swagger UI 5.17.14) at
+**Swagger UI.** `api.swagger_ui` serves the vendored `utoipa-swagger-ui` bundle (Swagger UI 5.32.6) at
 `/swagger-ui`. Builds never download it; a build environment must not set `SWAGGER_UI_DOWNLOAD_URL`.
 Its responses carry `X-Content-Type-Options: nosniff` and a CSP without inline script.
 

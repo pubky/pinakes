@@ -320,9 +320,9 @@ fn swagger_ui(config: &crate::config::ApiConfig) -> Router<AppState> {
             .config(utoipa_swagger_ui::Config::new(["/v1/openapi.json"]).validator_url("none")),
     )
 }
-/// The vendored bundle (Swagger UI 5.17.14) runs no inline script. Its standalone preset renders
+/// The vendored bundle (Swagger UI 5.32.6) runs no inline script. Its standalone preset renders
 /// the logo SVG with one fixed `<style>` element, allowed by its hash (a test recomputes it from
-/// the served bundle), and its CSS embeds eight data: images.
+/// the served bundle), and its CSS embeds twelve data: images.
 pub const SWAGGER_UI_CSP: &str = "default-src 'self'; style-src 'self' 'sha256-RL3ie0nH+Lzz2YNqQN83mnU0J1ot4QL7b99vMdIX99w='; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'none'";
 /// Outermost, so `/swagger-ui` redirects, assets, asset 404s and budget 429s all carry the
 /// headers, and no other path does (a layer on the merged router would also wrap its fallback,
@@ -3610,7 +3610,7 @@ async fn rank_prefix(
         bound: next.map_or(0.0, |next| rank_at(next, at_key)),
     }))
 }
-#[utoipa::path(get,tag="Search",path="/v1/search",params(SearchQuery),responses((status=200,body=SearchResponse),(status=304,description="ETag unchanged"),(status=400,description="Invalid or unavailable filter"),(status=501,description="wot_2 asked of an instance whose Nexus serves no reach set"),(status=502,description="Nexus reach unavailable"),(status=503,description="Search is busy: the text index had no turn for a text search, the search ran past its time (`limits.search_index_budget_ms`), or its client runs its share of turns already; or a facet, trending or related search found none of its turns (`limits.search_heavy_searches`) within `limits.search_heavy_wait_ms`; or a search Postgres reads whole outside a text turn found none of `limits.search_plain_reads` within it, or its read ran past the statement timeout",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))))]
+#[utoipa::path(get,tag="Search",path="/v1/search",params(SearchQuery),responses((status=200,body=SearchResponse,description="A page of cards"),(status=304,description="ETag unchanged"),(status=400,description="Invalid or unavailable filter"),(status=501,description="wot_2 asked of an instance whose Nexus serves no reach set"),(status=502,description="Nexus reach unavailable"),(status=503,description="Search is busy: the text index had no turn for a text search, the search ran past its time (`limits.search_index_budget_ms`), or its client runs its share of turns already; or a facet, trending or related search found none of its turns (`limits.search_heavy_searches`) within `limits.search_heavy_wait_ms`; or a search Postgres reads whole outside a text turn found none of `limits.search_plain_reads` within it, or its read ran past the statement timeout",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))))]
 pub async fn search(
     State(state): State<AppState>,
     Query(q): Query<SearchQuery>,
@@ -4842,7 +4842,7 @@ fn tagged<T: Serialize>(headers: &HeaderMap, value: &T) -> Result<Response, ApiE
     );
     Ok(response)
 }
-#[utoipa::path(get,tag="Previews",path="/v1/resources/{id}",params(("id"=String,Path,description="32 lowercase hex resource ID")),responses((status=200,body=ResourceDetail),(status=304,description="ETag unchanged"),(status=400,description="Invalid ID"),(status=404,description="Unknown resource")))]
+#[utoipa::path(get,tag="Previews",path="/v1/resources/{id}",params(("id"=String,Path,description="32 lowercase hex resource ID")),responses((status=200,body=ResourceDetail,description="The card"),(status=304,description="ETag unchanged"),(status=400,description="Invalid ID"),(status=404,description="Unknown resource")))]
 pub async fn resource(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -5145,7 +5145,7 @@ pub fn map_turn(client: Option<std::net::IpAddr>) -> Option<MapTurn> {
         client,
     })
 }
-#[utoipa::path(get,tag="Search",path="/v1/map/clusters",params(ClusterQuery),responses((status=200,body=MapClusters),(status=400,description="Invalid parameters, or a view of more than `limits.map_cluster_cells` cells at its zoom"),(status=502,description="Nexus reach unavailable"),(status=503,description="Busy, or the view too large for its filter (a `tags` filter over a wide view)")))]
+#[utoipa::path(get,tag="Search",path="/v1/map/clusters",params(ClusterQuery),responses((status=200,body=MapClusters,description="A count per map cell in the view"),(status=400,description="Invalid parameters, or a view of more than `limits.map_cluster_cells` cells at its zoom"),(status=502,description="Nexus reach unavailable"),(status=503,description="Busy, or the view too large for its filter (a `tags` filter over a wide view)")))]
 pub async fn map_clusters(
     State(state): State<AppState>,
     client: Option<axum::Extension<ClientAddr>>,
@@ -5647,7 +5647,7 @@ pub struct ByUri {
 }
 /// One link's card by its URI, as `POST /v1/resources/lookup` answers for it: a link Pinakes
 /// does not know is a 404 and is not fetched (`POST /v1/resolve` resolves it).
-#[utoipa::path(get,tag="Previews",path="/v1/resources/by-uri",params(ByUri),responses((status=200,body=ResourceDetail),(status=304,description="ETag unchanged"),(status=400,description="Invalid URI"),(status=404,description="Unknown link; nothing is fetched")))]
+#[utoipa::path(get,tag="Previews",path="/v1/resources/by-uri",params(ByUri),responses((status=200,body=ResourceDetail,description="The card"),(status=304,description="ETag unchanged"),(status=400,description="Invalid URI"),(status=404,description="Unknown link; nothing is fetched")))]
 pub async fn by_uri(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -5688,7 +5688,7 @@ fn static_root_id(uri: &str) -> Option<String> {
     let alias = crate::alias::root(uri)?;
     model::identity(&alias.root).ok().map(|(id, _, _)| id)
 }
-#[utoipa::path(post,tag="Previews",path="/v1/resources/lookup",operation_id="lookup_resources",request_body=LookupRequest,responses((status=200,body=Vec<Card>),(status=400,description="Exactly one list of 1–500 IDs or URIs")))]
+#[utoipa::path(post,tag="Previews",path="/v1/resources/lookup",operation_id="lookup_resources",request_body=LookupRequest,responses((status=200,body=Vec<Card>,description="The known cards, in request order"),(status=400,description="Exactly one list of 1–500 IDs or URIs")))]
 pub async fn lookup(
     State(state): State<AppState>,
     Json(body): Json<LookupRequest>,
@@ -5786,7 +5786,7 @@ pub async fn lookup(
     shown(cards.iter_mut(), &state.config);
     Ok(Json(cards))
 }
-#[utoipa::path(post,tag="Previews",path="/v1/resolve",request_body=ResolveRequest,responses((status=200,body=ResourceDetail),(status=202,body=ResourceDetail,description="Queued; poll resource by ID",headers(("Retry-After"=u64,description="Seconds until the next attempt, when it is put off (a missing answer waiting for the fetch that confirms it); absent while the job is queued or running"))),(status=400,description="Unsupported URI, disabled resolver, or a link that carries a credential"),(status=429,description="Preview rate limit"),(status=503,description="The instance's new previews for this hour are taken; nothing was stored",headers(("Retry-After"=u64,description="Seconds until a new preview can be taken")))))]
+#[utoipa::path(post,tag="Previews",path="/v1/resolve",request_body=ResolveRequest,responses((status=200,body=ResourceDetail,description="The card"),(status=202,body=ResourceDetail,description="Queued; poll resource by ID",headers(("Retry-After"=u64,description="Seconds until the next attempt, when it is put off (a missing answer waiting for the fetch that confirms it); absent while the job is queued or running"))),(status=400,description="Unsupported URI, disabled resolver, or a link that carries a credential"),(status=429,description="Preview rate limit"),(status=503,description="The instance's new previews for this hour are taken; nothing was stored",headers(("Retry-After"=u64,description="Seconds until a new preview can be taken")))))]
 pub async fn resolve(
     State(state): State<AppState>,
     ClientAddr(client): ClientAddr,
@@ -5979,7 +5979,7 @@ pub struct OsmLicence {
 fn dump_updated_at(config: &Config) -> Option<DateTime<Utc>> {
     crate::osm_dump::written_at(std::path::Path::new(&config.osm.dump_dir)).map(DateTime::from)
 }
-#[utoipa::path(get,tag="Service",path="/v1/info",responses((status=200,body=Info)),description="The version, what this instance resolves and the limits a client must respect. The same path on admin_listen has the operator detail.")]
+#[utoipa::path(get,tag="Service",path="/v1/info",responses((status=200,body=Info,description="The instance information")),description="The version, what this instance resolves and the limits a client must respect. The same path on admin_listen has the operator detail.")]
 pub async fn info(State(state): State<AppState>) -> Json<Info> {
     let c = &state.config;
     // A provider's attribution shows while its values may show: while a source that writes them
@@ -6324,7 +6324,7 @@ pub fn openapi_snapshot() -> Value {
     examples(&mut doc["paths"], &own);
     doc
 }
-#[utoipa::path(get,tag="Service",path="/v1/openapi.json",responses((status=200,body=Value)))]
+#[utoipa::path(get,tag="Service",path="/v1/openapi.json",responses((status=200,body=Value,description="This document")))]
 async fn openapi(State(state): State<AppState>) -> Json<&'static Value> {
     Json(openapi_document_for(&state.config))
 }
@@ -6670,7 +6670,7 @@ pub struct GroupDetail {
     /// Every member's card, by ID and then member key.
     pub members: Vec<Card>,
 }
-#[utoipa::path(get,tag="Groups",path="/v1/groups/{id}",params(("id"=String,Path)),responses((status=200,body=GroupDetail),(status=400,description="Invalid ID or disabled module"),(status=404,description="Unknown group")))]
+#[utoipa::path(get,tag="Groups",path="/v1/groups/{id}",params(("id"=String,Path)),responses((status=200,body=GroupDetail,description="The group"),(status=400,description="Invalid ID or disabled module"),(status=404,description="Unknown group")))]
 pub async fn group(
     State(state): State<AppState>,
     Path(id): Path<String>,

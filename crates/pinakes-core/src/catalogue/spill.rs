@@ -59,7 +59,7 @@ impl Room {
             .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
     }
     fn free(&self, bytes: u64) {
-        let _ = self.held.fetch_update(
+        let _ = self.held.try_update(
             std::sync::atomic::Ordering::Relaxed,
             std::sync::atomic::Ordering::Relaxed,
             |held| Some(held.saturating_sub(bytes)),

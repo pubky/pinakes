@@ -218,7 +218,7 @@ pub struct IndexLinks {
     pub social_graph: String,
 }
 
-#[utoipa::path(get,tag="Agents",path="/",responses((status=200,body=Index)),description="Where an agent starts: the guide, the skill, the MCP endpoint, the OpenAPI document and nexus-scout for graph questions.")]
+#[utoipa::path(get,tag="Agents",path="/",responses((status=200,body=Index,description="The agent index")),description="Where an agent starts: the guide, the skill, the MCP endpoint, the OpenAPI document and nexus-scout for graph questions.")]
 pub async fn index(
     axum::extract::State(state): axum::extract::State<AppState>,
     headers: HeaderMap,
