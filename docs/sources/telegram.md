@@ -77,6 +77,8 @@ A post is a `SocialMediaPosting`.
   channel's title, for a post without text.
 - `description` is the first 200 characters of the text, with its line breaks.
 - `image` is the post's photo or video still.
+- `post` ([post](../api.md#post)) has the channel's title, name and photo, the text, the time and
+  the post's photos and video stills (the widget gives no video to play). It has no counts.
 
 ### Channels
 

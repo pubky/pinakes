@@ -37,6 +37,7 @@ pub mod music_sources;
 pub mod nexus;
 pub mod osm_dump;
 pub mod podcast_index_api;
+pub mod post;
 pub mod queue;
 pub mod recipes;
 pub mod resolver;

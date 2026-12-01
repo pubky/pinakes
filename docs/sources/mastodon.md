@@ -73,8 +73,14 @@ The card is a `SocialMediaPosting`.
   without text.
 - `description` is the first 200 characters of the text, with its line breaks and paragraphs.
 - A content warning takes the place of the text it hides, in both `name` and `description`.
-- `image` is the first attachment's preview, unless the post is marked sensitive; else the author's
-  avatar.
+- `image` is the first attachment's preview, none when the post is marked sensitive; the author's
+  avatar for a post without attachments.
+- `post` is the post as Mastodon's embed shows it ([post](../api.md#post)): the author (display
+  name, `handle` with its server, static avatar, profile), the text with its links, mentions and
+  hashtags, up to 4 attachments (an image's preview; a video's or GIFV's still with its MP4),
+  favourites, replies and boosts as likes, replies and reposts, the language, the content warning
+  and `sensitive`. A post that quotes another with its author's consent (Mastodon's `quote`,
+  state `accepted`) carries that post as `quoted`. Audio attachments are left out.
 - `embed` is the post's own frame on its server, `https://{server}/@{account}/{id}/embed`
   ([embed](../api.md#embed)). A copy seen through another server has none.
 

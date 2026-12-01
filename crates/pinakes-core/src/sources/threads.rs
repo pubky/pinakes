@@ -128,6 +128,28 @@ pub fn post_card(doc: ResourceMeta, page: &ResourceMeta) -> ResourceMeta {
         by.as_deref(),
     );
     doc.image = page.image.clone();
+    // Threads names a text post's page by its author's picture (a profile picture's address,
+    // `t51.2885-19`): that is the author's avatar, not a photo of the post.
+    let avatar = page
+        .image
+        .as_deref()
+        .is_some_and(|i| i.contains("/t51.2885-19/"));
+    doc.post = Some(social::page_post(
+        "threads",
+        &doc.url,
+        crate::post::Author {
+            name: name.clone().or_else(|| handle.clone()),
+            handle: handle.clone(),
+            avatar: page.image.clone().filter(|_| avatar),
+            url: handle
+                .as_ref()
+                .map(|h| format!("https://www.threads.com/@{}", h.to_ascii_lowercase())),
+            ..Default::default()
+        },
+        page.description.as_deref().unwrap_or_default(),
+        page.image.clone().filter(|_| !avatar),
+        false,
+    ));
     social::fact(&mut doc, "author", handle.map(|h| h.to_ascii_lowercase()));
     social::fact(&mut doc, "author_name", name);
     doc
@@ -256,6 +278,10 @@ impl Source for Threads {
         if doc.source_root.is_none() {
             doc.source_root = target.root();
         }
+        // The post's address is its root, which its own page names.
+        if let (Some(post), Some(root)) = (doc.post.as_mut(), doc.source_root.as_ref()) {
+            post.url = root.clone();
+        }
         Ok(doc)
     }
 }
@@ -346,6 +372,13 @@ mod tests {
             3600,
         );
         let doc = post_card(base, &post);
+        let shown = doc.post.as_ref().unwrap();
+        assert_eq!(shown.network, "threads");
+        assert_eq!(shown.author.handle.as_deref(), Some("threads"));
+        assert!(shown.text.contains("Football season is heating up"));
+        // The page's image is a photo of the post, not its author's picture.
+        assert_eq!(shown.media.len(), 1);
+        assert_eq!(shown.author.avatar, None);
         assert_eq!(doc.type_name, "SocialMediaPosting");
         assert!(doc
             .name

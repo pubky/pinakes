@@ -49,7 +49,10 @@ A link this instance does not know is a 404 there: nobody referenced it, or it h
   `status` is `ok`, `pending`, `missing` (the object is gone upstream), `unreachable` or `error`.
   `embed` is the frame that shows the link as its own site does (a player, a post, a map): load
   its `src` in a sandboxed iframe sized by `height` or `aspect`; `null` when there is none. Each
-  `also_on` link carries its own.
+  `also_on` link carries its own. A social post's card (X, Mastodon, Bluesky, Instagram, Threads,
+  Telegram) has `post`: the post as its network shows it (author, text with its links as UTF-16
+  `entities`, photos and videos on the network's servers, the quoted post, counts), `null` on
+  other cards and on a post gone or refused.
 - **Referenced links.** Search lists links someone tagged, replied to, embedded or added to a
   collection on Pubky. When the host has catalogues on, it also lists the cards of open
   catalogues (Wikidata, MusicBrainz, OpenStreetMap and others: `labels` and `from` set,

@@ -89,6 +89,9 @@ and the caption (`Name on Instagram: "caption"`).
 - `description` is the first 200 characters of the caption, with its line breaks; without a
   caption, of the page's description.
 - `image` is the page's image.
+- `post` ([post](../api.md#post)) has the author's name, the handle when the page's own address
+  names it (`/{name}/p/{code}/`), the caption and the page's image as its photo (a reel's as its
+  video's still, with no video to play). It has no time or counts.
 - `embed` is Instagram's own frame for the post, from the link alone ([embed](../api.md#embed)):
   `https://www.instagram.com/p/{code}/embed/captioned/` for a post,
   `https://www.instagram.com/reel/{code}/embed/captioned/` for a reel (one read from `/tv/{code}/`
