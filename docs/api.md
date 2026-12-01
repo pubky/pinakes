@@ -529,7 +529,8 @@ once.
 without loading anything from the network before the user asks for it. Sources fill it from what
 they read: X, Mastodon and Bluesky from their APIs (author, avatar, text with its links, photos,
 videos, the quoted post, counts), Instagram, Threads and Telegram from their pages (author, text,
-the page's image). Other social sources give no `post`.
+the page's image; on Instagram the author's picture and the photos at their own size when the page
+carries the post's data). Other social sources give no `post`.
 
 ```json
 "post": {"network": "x", "url": "https://x.com/nasa/status/2039473910987534599",
@@ -554,7 +555,7 @@ the page's image). Other social sources give no `post`.
 | `text` | The post's text, plain, with its line breaks. Links show as the network shows them (X's shortened `display_url`, with `…`), mentions and hashtags as written. At most 1,500 bytes; a longer text ends with `…`. |
 | `entities` | Where `text` holds a link, mention or hashtag (an X cashtag counts as a hashtag): `[{kind, start, end, href}]`, `kind` one of `url`, `mention`, `hashtag`. `start` and `end` are UTF-16 offsets into `text` (as JavaScript strings count), in order and never overlapping. Absent when there is none. |
 | `published` | RFC 3339 with its time, or `null` when the read gives none (an X post read from oEmbed whose ID carries no time, an Instagram or Threads page) |
-| `media` | Photos and videos in order, at most 4: `{kind, url, width?, height?, alt?, poster?, video_url?, video_type?}`. `kind` is `photo`, `video` or `gif`. `url` is always an image: the photo, or a video's or GIF's still (repeated as `poster`). `video_url` is the video itself, to play only after a press: an MP4 (`video_type` `video/mp4`; on X the best one of at most 720p) or an HLS playlist on Bluesky (`application/x-mpegURL`). A video without `video_url` (Instagram, Telegram) has only its still. `width` and `height` are the original's pixels (Bluesky: its aspect ratio). `[]` when there is none. |
+| `media` | Photos and videos in order, at most 4: `{kind, url, width?, height?, alt?, poster?, video_url?, video_type?}`. `kind` is `photo`, `video` or `gif`. `url` is always an image: the photo, or a video's or GIF's still (repeated as `poster`). `video_url` is the video itself, to play only after a press: an MP4 (`video_type` `video/mp4`; on X the best one of at most 720p) or an HLS playlist on Bluesky (`application/x-mpegURL`). A video without `video_url` (Instagram, Telegram) has only its still. `width` and `height` are the original's pixels (Bluesky: its aspect ratio; Instagram: a photo's are the named image's). `[]` when there is none. |
 | `quoted` | The post it quotes, in the same shape without a `quoted` of its own (text up to 600 bytes), or `null`. A quote Mastodon's author has not accepted, and a Bluesky post that is gone, blocked or hidden from logged-out viewers, is `null`. |
 | `counts` | `{likes?, replies?, reposts?, read_at}`: the counts when the card was read (`read_at`); they refresh with the card. `null` when the read gave none. A change of counts alone is no [change](#changes) of the card, and the card's history keeps no `counts` and no `quoted`: the quoted post is another author's words, gone from the card at its next read once that post is deleted. |
 | `language` | The post's language (BCP 47), when the network names one |
@@ -567,10 +568,10 @@ Telegram's CDNs). Pinakes fetches none of them and proxies none; a client that m
 network before a press fetches them through its own server. Every URL is an `https` or `http`
 link on a named host, at most 2,048 bytes; `video_url` is `https`.
 
-The older fields stay as they were for older clients: `name` and `description` are the start of
-the text, `image` is the first photo or video still (none when the media is sensitive; the
-author's avatar on a Mastodon or Bluesky post without media), and the facts (`author`,
-`author_name`, `published`, the counts) stay.
+The older fields stay as they were for older clients: `name` and `description` are the start of the
+text, `image` is the first photo or video still (none when the media is sensitive; the author's
+avatar on a Mastodon or Bluesky post without media; on Instagram the page's image), and the facts
+(`author`, `author_name`, `published`, the counts) stay.
 
 `post` follows the [social content](design.md#social-content) rules: a post found gone keeps
 nothing (its card has no `post`), a blocked card has none, and a Bluesky author hidden from

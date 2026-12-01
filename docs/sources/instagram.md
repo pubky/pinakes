@@ -47,10 +47,11 @@ Not read here: stories, `/explore/` pages, sign-in pages, a profile's sub-pages 
 
 ## What it fetches
 
-One request per read, for the root's page. A 404 or 410 is `missing`. Any status that is neither
-listed here nor a refusal is an error, and the read is retried. A 429 waits at least the time its
-`Retry-After` header names (up to an hour), or 5 minutes when it names none. A 408 or a server
-error waits at least a minute.
+One request per read, for the root's page. The author's picture and the photos are named by their
+addresses on Instagram's CDN; Pinakes fetches none of them. A 404 or 410 is `missing`. Any status
+that is neither listed here nor a refusal is an error, and the read is retried. A 429 waits at least
+the time its `Retry-After` header names (up to an hour), or 5 minutes when it names none. A 408 or a
+server error waits at least a minute.
 
 Instagram answers a removed or private post, and a reel that does not exist, with status 200 and a
 page without the object's tags. That answer gives the plain card (below), not `missing`.
@@ -89,9 +90,18 @@ and the caption (`Name on Instagram: "caption"`).
 - `description` is the first 200 characters of the caption, with its line breaks; without a
   caption, of the page's description.
 - `image` is the page's image.
-- `post` ([post](../api.md#post)) has the author's name, the handle when the page's own address
-  names it (`/{name}/p/{code}/`), the caption and the page's image as its photo (a reel's as its
-  video's still, with no video to play). It has no time or counts.
+- `post` ([post](../api.md#post)) has the author's name, the handle (from the page's own address,
+  `/{name}/p/{code}/`, else from the post's data below), and the caption. When the page also
+  carries the post's data for its own script (`xig_polaris_media`), `post` takes from it the
+  author's picture (`avatar`) and the photos (a carousel's in order, at most 4). Each photo is the
+  largest uncropped image Instagram offers up to 1080 pixels wide (else the narrowest one above),
+  with its `width` and `height`: the sizes Instagram names, or worked out from the original's size
+  and the size in the image's address the way Instagram scales it. An image whose size can't be
+  known is not taken, and a photo with no other image is left out. A video's still (a reel, a
+  video in a post) has the video's `width` and `height` when the data names them, and no video to
+  play. Without that data, or when no photo is left, the photo is the page's image, a square
+  thumbnail of no stated size, and without the data `avatar` is `null`.
+  It has no time or counts.
 - `embed` is Instagram's own frame for the post, from the link alone ([embed](../api.md#embed)):
   `https://www.instagram.com/p/{code}/embed/captioned/` for a post,
   `https://www.instagram.com/reel/{code}/embed/captioned/` for a reel (one read from `/tv/{code}/`
