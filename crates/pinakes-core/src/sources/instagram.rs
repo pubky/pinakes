@@ -278,12 +278,13 @@ fn transform(url: &str) -> String {
         .unwrap_or_default()
 }
 
-/// The size of the image Instagram's CDN serves for an original of `(w, h)` under `transform`,
-/// as the sizes it names in other answers show (the Threads pages' candidates in the test
-/// fixtures carry their `width` and `height`): no size is the original; `p{n}x{n}` on a portrait
-/// or square original makes its width n; an uncropped `s{w}x{h}` on a square or landscape one
-/// fits it in that box; never larger than the original, sides rounded half up. None for a crop
-/// and for a size seen on no such original.
+/// The size of the image Instagram's CDN serves for a photo whose original is `(w, h)` under
+/// `transform`, as the sizes it names in other answers show (the Threads pages' candidates in the
+/// test fixtures carry their `width` and `height`): no size is the original; `p{n}x{n}` on a
+/// portrait or square original makes its width n; an uncropped `s{w}x{h}` on a square or
+/// landscape one fits it in that box; never larger than the original, sides rounded half up.
+/// None for a crop and for a size seen on no such original. A video's still may be smaller than
+/// this says (its original is the video's): it only orders a video's stills.
 fn served_size(transform: &str, (w, h): (u64, u64)) -> Option<(u64, u64)> {
     let tokens: Vec<&str> = transform.split('_').collect();
     // A crop, or a size this does not read (past the cap), is no known size.
@@ -886,7 +887,10 @@ mod tests {
                 _ => {}
             }
         }
-        let (mut checked, mut shapes) = (0, std::collections::BTreeSet::new());
+        let (mut rules, mut shapes) = (
+            std::collections::BTreeMap::<&str, usize>::new(),
+            std::collections::BTreeSet::new(),
+        );
         for file in ["post-Der1HO7miy_.html.gz", "profile-threads.html.gz"] {
             let body = crate::sources::fixture::read("threads", file);
             let html = crate::resolver::html::document(&String::from_utf8_lossy(&body)).unwrap();
@@ -909,17 +913,27 @@ mod tests {
                     for c in candidates {
                         let url = c["url"].as_str().unwrap();
                         let named = (c["width"].as_u64().unwrap(), c["height"].as_u64().unwrap());
-                        if let Some(size) = served_size(&transform(url), original) {
-                            assert_eq!(size, named, "{file} {original:?} {}", transform(url));
-                            checked += 1;
-                            shapes.insert(original.0.cmp(&original.1));
+                        let stp = transform(url);
+                        if stp.split('_').any(cropped) {
+                            continue;
                         }
+                        // Every uncropped photo of these pages is of a size this knows.
+                        let size = served_size(&stp, original);
+                        assert_eq!(size, Some(named), "{file} {original:?} {stp}");
+                        let rule = ['p', 's']
+                            .into_iter()
+                            .find(|l| stp.split('_').any(|t| sized(t, *l).is_some()))
+                            .map_or("none", |l| if l == 'p' { "p" } else { "s" });
+                        *rules.entry(rule).or_default() += 1;
+                        shapes.insert(original.0.cmp(&original.1));
                     }
                 }
             }
         }
-        // Portrait, square and landscape originals, under `p`, `s` and no size.
-        assert!(checked >= 20, "{checked}");
+        // Each rule (`p`, `s`, no size) on several candidates, over portrait, square and
+        // landscape originals.
+        assert_eq!(rules.len(), 3, "{rules:?}");
+        assert!(rules.values().all(|n| *n >= 5), "{rules:?}");
         assert_eq!(shapes.len(), 3, "{shapes:?}");
     }
 

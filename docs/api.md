@@ -568,10 +568,10 @@ Telegram's CDNs). Pinakes fetches none of them and proxies none; a client that m
 network before a press fetches them through its own server. Every URL is an `https` or `http`
 link on a named host, at most 2,048 bytes; `video_url` is `https`.
 
-The older fields stay as they were for older clients: `name` and `description` are the start of
-the text, `image` is the first photo or video still (none when the media is sensitive; the
-author's avatar on a Mastodon or Bluesky post without media), and the facts (`author`,
-`author_name`, `published`, the counts) stay.
+The older fields stay as they were for older clients: `name` and `description` are the start of the
+text, `image` is the first photo or video still (none when the media is sensitive; the author's
+avatar on a Mastodon or Bluesky post without media; on Instagram the page's image), and the facts
+(`author`, `author_name`, `published`, the counts) stay.
 
 `post` follows the [social content](design.md#social-content) rules: a post found gone keeps
 nothing (its card has no `post`), a blocked card has none, and a Bluesky author hidden from

@@ -96,9 +96,11 @@ and the caption (`Name on Instagram: "caption"`).
   author's picture (`avatar`) and the photos (a carousel's in order, at most 4). Each photo is the
   largest uncropped image Instagram offers up to 1080 pixels wide (else the narrowest one above),
   with its `width` and `height`: the sizes Instagram names, or worked out from the original's size
-  and the size in the image's address the way Instagram scales it. A video's still (a reel, a
-  video in a post) has the video's `width` and `height`, and no video to play. Without that data
-  the photo is the page's image, a square thumbnail of no stated size, and `avatar` is `null`.
+  and the size in the image's address the way Instagram scales it. An image whose size can't be
+  known is not taken, and a photo with no other image is left out. A video's still (a reel, a
+  video in a post) has the video's `width` and `height` when the data names them, and no video to
+  play. Without that data, or when no photo is left, the photo is the page's image, a square
+  thumbnail of no stated size, and without the data `avatar` is `null`.
   It has no time or counts.
 - `embed` is Instagram's own frame for the post, from the link alone ([embed](../api.md#embed)):
   `https://www.instagram.com/p/{code}/embed/captioned/` for a post,
