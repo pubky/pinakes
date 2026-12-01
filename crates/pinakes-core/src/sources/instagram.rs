@@ -122,14 +122,16 @@ pub struct PageData {
     pub avatar: Option<String>,
     /// The author's name on Instagram (`username`).
     pub handle: Option<String>,
-    /// The post's photos (a carousel's in order) or its video's still, each at the largest
-    /// uncropped size up to [`IMAGE_BOX`] with its pixels.
+    /// The post's photos (a carousel's in order) or its video's still, each the uncropped image
+    /// [`best_image`] picks.
     pub media: Vec<Media>,
 }
 
-/// The longest side of the image a photo is named by: the largest uncropped size Instagram
-/// offers up to it (its embed shows 1080 at most), so a client is not sent the original.
-const IMAGE_BOX: u64 = 1080;
+/// The widest image a photo is named by: the largest uncropped one Instagram offers up to this
+/// width (its feed's), so a client is not sent the original.
+const IMAGE_WIDTH: u64 = 1080;
+/// The largest side an original's or an image's size is believed at, as `Media::bounded` keeps.
+const SIZE_CAP: u64 = 100_000;
 /// How deep the page's data is searched for the post.
 const DATA_DEPTH: usize = 64;
 
@@ -193,33 +195,35 @@ fn of_post(post: &Value) -> PageData {
     }
 }
 
-/// One photo, or one video's still (`media_type` 2), at its best size ([`best_image`]).
+/// One photo with its image's size, or one video's still (`media_type` 2) with the video's size
+/// (`original_width`, `original_height`; its still may be smaller), at [`best_image`]'s pick.
 fn one_media(item: &Value) -> Option<Media> {
-    let positive = |v: &Value| v.as_u64().filter(|n| *n > 0);
+    let positive = |v: &Value| v.as_u64().filter(|n| (1..=SIZE_CAP).contains(n));
     let original = positive(&item["original_width"]).zip(positive(&item["original_height"]));
-    let (url, (width, height)) =
-        best_image(item["image_versions2"]["candidates"].as_array()?, original)?;
+    let video = item["media_type"].as_u64() == Some(2)
+        || item
+            .get("video_versions")
+            .is_some_and(|v| v.as_array().is_some_and(|v| !v.is_empty()));
+    let (url, image) = best_image(item["image_versions2"]["candidates"].as_array()?, original)?;
+    let (width, height) = match (video, original) {
+        (true, Some(original)) => original,
+        _ => image,
+    };
     let size = (u32::try_from(width).ok(), u32::try_from(height).ok());
     let alt = item["accessibility_caption"]
         .as_str()
         .map(str::trim)
         .filter(|a| !a.is_empty())
         .map(str::to_owned);
-    let video = item["media_type"].as_u64() == Some(2)
-        || item
-            .get("video_versions")
-            .is_some_and(|v| v.as_array().is_some_and(|v| !v.is_empty()));
     Some(match video {
         true => Media::video(MediaKind::Video, url, None, "", size, alt),
         false => Media::photo(url, size.0, size.1, alt),
     })
 }
 
-/// The largest uncropped image of `candidates` whose longest side is at most [`IMAGE_BOX`] (else
-/// the smallest one above it), with its pixels: the candidate's own `width` and `height` when it
-/// names them, else its size from the original's (`original`) and the transform in its `stp`
-/// parameter: none is the original, `p{w}x{h}` the original scaled down to fit that box. A
-/// cropped one (`c{x}.{y}.{w}.{h}`, the square thumbnail) and one of an unknown size are skipped.
+/// The largest uncropped image of `candidates` at most [`IMAGE_WIDTH`] wide (else the narrowest
+/// one above it), with its pixels: the candidate's own `width` and `height` when it names them,
+/// else [`served_size`] from the original's (`original`). One of no known size is skipped.
 fn best_image(candidates: &[Value], original: Option<(u64, u64)>) -> Option<(String, (u64, u64))> {
     let mut fits: Option<(String, (u64, u64))> = None;
     let mut above: Option<(String, (u64, u64))> = None;
@@ -230,48 +234,28 @@ fn best_image(candidates: &[Value], original: Option<(u64, u64)>) -> Option<(Str
         else {
             continue;
         };
-        let transform = url::Url::parse(url)
-            .ok()
-            .and_then(|u| {
-                u.query_pairs()
-                    .find(|(k, _)| k == "stp")
-                    .map(|(_, v)| v.into_owned())
-            })
-            .unwrap_or_default();
-        let tokens: Vec<&str> = transform.split('_').collect();
-        if tokens.iter().any(|t| cropped(t)) {
+        let transform = transform(url);
+        if transform.split('_').any(cropped) {
             continue;
         }
         let named = candidate["width"]
             .as_u64()
-            .filter(|w| *w > 0)
-            .zip(candidate["height"].as_u64().filter(|h| *h > 0));
-        let size = match named {
-            Some(size) => size,
-            None => {
-                let Some(original) = original else { continue };
-                let boxes: Vec<(u64, u64)> = tokens.iter().filter_map(|t| sized(t, 'p')).collect();
-                if tokens.iter().any(|t| sized(t, 's').is_some()) || boxes.len() > 1 {
-                    continue;
-                }
-                match boxes.first() {
-                    Some(&within) => fit(original, within),
-                    None => original,
-                }
-            }
+            .filter(|w| (1..=SIZE_CAP).contains(w))
+            .zip(
+                candidate["height"]
+                    .as_u64()
+                    .filter(|h| (1..=SIZE_CAP).contains(h)),
+            );
+        let Some(size) = named.or_else(|| served_size(&transform, original?)) else {
+            continue;
         };
-        let longest = size.0.max(size.1);
-        let slot = if longest <= IMAGE_BOX {
-            &mut fits
-        } else {
-            &mut above
-        };
-        let better = slot.as_ref().is_none_or(|(_, (w, h))| {
-            let held = (*w).max(*h);
-            if longest <= IMAGE_BOX {
-                longest > held
+        let narrow = size.0 <= IMAGE_WIDTH;
+        let slot = if narrow { &mut fits } else { &mut above };
+        let better = slot.as_ref().is_none_or(|(_, held)| {
+            if narrow {
+                size.0 > held.0
             } else {
-                longest < held
+                size.0 < held.0
             }
         });
         if better {
@@ -281,6 +265,65 @@ fn best_image(candidates: &[Value], original: Option<(u64, u64)>) -> Option<(Str
     fits.or(above)
 }
 
+/// The `stp` parameter of an image's address on Instagram's CDN: how it was made from the
+/// original (`dst-jpg_e35_p1080x1080_tt6`); empty for none.
+fn transform(url: &str) -> String {
+    url::Url::parse(url)
+        .ok()
+        .and_then(|u| {
+            u.query_pairs()
+                .find(|(k, _)| k == "stp")
+                .map(|(_, v)| v.into_owned())
+        })
+        .unwrap_or_default()
+}
+
+/// The size of the image Instagram's CDN serves for an original of `(w, h)` under `transform`,
+/// as the sizes it names in other answers show (the Threads pages' candidates in the test
+/// fixtures carry their `width` and `height`): no size is the original; `p{n}x{n}` on a portrait
+/// or square original makes its width n; an uncropped `s{w}x{h}` on a square or landscape one
+/// fits it in that box; never larger than the original, sides rounded half up. None for a crop
+/// and for a size seen on no such original.
+fn served_size(transform: &str, (w, h): (u64, u64)) -> Option<(u64, u64)> {
+    let tokens: Vec<&str> = transform.split('_').collect();
+    // A crop, or a size this does not read (past the cap), is no known size.
+    let size_like = |t: &str| {
+        t.strip_prefix(['p', 's'])
+            .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()))
+    };
+    if tokens
+        .iter()
+        .any(|t| cropped(t) || (size_like(t) && sized(t, 'p').or_else(|| sized(t, 's')).is_none()))
+    {
+        return None;
+    }
+    let sizes: Vec<((u64, u64), char)> = tokens
+        .iter()
+        .filter_map(|t| {
+            sized(t, 'p')
+                .map(|b| (b, 'p'))
+                .or_else(|| sized(t, 's').map(|b| (b, 's')))
+        })
+        .collect();
+    let round = |n: u64, d: u64| ((n * 2 + d) / (d * 2)).max(1);
+    match sizes.as_slice() {
+        [] => Some((w, h)),
+        [((bw, _), 'p')] if w <= h => Some(if w <= *bw {
+            (w, h)
+        } else {
+            (*bw, round(h * bw, w))
+        }),
+        [((bw, bh), 's')] if w >= h => Some(if w <= *bw && h <= *bh {
+            (w, h)
+        } else if w * bh >= h * bw {
+            (*bw, round(h * bw, w))
+        } else {
+            (round(w * bh, h), *bh)
+        }),
+        _ => None,
+    }
+}
+
 /// A crop in an `stp` transform: `c` and four numbers (`c0.288.2368.2368a`).
 fn cropped(token: &str) -> bool {
     token
@@ -288,24 +331,11 @@ fn cropped(token: &str) -> bool {
         .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_digit()) && rest.contains('.'))
 }
 
-/// A size in an `stp` transform with its letter: `p1080x1080` (fit within), `s640x640`.
+/// A size in an `stp` transform with its letter: `p1080x1080`, `s640x640`.
 fn sized(token: &str, letter: char) -> Option<(u64, u64)> {
     let (w, h) = token.strip_prefix(letter)?.split_once('x')?;
-    let parse = |n: &str| n.parse::<u64>().ok().filter(|n| *n > 0);
+    let parse = |n: &str| n.parse::<u64>().ok().filter(|n| (1..=SIZE_CAP).contains(n));
     Some((parse(w)?, parse(h)?))
-}
-
-/// `size` scaled down to fit within `within`, its aspect kept (never scaled up).
-fn fit((w, h): (u64, u64), (bw, bh): (u64, u64)) -> (u64, u64) {
-    if w <= bw && h <= bh {
-        return (w, h);
-    }
-    let round = |n: u64, d: u64| ((n * 2 + d) / (d * 2)).max(1);
-    if w * bh >= h * bw {
-        (bw, round(h * bw, w))
-    } else {
-        (round(w * bh, h), bh)
-    }
 }
 
 /// The card of a profile from its page's tags (`Name (@name) • Instagram photos and videos`,
@@ -713,15 +743,15 @@ mod tests {
         assert_eq!(post.media[0].video_url, None);
         assert_eq!(
             (post.media[0].width, post.media[0].height),
-            (Some(869), Some(1080))
+            (Some(1080), Some(1343))
         );
         assert_eq!(post.media[0].poster.as_ref(), Some(&post.media[0].url));
     }
 
     /// A public post's page carries the post's data for its own script: the card's `post` takes
-    /// the author's picture and the photo at its own aspect (the 4:5 original scaled to fit
-    /// 1080, not the square thumbnail of `og:image`), with its description. The card's `image`
-    /// stays the page's image.
+    /// the author's picture and the photo at its own aspect (the 2368x2944 original at 1080 wide,
+    /// not the square thumbnail of `og:image`), with its description. The card's `image` stays
+    /// the page's image.
     #[test]
     fn a_post_page_gives_the_avatar_and_the_photo_at_its_size() {
         let target = Target::Post("Df_H64Tul-0".into());
@@ -750,7 +780,7 @@ mod tests {
             "{}",
             photo.url
         );
-        assert_eq!((photo.width, photo.height), (Some(869), Some(1080)));
+        assert_eq!((photo.width, photo.height), (Some(1080), Some(1343)));
         assert_eq!(
             photo.alt.as_deref(),
             Some("Max Verstappen giving George Russell the middle finger during FP3")
@@ -784,53 +814,123 @@ mod tests {
         serde_json::json!({"url": format!("https://scontent.cdninstagram.com/v/a.jpg?stp={stp}&oh=1")})
     }
 
-    /// The image a photo is named by: the largest uncropped size up to 1080 with its pixels,
-    /// from the candidate's own size or from the original's and its `stp` box.
+    /// The image a photo is named by: the largest uncropped one up to 1080 wide with its pixels,
+    /// from the candidate's own size or from the original's and its `stp` size.
     #[test]
-    fn the_largest_uncropped_image_up_to_1080() {
-        let all = [
+    fn the_largest_uncropped_image_up_to_1080_wide() {
+        let portrait = [
             candidate("dst-jpg_e35_tt6"),
             candidate("dst-jpg_e35_p1080x1080_tt6"),
             candidate("dst-jpg_e35_p640x640_sh2.08_tt6"),
             candidate("c0.288.2368.2368a_dst-jpg_e35_s1080x1080_tt6"),
         ];
         let size = |c: &[Value], original| best_image(c, original).map(|(_, size)| size);
-        assert_eq!(size(&all, Some((2368, 2944))), Some((869, 1080)));
-        // A landscape original fits by its width.
-        assert_eq!(size(&all, Some((3000, 2000))), Some((1080, 720)));
-        // An original smaller than every box is itself the largest that fits.
-        let (url, got) = best_image(&all, Some((800, 1000))).unwrap();
+        assert_eq!(size(&portrait, Some((2368, 2944))), Some((1080, 1343)));
+        // A landscape or square original is sized by its box (`s`); a portrait size (`p`) is
+        // seen on none, so it is not guessed.
+        let landscape = [
+            candidate("dst-jpg_e35_tt6"),
+            candidate("dst-jpg_e35_p1080x1080_tt6"),
+            candidate("dst-jpg_e35_s1080x1080_sh2.08_tt6"),
+            candidate("dst-jpg_e35_s640x640_sh2.08_tt6"),
+        ];
+        let (url, got) = best_image(&landscape, Some((3000, 2000))).unwrap();
+        assert!(url.contains("s1080x1080"), "{url}");
+        assert_eq!(got, (1080, 720));
+        assert_eq!(size(&landscape, Some((2160, 2160))), Some((1080, 1080)));
+        // An original narrower than every size is itself the largest that fits (the first of
+        // equal ones).
+        let (url, got) = best_image(&portrait, Some((800, 1000))).unwrap();
         assert!(url.contains("stp=dst-jpg_e35_tt6"), "{url}");
         assert_eq!(got, (800, 1000));
-        // Only the original above 1080: it, at its size.
-        assert_eq!(size(&all[..1], Some((2368, 2944))), Some((2368, 2944)));
+        // Only the original, wider than 1080: it, at its size.
+        assert_eq!(size(&portrait[..1], Some((2368, 2944))), Some((2368, 2944)));
         // Without the original's size only a candidate naming its own size counts.
-        assert_eq!(size(&all, None), None);
+        assert_eq!(size(&portrait, None), None);
         let named = [
             serde_json::json!({"url": "https://scontent.cdninstagram.com/a.jpg", "width": 1440, "height": 1800}),
-            serde_json::json!({"url": "https://scontent.cdninstagram.com/b.jpg", "width": 864, "height": 1080}),
+            serde_json::json!({"url": "https://scontent.cdninstagram.com/b.jpg", "width": 1080, "height": 1350}),
             serde_json::json!({"url": "https://scontent.cdninstagram.com/c.jpg", "width": 640, "height": 800}),
         ];
         let (url, got) = best_image(&named, None).unwrap();
         assert_eq!(
             (url.as_str(), got),
-            ("https://scontent.cdninstagram.com/b.jpg", (864, 1080))
+            ("https://scontent.cdninstagram.com/b.jpg", (1080, 1350))
         );
-        // Crops, a square size (`s640x640`) of unknown aspect and non-https links are skipped.
+        // Crops, a box size (`s`) on a portrait, a size past the cap and non-https links are
+        // skipped.
         let skipped = [
             candidate("c0.288.2368.2368a_dst-jpg_e35_s640x640_tt6"),
             candidate("dst-jpg_e35_s640x640_tt6"),
+            candidate("dst-jpg_e35_p1080x99999999999_tt6"),
             serde_json::json!({"url": "http://scontent.cdninstagram.com/a.jpg?stp=dst-jpg_e35_tt6"}),
         ];
         assert_eq!(size(&skipped, Some((2368, 2944))), None);
     }
 
-    /// A carousel's items, in order, each at its own size; a video's still is a video.
+    /// The sizes worked out from an original's size and an `stp` transform are the ones
+    /// Instagram's CDN names: every uncropped photo candidate in the recorded Threads pages
+    /// (same CDN, same transforms, each with its `width` and `height`) of a size
+    /// [`served_size`] knows.
+    #[test]
+    fn served_sizes_match_the_sizes_the_cdn_names() {
+        fn photos<'a>(v: &'a Value, out: &mut Vec<&'a Value>) {
+            match v {
+                Value::Object(map) => {
+                    if map.contains_key("image_versions2") && map.contains_key("original_width") {
+                        out.push(v);
+                    }
+                    map.values().for_each(|v| photos(v, out));
+                }
+                Value::Array(items) => items.iter().for_each(|v| photos(v, out)),
+                _ => {}
+            }
+        }
+        let (mut checked, mut shapes) = (0, std::collections::BTreeSet::new());
+        for file in ["post-Der1HO7miy_.html.gz", "profile-threads.html.gz"] {
+            let body = crate::sources::fixture::read("threads", file);
+            let html = crate::resolver::html::document(&String::from_utf8_lossy(&body)).unwrap();
+            let selector = scraper::Selector::parse(r#"script[type="application/json"]"#).unwrap();
+            for script in html.select(&selector) {
+                let Ok(value) = serde_json::from_str::<Value>(&script.text().collect::<String>())
+                else {
+                    continue;
+                };
+                let mut items = Vec::new();
+                photos(&value, &mut items);
+                for item in items.into_iter().filter(|i| i["media_type"] == 1) {
+                    let original = (
+                        item["original_width"].as_u64().unwrap(),
+                        item["original_height"].as_u64().unwrap(),
+                    );
+                    let Some(candidates) = item["image_versions2"]["candidates"].as_array() else {
+                        continue;
+                    };
+                    for c in candidates {
+                        let url = c["url"].as_str().unwrap();
+                        let named = (c["width"].as_u64().unwrap(), c["height"].as_u64().unwrap());
+                        if let Some(size) = served_size(&transform(url), original) {
+                            assert_eq!(size, named, "{file} {original:?} {}", transform(url));
+                            checked += 1;
+                            shapes.insert(original.0.cmp(&original.1));
+                        }
+                    }
+                }
+            }
+        }
+        // Portrait, square and landscape originals, under `p`, `s` and no size.
+        assert!(checked >= 20, "{checked}");
+        assert_eq!(shapes.len(), 3, "{shapes:?}");
+    }
+
+    /// A carousel's items, in order, each at its own size; a video's still is a video with the
+    /// video's size.
     #[test]
     fn a_carousel_and_a_video() {
         let item = |media_type: u64, w: u64, h: u64| {
             serde_json::json!({"media_type": media_type, "original_width": w, "original_height": h,
-                "image_versions2": {"candidates": [candidate("dst-jpg_e35_p1080x1080_tt6")]}})
+                "image_versions2": {"candidates": [candidate("dst-jpg_e35_p1080x1080_tt6"),
+                    candidate("dst-jpg_e35_s1080x1080_tt6")]}})
         };
         let post = serde_json::json!({"data": {"xig_polaris_media": {"code": "Df_H64Tul-0",
             "carousel_media": [item(1, 1080, 1080), item(2, 1080, 1920), item(1, 1440, 1080)],
@@ -848,17 +948,30 @@ mod tests {
             got,
             [
                 (MediaKind::Photo, Some(1080), Some(1080), false),
-                (MediaKind::Video, Some(608), Some(1080), true),
+                (MediaKind::Video, Some(1080), Some(1920), true),
                 (MediaKind::Photo, Some(1080), Some(810), false),
             ]
         );
-        // A page whose script holds the post's data reads it whatever wraps it.
+        // A page whose script holds the post's data reads it whatever wraps it, and a second
+        // post with its own images in the same script is that post's data, not this one's.
+        let other = serde_json::json!({"code": "Df7nsQbyvyF", "media_type": 1,
+            "original_width": 2160, "original_height": 2700,
+            "image_versions2": {"candidates": [candidate("dst-jpg_e35_p640x640_tt6")]},
+            "user": {"username": "other", "profile_pic_url": "https://scontent.cdninstagram.com/b.jpg"}});
+        let both = serde_json::json!([other, post]);
         let html = crate::resolver::html::document(&format!(
-            r#"<html><head><script type="application/json" data-sjs>{post}</script></head></html>"#
+            r#"<html><head><script type="application/json" data-sjs>{both}</script></head></html>"#
         ))
         .unwrap();
         assert_eq!(page_data(&html, "Df_H64Tul-0"), page);
-        assert_eq!(page_data(&html, "Df7nsQbyvyF"), PageData::default());
+        let theirs = page_data(&html, "Df7nsQbyvyF");
+        assert_eq!(theirs.handle.as_deref(), Some("other"));
+        assert_eq!(theirs.media.len(), 1);
+        assert_eq!(
+            (theirs.media[0].width, theirs.media[0].height),
+            (Some(640), Some(800))
+        );
+        assert_eq!(page_data(&html, "AAAAAAAAAAA"), PageData::default());
     }
 
     /// A page without the post's tags (a removed or private post answers so, as does a reel that
@@ -929,7 +1042,7 @@ mod tests {
         assert!(post.author.avatar.is_some());
         assert_eq!(
             (post.media[0].width, post.media[0].height),
-            (Some(869), Some(1080))
+            (Some(1080), Some(1343))
         );
     }
 
