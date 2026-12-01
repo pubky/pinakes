@@ -19,11 +19,11 @@
           "embed": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Embed",
                 "description": "The frame that shows this link (docs/api.md, Embed), as on a card: from the link itself,\nelse, for a tagged member, the one its own card stores. Null when there is none."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -114,11 +114,11 @@
           "because": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Because",
                 "description": "On a `related` search row only: why it is listed, from what its rank counted."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -144,11 +144,11 @@
           "embed": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Embed",
                 "description": "The frame a client may load, sandboxed, to show the link as its own site does\n(docs/api.md, Embed): a service's player, a social post, a map, slides. From the link\nitself for the services Pinakes knows, else from the page's oEmbed answer or its own player\ntags. Null when there is none, and on a card whose link is gone (`missing`)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -172,10 +172,10 @@
           "group": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/GroupRef"
               },
               {
-                "$ref": "#/components/schemas/GroupRef"
+                "type": "null"
               }
             ]
           },
@@ -218,11 +218,11 @@
           "occurrence": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/OccurrenceKey",
                 "description": "For a calendar occurrence: which feed instance this card is."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -236,10 +236,10 @@
           "point": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Point"
               },
               {
-                "$ref": "#/components/schemas/Point"
+                "type": "null"
               }
             ]
           },
@@ -270,11 +270,11 @@
           "stream": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Stream",
                 "description": "Audio a client can play with one player for every kind: a podcast episode's enclosure,\nor a recording's public preview (`preview: true`). Only public, direct links, never\nsigned, expiring or behind a login (docs/api.md, Stream). Absent when the card has none."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -667,10 +667,10 @@
           "organizer": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/OrganizerRef"
               },
               {
-                "$ref": "#/components/schemas/OrganizerRef"
+                "type": "null"
               }
             ]
           },
@@ -714,10 +714,10 @@
           "venue": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/VenueRef"
               },
               {
-                "$ref": "#/components/schemas/VenueRef"
+                "type": "null"
               }
             ]
           }
@@ -838,11 +838,11 @@
           "stream": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Stream",
                 "description": "Its enclosure, when public and direct (`Stream`); null when the item has none Pinakes\nwould hand to a player."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -1620,11 +1620,11 @@
           "point": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Point",
                 "description": "Null for cached missing objects."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -1994,10 +1994,10 @@
           "facets": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Facets"
               },
               {
-                "$ref": "#/components/schemas/Facets"
+                "type": "null"
               }
             ]
           },
@@ -2128,7 +2128,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "The agent index"
           }
         },
         "tags": [
@@ -2262,7 +2262,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "A page of changes"
           },
           "400": {
             "description": "Invalid IDs or since"
@@ -2383,7 +2383,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "The group"
           },
           "400": {
             "description": "Invalid ID or disabled module"
@@ -2410,7 +2410,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "The instance information"
           }
         },
         "tags": [
@@ -2562,7 +2562,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "A count per map cell in the view"
           },
           "400": {
             "description": "Invalid parameters, or a view of more than `limits.map_cluster_cells` cells at its zoom"
@@ -2632,7 +2632,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "A page of calendar instances"
           },
           "400": {
             "description": "1–500 valid IDs, a valid window, limit or cursor"
@@ -2662,7 +2662,7 @@
                 "schema": {}
               }
             },
-            "description": ""
+            "description": "This document"
           }
         },
         "tags": [
@@ -3216,7 +3216,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "The card"
           },
           "202": {
             "content": {
@@ -3317,7 +3317,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "The card"
           },
           "304": {
             "description": "ETag unchanged"
@@ -3419,7 +3419,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "The known cards, in request order"
           },
           "400": {
             "description": "Exactly one list of 1–500 IDs or URIs"
@@ -3500,7 +3500,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "The card"
           },
           "304": {
             "description": "ETag unchanged"
@@ -3578,7 +3578,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "A page of collection posts"
           },
           "400": {
             "description": "Invalid resource ID, viewer, limit or cursor"
@@ -3653,7 +3653,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "A page of episodes"
           },
           "400": {
             "description": "Invalid resource ID, limit, offset or q"
@@ -3760,7 +3760,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "A page of calendar instances"
           },
           "400": {
             "description": "Invalid window, limit or cursor"
@@ -4548,10 +4548,10 @@
             "schema": {
               "oneOf": [
                 {
-                  "type": "null"
+                  "$ref": "#/components/schemas/CollapseMode"
                 },
                 {
-                  "$ref": "#/components/schemas/CollapseMode"
+                  "type": "null"
                 }
               ]
             }
@@ -4578,7 +4578,7 @@
                 }
               }
             },
-            "description": ""
+            "description": "A page of cards"
           },
           "304": {
             "description": "ETag unchanged"

@@ -59,7 +59,7 @@ impl OccurrenceCursor {
             .ok_or_else(|| ApiError::bad("invalid occurrence cursor"))
     }
 }
-#[utoipa::path(get,path="/v1/resources/{id}/occurrences",operation_id="list_occurrences",tag="Events",params(("id"=String,Path),OccurrenceQuery),responses((status=200,body=OccurrencePage),(status=400,description="Invalid window, limit or cursor"),(status=404,description="Resource not found")),description="Calendar instances ordered by start, UID and recurrence ID. Inclusive window, default limit 100, maximum 500. Superseded keys are omitted.")]
+#[utoipa::path(get,path="/v1/resources/{id}/occurrences",operation_id="list_occurrences",tag="Events",params(("id"=String,Path),OccurrenceQuery),responses((status=200,body=OccurrencePage,description="A page of calendar instances"),(status=400,description="Invalid window, limit or cursor"),(status=404,description="Resource not found")),description="Calendar instances ordered by start, UID and recurrence ID. Inclusive window, default limit 100, maximum 500. Superseded keys are omitted.")]
 pub async fn list(
     axum::extract::State(state): axum::extract::State<AppState>,
     axum::extract::Path(id): axum::extract::Path<String>,
@@ -76,7 +76,7 @@ pub async fn list(
         )
     })
 }
-#[utoipa::path(post,path="/v1/occurrences/lookup",operation_id="lookup_occurrences",tag="Events",request_body=OccurrenceLookup,responses((status=200,body=OccurrencePage),(status=400,description="1–500 valid IDs, a valid window, limit or cursor")),description="The calendar instances of several feeds in one time-ordered page: by start, then feed, UID and recurrence ID. Each card's `id` is its feed. The window and limits are those of `GET /v1/resources/{id}/occurrences`; unknown IDs add nothing.")]
+#[utoipa::path(post,path="/v1/occurrences/lookup",operation_id="lookup_occurrences",tag="Events",request_body=OccurrenceLookup,responses((status=200,body=OccurrencePage,description="A page of calendar instances"),(status=400,description="1–500 valid IDs, a valid window, limit or cursor")),description="The calendar instances of several feeds in one time-ordered page: by start, then feed, UID and recurrence ID. Each card's `id` is its feed. The window and limits are those of `GET /v1/resources/{id}/occurrences`; unknown IDs add nothing.")]
 pub async fn lookup(
     axum::extract::State(state): axum::extract::State<AppState>,
     axum::Json(body): axum::Json<OccurrenceLookup>,

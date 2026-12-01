@@ -728,7 +728,7 @@ impl pinakes_core::resolver::egress::Transport for Refusing {
         self.asked.fetch_add(1, SeqCst);
         if self
             .refusals
-            .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+            .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
             .is_ok()
         {
             return pinakes_core::resolver::egress::PinnedTransport

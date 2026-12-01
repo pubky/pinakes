@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
-  RUSTUP_TOOLCHAIN: 1.98.1
+  RUSTUP_TOOLCHAIN: 1.100.0
   CARGO_PROFILE_DEV_DEBUG: '0'
   CARGO_PROFILE_TEST_DEBUG: '0'
   CARGO_INCREMENTAL: '0'
@@ -36,7 +36,7 @@ jobs:
       - name: Provision PostgreSQL and PostGIS
         run: scripts/ci/setup-postgres
       - name: Install Rust
-        run: rustup toolchain install 1.98.1 --profile minimal --component rustfmt,clippy
+        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
         with:
           node-version: '22'
