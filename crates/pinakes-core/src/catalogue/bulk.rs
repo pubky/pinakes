@@ -7,7 +7,6 @@
 //! an error, never a panic.
 use super::{failure::Failure, fetch};
 use anyhow::{bail, Result};
-use sha2::Digest;
 use std::io::{self, BufRead, Read};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -476,6 +475,37 @@ impl<R: BufRead> Read for Xz<R> {
     }
 }
 
+/// A digest [`Hashed`] can keep. SHA-256 (`sha2`) and MD5 (`md-5`) are built on two major versions
+/// of the `digest` traits, so `Hashed` takes this one instead of either crate's `Digest`.
+pub trait StreamDigest: Clone {
+    fn start() -> Self;
+    fn feed(&mut self, bytes: &[u8]);
+    /// The digest of everything fed so far.
+    fn bytes(self) -> Vec<u8>;
+}
+impl StreamDigest for sha2::Sha256 {
+    fn start() -> Self {
+        <Self as sha2::Digest>::new()
+    }
+    fn feed(&mut self, bytes: &[u8]) {
+        sha2::Digest::update(self, bytes);
+    }
+    fn bytes(self) -> Vec<u8> {
+        sha2::Digest::finalize(self).to_vec()
+    }
+}
+impl StreamDigest for md5::Md5 {
+    fn start() -> Self {
+        <Self as md5::Digest>::new()
+    }
+    fn feed(&mut self, bytes: &[u8]) {
+        md5::Digest::update(self, bytes);
+    }
+    fn bytes(self) -> Vec<u8> {
+        md5::Digest::finalize(self).to_vec()
+    }
+}
+
 /// A reader that keeps the digest (SHA-256 unless named, [`Hashed::with`]) of every byte read
 /// through it.
 pub struct Hashed<R, D = sha2::Sha256> {
@@ -488,12 +518,12 @@ impl<R> Hashed<R> {
         Self::with(inner)
     }
 }
-impl<R, D: Digest + Clone> Hashed<R, D> {
+impl<R, D: StreamDigest> Hashed<R, D> {
     /// A reader that keeps the digest `D` (`md5::Md5`, …).
     pub fn with(inner: R) -> Self {
         Self {
             inner,
-            hash: D::new(),
+            hash: D::start(),
             bytes: 0,
         }
     }
@@ -505,16 +535,16 @@ impl<R, D: Digest + Clone> Hashed<R, D> {
     pub fn hex(&self) -> String {
         self.hash
             .clone()
-            .finalize()
+            .bytes()
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect()
     }
 }
-impl<R: Read, D: Digest> Read for Hashed<R, D> {
+impl<R: Read, D: StreamDigest> Read for Hashed<R, D> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = self.inner.read(buf)?;
-        self.hash.update(&buf[..n]);
+        self.hash.feed(&buf[..n]);
         self.bytes += n as u64;
         Ok(n)
     }
@@ -1418,5 +1448,9 @@ mod tests {
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
         assert_eq!(hashed.count(), 3);
+        // MD5 (OpenStreetMap's published checksums), RFC 1321's test value.
+        let mut hashed = Hashed::<_, md5::Md5>::with(&b"abc"[..]);
+        io::copy(&mut hashed, &mut io::sink()).unwrap();
+        assert_eq!(hashed.hex(), "900150983cd24fb0d6963f7d28e17f72");
     }
 }

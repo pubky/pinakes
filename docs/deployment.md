@@ -8,7 +8,7 @@ and procedure.
 
 ## Container
 
-The [Dockerfile](../Dockerfile) builds the release `pinakesd` binary in the `rust:1.98.1-slim-bookworm` image
+The [Dockerfile](../Dockerfile) builds the release `pinakesd` binary in the `rust:1.100.0-slim-bookworm` image
 for the platform being built, then copies it into a `debian:bookworm-slim` runtime image.
 
 | Property | Value |
@@ -121,7 +121,7 @@ To run a command, put it after the image name, with the same mounts and environm
 ## CI and image publishing
 
 [CI](../.github/workflows/ci.yml) runs on pull requests, on pushes to `main` and on tags that
-match `v*.*.*`. Rust is 1.98.1 in CI, in the image build and in `rust-toolchain.toml`.
+match `v*.*.*`. Rust is 1.100.0 in CI, in the image build and in `rust-toolchain.toml`.
 
 | Job | What it does |
 | --- | --- |
