@@ -858,7 +858,7 @@ if '--raw' in sys.argv or '--dry-run' in sys.argv:
             for word in old:
                 self.assertNotIn(word, text, path)
         docs = (ROOT / 'docs/deployment.md').read_text()
-        self.assertIn(f'PINAKES_IMAGE={IMAGE}:v0.1.0', docs)
+        self.assertIn(f'PINAKES_IMAGE={IMAGE}:v0.2.0', docs)
         self.assertIn(f'| Git tag | Image tags under `{IMAGE}` |', docs)
         self.assertIn(f'docker buildx imagetools inspect "{IMAGE}:$VERSION"', docs)
         self.assertIn('`GITHUB_TOKEN`', docs)

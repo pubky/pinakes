@@ -3,7 +3,7 @@ members = ["crates/pinakes-core", "crates/pinakesd"]
 resolver = "2"
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 # The version CI and the image build test (rust-toolchain.toml selects it).
 rust-version = "1.100.0"
