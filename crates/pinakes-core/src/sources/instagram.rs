@@ -176,6 +176,34 @@ pub fn post_card(
     }
     doc.image = tags.image.clone();
     social::fact(&mut doc, "author_name", by.map(str::to_owned));
+    // The account the page's own address names (`/{name}/p/{code}/`), when it names one.
+    let handle = url::Url::parse(tags.address(ended_at))
+        .ok()
+        .and_then(|u| {
+            let segments: Vec<String> = u.path_segments()?.map(str::to_owned).collect();
+            matches!(
+                segments.get(1).map(String::as_str),
+                Some("p" | "reel" | "tv")
+            )
+            .then(|| segments.first().cloned())
+            .flatten()
+        })
+        .filter(|n| name(n));
+    doc.post = Some(social::page_post(
+        "instagram",
+        &target.root(),
+        crate::post::Author {
+            name: by.map(str::to_owned).or_else(|| handle.clone()),
+            url: handle
+                .as_ref()
+                .map(|h| format!("https://www.instagram.com/{h}/")),
+            handle,
+            ..Default::default()
+        },
+        caption,
+        tags.image.clone(),
+        matches!(target, Target::Reel(_)),
+    ));
     doc
 }
 
@@ -439,6 +467,14 @@ mod tests {
         );
         assert_eq!(doc.type_name, "VideoObject");
         assert_eq!(doc.attributes["author_name"], "Motorsport");
+        let post = doc.post.unwrap();
+        assert_eq!(post.network, "instagram");
+        assert_eq!(post.url, "https://www.instagram.com/reel/Df_H64Tul-0/");
+        assert_eq!(post.author.handle.as_deref(), Some("motorsportcom"));
+        assert_eq!(post.author.name.as_deref(), Some("Motorsport"));
+        // A reel's image is its video's still; the page names no video to play.
+        assert_eq!(post.media[0].kind, crate::post::MediaKind::Video);
+        assert_eq!(post.media[0].video_url, None);
     }
 
     /// A page without the post's tags (a removed or private post answers so, as does a reel that

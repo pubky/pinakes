@@ -243,6 +243,17 @@
               }
             ]
           },
+          "post": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Post",
+                "description": "On a social post's card (`SocialMediaPosting` and its kinds): the post as its network's\nown embed shows it (docs/api.md, Post): network, author, text with its links, photos and\nvideos, the quoted post and counts. Every image and video it names is on the network's\nservers. Null on every other card, on a post Pinakes could not read (a blocked card) and\non one found gone (`missing`)."
+              }
+            ]
+          },
           "refs": {
             "description": "The links people referenced on Pubky that resolve to this card: its own `uri` and its\n`aliases` that carry references (the 31 most recently referenced), most referenced first\n(counted up to 1,000 each, then by URI), at most 5, normalized as every URI is. A typed\ncard's `uri` is often not a link anyone wrote (`btc:block/…`, `isbn:…`): ask Nexus by\nthese to find the tags (docs/api.md, Card). An occurrence's are its feed's.\nA gone social post's are its own link's alone.\nEmpty when nothing references the card.",
             "items": {
@@ -1847,6 +1858,287 @@
           "lon"
         ],
         "type": "object"
+      },
+      "Post": {
+        "description": "One post as its network shows it. `network` is the network's lower-case name (`x`,\n`mastodon`, `bluesky`, `instagram`, `threads`, `telegram`).",
+        "properties": {
+          "author": {
+            "$ref": "#/components/schemas/PostAuthor"
+          },
+          "content_warning": {
+            "description": "The warning its author put over the text (Mastodon's content warning): show it first and\nthe text only on a press.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "counts": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/PostCounts",
+                "description": "How many likes, replies and reposts it had when read (`read_at`)."
+              }
+            ]
+          },
+          "entities": {
+            "description": "Where the text holds a link, mention or hashtag: UTF-16 offsets into `text`, in order,\nnever overlapping. Absent when there is none.",
+            "items": {
+              "$ref": "#/components/schemas/PostEntity"
+            },
+            "type": "array"
+          },
+          "language": {
+            "description": "Its language (BCP 47), when the network names one.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "media": {
+            "description": "Its photos and videos, in order, at most [`MEDIA_CAP`]. `[]` when it has none.",
+            "items": {
+              "$ref": "#/components/schemas/PostMedia"
+            },
+            "type": "array"
+          },
+          "network": {
+            "type": "string"
+          },
+          "published": {
+            "description": "When the post was published, RFC 3339 with its time; `null` when the network's answer\ngives no time.",
+            "format": "date-time",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "quoted": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/Post",
+                "description": "The post it quotes, without that post's own `quoted`."
+              }
+            ]
+          },
+          "sensitive": {
+            "description": "The network marks its media sensitive: hide the media behind a press.",
+            "type": "boolean"
+          },
+          "text": {
+            "description": "Plain text, line breaks kept; links, mentions and hashtags as the post shows them.",
+            "type": "string"
+          },
+          "url": {
+            "description": "The post's own page.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "network",
+          "url",
+          "author",
+          "text"
+        ],
+        "type": "object"
+      },
+      "PostAuthor": {
+        "properties": {
+          "avatar": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "avatar_shape": {
+            "description": "The avatar's shape where the network varies it (X: `circle`, `square`).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "handle": {
+            "description": "The account's handle without `@`: `jack` on X, `Gargron@mastodon.social` on Mastodon,\n`bsky.app` on Bluesky.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "The account's page.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "verified": {
+            "description": "Whether the network shows the account as verified; `null` on a network without it.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "verified_type": {
+            "description": "Which mark a verified account carries, where the network has several: X's `blue`,\n`business` or `government`; Bluesky's `verifier` for a trusted verifier.",
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "type": "object"
+      },
+      "PostCounts": {
+        "properties": {
+          "likes": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "read_at": {
+            "description": "When the counts were read: they refresh with the card.",
+            "format": "date-time",
+            "type": "string"
+          },
+          "replies": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "reposts": {
+            "format": "int64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "read_at"
+        ],
+        "type": "object"
+      },
+      "PostEntity": {
+        "properties": {
+          "end": {
+            "description": "UTF-16 offset after its last character.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "href": {
+            "type": "string"
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PostEntityKind"
+          },
+          "start": {
+            "description": "UTF-16 offset of its first character in `text`.",
+            "format": "int32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "kind",
+          "start",
+          "end",
+          "href"
+        ],
+        "type": "object"
+      },
+      "PostEntityKind": {
+        "enum": [
+          "url",
+          "mention",
+          "hashtag"
+        ],
+        "type": "string"
+      },
+      "PostMedia": {
+        "properties": {
+          "alt": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "height": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "kind": {
+            "$ref": "#/components/schemas/PostMediaKind"
+          },
+          "poster": {
+            "description": "A video's or GIF's still image.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "url": {
+            "description": "An image: the photo itself, or a video's or GIF's still (its `poster`).",
+            "type": "string"
+          },
+          "video_type": {
+            "description": "`video/mp4` or `application/x-mpegURL` (HLS).",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "video_url": {
+            "description": "The video itself, to play after a press: an MP4 (X: the best one of at most 720p), or an\nHLS playlist (Bluesky), as `video_type` says.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "width": {
+            "format": "int32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "kind",
+          "url"
+        ],
+        "type": "object"
+      },
+      "PostMediaKind": {
+        "enum": [
+          "photo",
+          "video",
+          "gif"
+        ],
+        "type": "string"
       },
       "Related": {
         "description": "One object a card points at (docs/api.md, Related objects): on a Bitcoin or Lightning card,\nthe block a transaction is in, its inputs and outputs, a block's neighbours, an address's\nlatest transactions, a node's channels and peers, a channel's nodes and transactions; on a\npodcast episode's card, its show.",

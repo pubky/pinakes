@@ -71,6 +71,9 @@ A post is a `SocialMediaPosting`.
   without text.
 - `description` is the first 200 characters of the text, with its line breaks.
 - `image` is the page's image.
+- `post` ([post](../api.md#post)) has the author's name and handle, the text and the page's image
+  as its photo. A page whose image is the author's picture (a text post) gives it as the author's
+  avatar instead. It has no time or counts.
 - The author's handle comes from the address the page gives itself, else from the last `(@handle)`
   of the page's title.
 

@@ -132,6 +132,55 @@ pub fn post_card(doc: ResourceMeta, target: &Target, body: &str) -> Result<Optio
             ".tgme_widget_message_photo_wrap, .tgme_widget_message_video_thumb",
         ))
         .find_map(|e| background_image(e.value().attr("style")?));
+    // Its photos, and its videos' stills (the widget gives no video to name).
+    let media = message
+        .select(&select(
+            ".tgme_widget_message_photo_wrap, .tgme_widget_message_video_thumb",
+        ))
+        .filter_map(|e| {
+            let still = background_image(e.value().attr("style")?)?;
+            let video = e
+                .value()
+                .classes()
+                .any(|c| c == "tgme_widget_message_video_thumb");
+            Some(match video {
+                true => crate::post::Media::video(
+                    crate::post::MediaKind::Video,
+                    still,
+                    None,
+                    "",
+                    (None, None),
+                    None,
+                ),
+                false => crate::post::Media::photo(still, None, None, None),
+            })
+        })
+        .collect();
+    let avatar = message
+        .select(&select(".tgme_widget_message_user_photo img"))
+        .find_map(|img| img.value().attr("src"))
+        .and_then(web_url)
+        .map(|u| u.to_string());
+    doc.post = Some(crate::post::Post {
+        network: "telegram".into(),
+        url: target.root(),
+        author: crate::post::Author {
+            name: by.clone().or_else(|| Some(target.channel.clone())),
+            handle: Some(target.channel.clone()),
+            avatar,
+            url: Some(format!("https://t.me/{}", target.channel)),
+            ..Default::default()
+        },
+        text: body.clone(),
+        published: message
+            .select(&select(".tgme_widget_message_date time"))
+            .next()
+            .and_then(|t| t.value().attr("datetime"))
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.with_timezone(&chrono::Utc)),
+        media,
+        ..Default::default()
+    });
     social::fact(&mut doc, "author", Some(target.channel.clone()));
     social::fact(&mut doc, "author_name", by);
     social::fact(
@@ -365,6 +414,24 @@ mod tests {
         assert_eq!(doc.attributes["author_name"], "Telegram News");
         assert_eq!(doc.attributes["published"], "2024-04-29T12:29:41+00:00");
         assert_eq!(doc.attributes["views"], "2.82M");
+        let post = doc.post.as_ref().unwrap();
+        assert_eq!(post.network, "telegram");
+        assert_eq!(post.url, "https://t.me/telegram/300");
+        assert_eq!(post.author.name.as_deref(), Some("Telegram News"));
+        assert!(post
+            .author
+            .avatar
+            .as_deref()
+            .unwrap()
+            .starts_with("https://cdn"));
+        assert!(post
+            .text
+            .starts_with("Birthdays. You can add your date of birth"));
+        assert_eq!(
+            post.published.unwrap().to_rfc3339(),
+            "2024-04-29T12:29:41+00:00"
+        );
+        assert_eq!(post.media[0].kind, crate::post::MediaKind::Video);
         assert!(doc.image.as_deref().unwrap().starts_with("https://"));
         assert!(
             post_card(base, &target(Some("999999999")), &read("post-missing.html"))

@@ -2,7 +2,10 @@
 //! post's identity is its at-URI: every address of it, by handle or by DID, becomes one resource
 //! named by the DID.
 use super::{excerpt, excerpt_lines, text, web_url, Context, Example, Source};
-use crate::model::ResourceMeta;
+use crate::{
+    model::ResourceMeta,
+    post::{self, Author, Counts, EntityKind, Media, MediaKind, Post},
+};
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -137,6 +140,172 @@ fn error_name(body: &[u8]) -> Option<String> {
     v["error"].as_str().map(str::to_owned)
 }
 
+/// An account as a post shows it, from Bluesky's view of it: its name, handle, avatar and
+/// verification (`verified` from its `verification`, a trusted verifier's mark as `verifier`).
+fn post_author(a: &Value) -> Author {
+    let handle = text(&a["handle"]).filter(|h| handle(h) && h != "handle.invalid");
+    let verification = &a["verification"];
+    let verifier = verification["trustedVerifierStatus"] == "valid";
+    Author {
+        name: text(&a["displayName"]).or_else(|| handle.clone()),
+        url: handle
+            .clone()
+            .or_else(|| text(&a["did"]).filter(|d| did(d)))
+            .map(|actor| format!("https://bsky.app/profile/{actor}")),
+        handle,
+        avatar: text(&a["avatar"]).filter(|u| web_url(u).is_some()),
+        verified: verification
+            .is_object()
+            .then(|| verification["verifiedStatus"] == "valid" || verifier),
+        verified_type: verifier.then(|| "verifier".into()),
+        avatar_shape: None,
+    }
+}
+
+/// A post's web address from its at-URI (by DID).
+fn page_of(at_uri: &str) -> Option<String> {
+    let (actor, rest) = at_uri.strip_prefix("at://")?.split_once('/')?;
+    let key = rest.strip_prefix("app.bsky.feed.post/")?;
+    (did(actor) && rkey(key)).then(|| format!("https://bsky.app/profile/{actor}/post/{key}"))
+}
+
+/// A post record's text and its facets (links, mentions, tags; UTF-8 byte spans) as entities.
+fn rich(record: &Value) -> (String, Vec<post::Entity>) {
+    let body = record["text"].as_str().unwrap_or_default().to_owned();
+    let spans = record["facets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| {
+            let start = f["index"]["byteStart"].as_u64()? as usize;
+            let end = f["index"]["byteEnd"].as_u64()? as usize;
+            let feature = &f["features"][0];
+            let (kind, href) = match feature["$type"].as_str()? {
+                "app.bsky.richtext.facet#link" => (EntityKind::Url, text(&feature["uri"])?),
+                "app.bsky.richtext.facet#mention" => (
+                    EntityKind::Mention,
+                    text(&feature["did"])
+                        .filter(|d| did(d))
+                        .map(|d| format!("https://bsky.app/profile/{d}"))?,
+                ),
+                "app.bsky.richtext.facet#tag" => {
+                    let tag = text(&feature["tag"])?;
+                    let mut url = url::Url::parse("https://bsky.app/hashtag/").ok()?;
+                    url.path_segments_mut().ok()?.pop().push(&tag);
+                    (EntityKind::Hashtag, url.to_string())
+                }
+                _ => return None,
+            };
+            Some((start, end, kind, href))
+        });
+    let entities = post::from_bytes(&body, spans);
+    (body, entities)
+}
+
+/// The photos and video of an embed's view: `images#view`, `gallery#view`, `video#view` (an
+/// HLS playlist; a GIF when its presentation says so), or the media of `recordWithMedia#view`.
+fn embed_media(e: &Value) -> Vec<Media> {
+    let size = |v: &Value| {
+        let side = |key: &str| {
+            v["aspectRatio"][key]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+        };
+        (side("width"), side("height"))
+    };
+    let photo = |v: &Value, thumb: &str| {
+        let url = text(&v[thumb]).or_else(|| text(&v["fullsize"]))?;
+        let (width, height) = size(v);
+        Some(Media::photo(url, width, height, text(&v["alt"])))
+    };
+    let video = |v: &Value| {
+        let kind = if v["presentation"] == "gif" {
+            MediaKind::Gif
+        } else {
+            MediaKind::Video
+        };
+        Some(Media::video(
+            kind,
+            text(&v["thumbnail"])?,
+            text(&v["playlist"]),
+            "application/x-mpegURL",
+            size(v),
+            text(&v["alt"]),
+        ))
+    };
+    let all = |list: &Value, thumb: &str| -> Vec<Media> {
+        list.as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| match v["$type"].as_str() {
+                Some(t) if t.ends_with("#viewVideo") => video(v),
+                _ => photo(v, thumb),
+            })
+            .collect()
+    };
+    match e["$type"].as_str() {
+        Some("app.bsky.embed.images#view") => all(&e["images"], "thumb"),
+        Some("app.bsky.embed.gallery#view") => all(&e["items"], "thumbnail"),
+        Some("app.bsky.embed.video#view") => video(e).into_iter().collect(),
+        Some("app.bsky.embed.recordWithMedia#view") => embed_media(&e["media"]),
+        _ => vec![],
+    }
+}
+
+/// Whether a post's labels mark its media sensitive (adult or graphic content).
+fn sensitive(labels: &Value) -> bool {
+    labels.as_array().is_some_and(|l| {
+        l.iter().any(|l| {
+            matches!(
+                l["val"].as_str(),
+                Some("porn" | "sexual" | "nudity" | "graphic-media" | "gore")
+            )
+        })
+    })
+}
+
+/// The post an embed's view quotes (`record#view`, or the record of `recordWithMedia#view`),
+/// when it is a post Bluesky shows: none for a post gone, blocked or detached, a feed or a list,
+/// or one whose author asked apps not to show it to logged-out viewers.
+fn quoted(e: &Value) -> Option<Post> {
+    let record = match e["$type"].as_str()? {
+        "app.bsky.embed.record#view" => &e["record"],
+        "app.bsky.embed.recordWithMedia#view" => &e["record"]["record"],
+        _ => return None,
+    };
+    let value = &record["value"];
+    if record["$type"] != "app.bsky.embed.record#viewRecord"
+        || value["$type"] != "app.bsky.feed.post"
+        || no_unauthenticated(&record["author"]["labels"])
+    {
+        return None;
+    }
+    let (body, entities) = rich(value);
+    Some(Post {
+        network: "bluesky".into(),
+        url: page_of(record["uri"].as_str()?)?,
+        author: post_author(&record["author"]),
+        text: body,
+        entities,
+        published: post::time(&value["createdAt"]).or_else(|| post::time(&record["indexedAt"])),
+        media: record["embeds"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .flat_map(embed_media)
+            .collect(),
+        quoted: None,
+        counts: Counts::now(
+            record["likeCount"].as_u64(),
+            record["replyCount"].as_u64(),
+            record["repostCount"].as_u64(),
+        ),
+        language: text(&value["langs"][0]),
+        content_warning: None,
+        sensitive: sensitive(&record["labels"]),
+    })
+}
+
 /// The card of a post from `getPostThread`, or `None` when Bluesky says the post does not exist
 /// (`NotFound`, or a `#notFoundPost` or `#blockedPost` thread). Any other answer it cannot read
 /// is an error: the stored card stays.
@@ -181,11 +350,34 @@ pub fn post_card(
         Some(excerpt(&body_text, 120))
     };
     doc.description = (!body_text.is_empty()).then(|| excerpt_lines(&body_text, 200));
-    doc.image = post["embed"]["images"][0]["thumb"]
-        .as_str()
-        .or(author["avatar"].as_str())
-        .and_then(web_url)
-        .map(String::from);
+    let record = &post["record"];
+    let (shown, entities) = rich(record);
+    let the_post = Post {
+        network: "bluesky".into(),
+        url: page_of(at_uri).context("not a post's at-URI")?,
+        author: post_author(author),
+        text: shown,
+        entities,
+        published: post::time(&record["createdAt"]).or_else(|| post::time(&post["indexedAt"])),
+        media: embed_media(&post["embed"]),
+        quoted: quoted(&post["embed"]).map(Box::new),
+        counts: Counts::now(
+            post["likeCount"].as_u64(),
+            post["replyCount"].as_u64(),
+            post["repostCount"].as_u64(),
+        ),
+        language: text(&record["langs"][0]),
+        content_warning: None,
+        sensitive: sensitive(&post["labels"]),
+    };
+    // Its first photo or video still, none when they are sensitive; the author's avatar only
+    // for a post without media.
+    doc.image = match the_post.media.first() {
+        Some(_) => the_post.first_image(),
+        None => author["avatar"].as_str().map(str::to_owned),
+    }
+    .filter(|u| web_url(u).is_some());
+    doc.post = Some(the_post);
     for (key, value) in [
         ("author", text(&author["handle"])),
         ("author_name", text(&author["displayName"])),
@@ -498,6 +690,7 @@ mod tests {
         assert_eq!(doc.type_name, "SocialMediaPosting");
         assert_eq!(doc.name.as_deref(), Some("Post on bsky.app"));
         assert_eq!((doc.description, doc.image), (None, None));
+        assert_eq!(doc.post, None);
         assert_eq!(
             doc.attributes.keys().collect::<Vec<_>>(),
             ["at_uri", "opted_out"]
@@ -511,6 +704,109 @@ mod tests {
             .unwrap();
         assert_eq!(doc.name.as_deref(), Some("Profile on bsky.app"));
         assert_eq!((doc.description, doc.image), (None, None));
+    }
+
+    fn thread_post(did_: &str, key: &str) -> ResourceMeta {
+        let at = format!("at://{did_}/app.bsky.feed.post/{key}");
+        let base = ResourceMeta::new(
+            &format!("https://bsky.app/profile/{did_}/post/{key}"),
+            "bluesky",
+            3600,
+        );
+        post_card(base, &at, 200, &read(&format!("bsky-thread-{key}.json")))
+            .unwrap()
+            .unwrap()
+    }
+
+    /// The post from the AppView it reads: the author with avatar and verification, the text with
+    /// its facets (UTF-16 offsets), the quoted post, counts.
+    #[test]
+    fn the_post_as_bluesky_shows_it() {
+        let doc = thread_post(DID, "3mxzez2m7wk2r");
+        let post = doc.post.as_ref().unwrap();
+        assert_eq!(post.network, "bluesky");
+        assert_eq!(
+            post.url,
+            format!("https://bsky.app/profile/{DID}/post/3mxzez2m7wk2r")
+        );
+        assert_eq!(post.author.handle.as_deref(), Some("bsky.app"));
+        assert_eq!(post.author.verified, Some(true));
+        assert_eq!(post.author.verified_type.as_deref(), Some("verifier"));
+        assert_eq!(post.counts.as_ref().unwrap().likes, Some(1008));
+        assert!(post.media.is_empty());
+        // No media: the avatar stays the card's image.
+        assert_eq!(doc.image, post.author.avatar);
+        let quoted = post.quoted.as_ref().unwrap();
+        assert_eq!(
+            quoted.author.handle.as_deref(),
+            Some("newsofprowrestling.bsky.social")
+        );
+        assert!(quoted
+            .text
+            .starts_with("\"The experience of a wrestling fan"));
+        let utf16: Vec<u16> = quoted.text.encode_utf16().collect();
+        let mention = &quoted.entities[0];
+        assert_eq!(
+            String::from_utf16(&utf16[mention.start as usize..mention.end as usize]).unwrap(),
+            "@stholeary.bsky.social"
+        );
+        assert_eq!(quoted.counts.as_ref().unwrap().likes, Some(110));
+        assert!(quoted.quoted.is_none());
+    }
+
+    /// An image with its alt text, a mention after a character UTF-16 counts as one; a video
+    /// (an HLS playlist) shown as a GIF; a gallery of four.
+    #[test]
+    fn photos_and_videos() {
+        let doc = thread_post(DID, "3n2m24be4e223");
+        let post = doc.post.unwrap();
+        let image = &post.media[0];
+        assert_eq!(image.kind, MediaKind::Photo);
+        assert!(image.url.contains("/feed_thumbnail/"));
+        assert_eq!(
+            image.alt.as_deref(),
+            Some("Graphic showing the Germ DM button at the top of a Bluesky profile.")
+        );
+        assert_eq!(doc.image.as_deref(), Some(image.url.as_str()));
+        let utf16: Vec<u16> = post.text.encode_utf16().collect();
+        let mention = post.entities.last().unwrap();
+        assert_eq!(mention.kind, EntityKind::Mention);
+        assert_eq!(
+            String::from_utf16(&utf16[mention.start as usize..mention.end as usize]).unwrap(),
+            "@germnetwork.com"
+        );
+        let post = thread_post("did:plc:dalbbospvxinrzc7a5clbnyj", "3n2xthjwiac22")
+            .post
+            .unwrap();
+        let video = &post.media[0];
+        assert_eq!(video.kind, MediaKind::Gif);
+        assert!(video
+            .video_url
+            .as_deref()
+            .unwrap()
+            .ends_with("/playlist.m3u8"));
+        assert_eq!(video.video_type.as_deref(), Some("application/x-mpegURL"));
+        assert!(video.poster.as_deref().unwrap().ends_with("/thumbnail.jpg"));
+        assert_eq!((video.width, video.height), (Some(800), Some(1302)));
+        let post = thread_post("did:plc:fgxcknpm4lhmzizgyqq73bo6", "3mz263w23ik2f")
+            .post
+            .unwrap();
+        // A gallery of five: the card keeps four, as many as a post's grid shows.
+        assert_eq!(post.media.len(), 5);
+        assert_eq!(post.clone().bounded().unwrap().media.len(), 4);
+        assert_eq!(post.author.verified, Some(true));
+        assert_eq!(post.author.verified_type, None);
+        assert_eq!(post.text, "This one hurts. 💔\nRest well, Patrick. 🖖🏼");
+        // Sensitive media is no image.
+        let mut v: Value = serde_json::from_slice(&read("bsky-thread-3n2m24be4e223.json")).unwrap();
+        v["thread"]["post"]["labels"] = serde_json::json!([{"val": "graphic-media"}]);
+        let at = format!("at://{DID}/app.bsky.feed.post/3n2m24be4e223");
+        let base = ResourceMeta::new(&at, "bluesky", 3600);
+        let doc = post_card(base, &at, 200, &serde_json::to_vec(&v).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(doc.post.unwrap().sensitive);
+        assert_eq!(doc.image, None);
     }
 
     #[test]

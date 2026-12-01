@@ -36,6 +36,36 @@
     "status": 200,
     "url": "https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?uri=at%3A%2F%2Fdid%3Aplc%3Az72i7hdynmk6r22z27h6tvur%2Fapp.bsky.feed.post%2F3mxzez2m7wk2r&depth=0&parentHeight=0"
   },
+  "bsky-thread-3mz263w23ik2f": {
+    "bytes": 4548,
+    "content_type": "application/json; charset=utf-8",
+    "file": "bsky-thread-3mz263w23ik2f.json",
+    "note": "a post with a gallery of four images by a verified account",
+    "recorded_at": "2026-12-01T01:35:00+00:00",
+    "sha256": "adc7f6b260c1ff481fa783fc799d40f154c13f2f22d571a1e6098d5247bdf51d",
+    "status": 200,
+    "url": "https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?uri=at%3A%2F%2Fdid%3Aplc%3Afgxcknpm4lhmzizgyqq73bo6%2Fapp.bsky.feed.post%2F3mz263w23ik2f&depth=0&parentHeight=0"
+  },
+  "bsky-thread-3n2m24be4e223": {
+    "bytes": 4307,
+    "content_type": "application/json; charset=utf-8",
+    "file": "bsky-thread-3n2m24be4e223.json",
+    "note": "a post with one image, its alt text and a mention",
+    "recorded_at": "2026-12-01T01:35:00+00:00",
+    "sha256": "e1091790f4c51a1d2aee75eb3ff171b23a14e03fbcd21593636e9a68179ce290",
+    "status": 200,
+    "url": "https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?uri=at%3A%2F%2Fdid%3Aplc%3Az72i7hdynmk6r22z27h6tvur%2Fapp.bsky.feed.post%2F3n2m24be4e223&depth=0&parentHeight=0"
+  },
+  "bsky-thread-3n2xthjwiac22": {
+    "bytes": 1888,
+    "content_type": "application/json; charset=utf-8",
+    "file": "bsky-thread-3n2xthjwiac22.json",
+    "note": "a post with a video shown as a GIF (HLS playlist)",
+    "recorded_at": "2026-12-01T01:35:00+00:00",
+    "sha256": "475ffd499287e959e2e1b842cd038ac9930ca18d8d194e0abeb8c7cc489c0b81",
+    "status": 200,
+    "url": "https://public.api.bsky.app/xrpc/app.bsky.feed.getPostThread?uri=at%3A%2F%2Fdid%3Aplc%3Adalbbospvxinrzc7a5clbnyj%2Fapp.bsky.feed.post%2F3n2xthjwiac22&depth=0&parentHeight=0"
+  },
   "bsky-thread-missing": {
     "bytes": 119,
     "content_type": "application/json; charset=utf-8",

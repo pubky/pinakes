@@ -28,6 +28,12 @@ pub struct Card {
     /// itself for the services Pinakes knows, else from the page's oEmbed answer or its own player
     /// tags. Null when there is none, and on a card whose link is gone (`missing`).
     pub embed: Option<crate::embed::Embed>,
+    /// On a social post's card (`SocialMediaPosting` and its kinds): the post as its network's
+    /// own embed shows it (docs/api.md, Post): network, author, text with its links, photos and
+    /// videos, the quoted post and counts. Every image and video it names is on the network's
+    /// servers. Null on every other card, on a post Pinakes could not read (a blocked card) and
+    /// on one found gone (`missing`).
+    pub post: Option<crate::post::Post>,
     /// On a podcast show's card (`PodcastSeries`, status `ok`): its latest episodes that have a
     /// `stream`, newest first, at most 5, each as `GET /v1/resources/{id}/episodes` lists it (its
     /// group's list when it has none of its own: an Apple Podcasts or Spotify show grouped with

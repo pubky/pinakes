@@ -220,6 +220,7 @@ collapsed. Its `name` is the start of the text on one line.
 | `image` | An image URL. Images point to their origin and are never proxied. A web image (`https` or `http`) is on a named host: never an IP address, `localhost`, a single-label name or a link with a user. |
 | `stream` | Audio a client can play, `{url, type, duration_s, preview}` ([Stream](#stream)). Absent when the card has none. |
 | `embed` | The frame that shows the link as its own site does, `{provider, kind, src, height, aspect, allow, autoplay_param}` ([Embed](#embed)). `null` when there is none and on a `missing` card. |
+| `post` | On a social post's card: the post as its network shows it, to draw it the way the network's own embed does: author, text with its links, photos and videos, the quoted post and counts ([Post](#post)). `null` on every other card, on a blocked card and on a `missing` one. |
 | `episodes` | On a podcast show's card (`PodcastSeries`, status `ok`) only: its latest episodes that have a `stream`, newest first, at most 5 ([Episodes](#episodes)). Absent on every other card and on a show without one. |
 | `site` | The publishing site ([site](#site)) |
 | `point` | `{lat, lon}` |
@@ -521,6 +522,59 @@ Only a safe address is an embed:
 `javascript:`, `data:` and any other scheme are never an embed. Frames from steps 2 and 3 come
 with a card's next read; `pinakesd reextract media` reads the oEmbed providers' cards again at
 once.
+
+### Post
+
+`post` holds what a client needs to draw a social post the way its network's own embed shows it,
+without loading anything from the network before the user asks for it. Sources fill it from what
+they read: X, Mastodon and Bluesky from their APIs (author, avatar, text with its links, photos,
+videos, the quoted post, counts), Instagram, Threads and Telegram from their pages (author, text,
+the page's image). Other social sources give no `post`.
+
+```json
+"post": {"network": "x", "url": "https://x.com/nasa/status/2039473910987534599",
+         "author": {"name": "NASA", "handle": "NASA", "avatar": "https://pbs.twimg.com/profile_images/…_normal.jpg",
+                    "verified": true, "url": "https://x.com/NASA", "verified_type": "government", "avatar_shape": "square"},
+         "text": "Liftoff.\n\nThe Artemis II mission launched from @NASAKennedy …",
+         "entities": [{"kind": "mention", "start": 47, "end": 59, "href": "https://x.com/NASAKennedy"}],
+         "published": "2026-04-01T22:44:06Z",
+         "media": [{"kind": "video", "url": "https://pbs.twimg.com/amplify_video_thumb/…jpg", "width": 3840, "height": 2160,
+                    "poster": "https://pbs.twimg.com/amplify_video_thumb/…jpg",
+                    "video_url": "https://video.twimg.com/amplify_video/…/vid/avc1/1280x720/….mp4", "video_type": "video/mp4"}],
+         "quoted": null,
+         "counts": {"likes": 174377, "replies": 3722, "read_at": "2026-12-01T02:00:00Z"},
+         "language": "en"}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `network` | The network, lower case: `x`, `mastodon`, `bluesky`, `instagram`, `threads`, `telegram` |
+| `url` | The post's own page |
+| `author` | `{name, handle, avatar, verified, url}`, each `null` when unknown. `handle` has no `@`: `jack` on X, `Gargron@mastodon.social` on Mastodon (with its server), `bsky.app` on Bluesky. `verified` is `null` on a network without verification (Mastodon). Where the network has several marks, `verified_type` names it: X's `blue`, `business` or `government`, Bluesky's `verifier` for a trusted verifier. `avatar_shape` is X's `circle` or `square`. |
+| `text` | The post's text, plain, with its line breaks. Links show as the network shows them (X's shortened `display_url`, with `…`), mentions and hashtags as written. At most 1,500 bytes; a longer text ends with `…`. |
+| `entities` | Where `text` holds a link, mention or hashtag (an X cashtag counts as a hashtag): `[{kind, start, end, href}]`, `kind` one of `url`, `mention`, `hashtag`. `start` and `end` are UTF-16 offsets into `text` (as JavaScript strings count), in order and never overlapping. Absent when there is none. |
+| `published` | RFC 3339 with its time, or `null` when the read gives none (an X post read from oEmbed whose ID carries no time, an Instagram or Threads page) |
+| `media` | Photos and videos in order, at most 4: `{kind, url, width?, height?, alt?, poster?, video_url?, video_type?}`. `kind` is `photo`, `video` or `gif`. `url` is always an image: the photo, or a video's or GIF's still (repeated as `poster`). `video_url` is the video itself, to play only after a press: an MP4 (`video_type` `video/mp4`; on X the best one of at most 720p) or an HLS playlist on Bluesky (`application/x-mpegURL`). A video without `video_url` (Instagram, Telegram) has only its still. `width` and `height` are the original's pixels (Bluesky: its aspect ratio). `[]` when there is none. |
+| `quoted` | The post it quotes, in the same shape without a `quoted` of its own (text up to 600 bytes), or `null`. A quote Mastodon's author has not accepted, and a Bluesky post that is gone, blocked or hidden from logged-out viewers, is `null`. |
+| `counts` | `{likes?, replies?, reposts?, read_at}`: the counts when the card was read (`read_at`); they refresh with the card. `null` when the read gave none. A change of counts alone is no [change](#changes) of the card. |
+| `language` | The post's language (BCP 47), when the network names one |
+| `content_warning` | Mastodon's content warning: show it, and the text after a press. Absent when there is none. |
+| `sensitive` | `true` when the network marks the media sensitive: show it after a press. Absent when `false`. |
+
+Every image and video `post` names is on the network's own servers (`pbs.twimg.com`,
+`video.twimg.com`, `cdn.bsky.app`, `video.bsky.app`, a Mastodon server's files, Instagram's and
+Telegram's CDNs). Pinakes fetches none of them and proxies none; a client that must not contact a
+network before a press fetches them through its own server. Every URL is an `https` or `http`
+link on a named host, at most 2,048 bytes; `video_url` is `https`.
+
+The older fields stay as they were for older clients: `name` and `description` are the start of
+the text, `image` is the first photo or video still (none when the media is sensitive; the
+author's avatar on a Mastodon or Bluesky post without media), and the facts (`author`,
+`author_name`, `published`, the counts) stay.
+
+`post` follows the [social content](design.md#social-content) rules: a post found gone keeps
+nothing (its card's `post` is `null`), a blocked card has none, and a Bluesky author hidden from
+logged-out viewers gives none.
 
 ### Credits
 

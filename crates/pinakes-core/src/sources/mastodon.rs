@@ -5,7 +5,10 @@
 //! Mastodon, and its links get ordinary web cards. A JSON refusal (a private post, a server that
 //! refuses unauthenticated reads) gives that link a web card and marks nothing.
 use super::{text, web_url, Context, Declined, Example, HostMemo, Source};
-use crate::model::ResourceMeta;
+use crate::{
+    model::ResourceMeta,
+    post::{self, Author, Counts, EntityKind, Media, MediaKind, Post},
+};
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -78,6 +81,115 @@ fn plain(html: &str) -> String {
     }
 }
 
+/// HTML post content as its text ([`plain`]) and its links, mentions and hashtags, each where
+/// the text shows it: a link classed `hashtag` is a hashtag, one classed `mention` a mention.
+fn rich(html: &str) -> (String, Vec<post::Entity>) {
+    let Ok(fragment) = crate::resolver::html::fragment(html) else {
+        return (String::new(), vec![]);
+    };
+    let body = super::lines(&super::social::html_lines(fragment.root_element()));
+    let anchor = scraper::Selector::parse("a[href]").expect("static selector");
+    let links = fragment.select(&anchor).filter_map(|a| {
+        let href = a.value().attr("href")?.trim().to_owned();
+        web_url(&href)?;
+        let classes: Vec<&str> = a.value().classes().collect();
+        let kind = if classes.contains(&"hashtag") {
+            EntityKind::Hashtag
+        } else if classes.contains(&"mention") {
+            EntityKind::Mention
+        } else {
+            EntityKind::Url
+        };
+        let shown = a.text().collect::<String>();
+        let shown = shown.split_whitespace().collect::<Vec<_>>().join(" ");
+        Some((shown, kind, href))
+    });
+    let entities = post::find_in(&body, links);
+    (body, entities)
+}
+
+/// A status's photos and videos (`media_attachments`): an image's preview, a video's or GIF's
+/// still with the MP4 itself (`url`) to play. Audio and unknown attachments are left out.
+fn attachments(v: &Value) -> Vec<Media> {
+    v.as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let still = text(&m["preview_url"]).or_else(|| text(&m["url"]))?;
+            let dimension = |key: &str| {
+                m["meta"]["original"][key]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+            };
+            let size = (dimension("width"), dimension("height"));
+            let alt = text(&m["description"]);
+            let video = text(&m["url"]);
+            match m["type"].as_str()? {
+                "image" => Some(Media::photo(still, size.0, size.1, alt)),
+                "video" => Some(Media::video(
+                    MediaKind::Video,
+                    still,
+                    video,
+                    "video/mp4",
+                    size,
+                    alt,
+                )),
+                "gifv" => Some(Media::video(
+                    MediaKind::Gif,
+                    still,
+                    video,
+                    "video/mp4",
+                    size,
+                    alt,
+                )),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// A status as its post: its author (the handle with its server), text with its links, media,
+/// counts and content warning. `host` is the server that answered, whose own accounts' `acct`
+/// names no server.
+fn status_post(v: &Value, host: &str) -> Option<Post> {
+    let account = &v["account"];
+    let acct = text(&account["acct"])?;
+    let handle = if acct.contains('@') {
+        acct.clone()
+    } else {
+        format!("{acct}@{host}")
+    };
+    let (body, entities) = rich(&text(&v["content"]).unwrap_or_default());
+    let url = text(&v["url"])
+        .filter(|u| web_url(u).is_some())
+        .or_else(|| text(&v["uri"]))?;
+    Some(Post {
+        network: "mastodon".into(),
+        url,
+        author: Author {
+            name: text(&account["display_name"]).or(Some(acct)),
+            handle: Some(handle),
+            avatar: text(&account["avatar_static"]).or_else(|| text(&account["avatar"])),
+            verified: None,
+            url: text(&account["url"]),
+            ..Author::default()
+        },
+        text: body,
+        entities,
+        published: post::time(&v["created_at"]),
+        media: attachments(&v["media_attachments"]),
+        quoted: None,
+        counts: Counts::now(
+            v["favourites_count"].as_u64(),
+            v["replies_count"].as_u64(),
+            v["reblogs_count"].as_u64(),
+        ),
+        language: text(&v["language"]),
+        content_warning: text(&v["spoiler_text"]),
+        sensitive: v["sensitive"] == true,
+    })
+}
+
 /// The card of a status, or `None` when the instance says it does not exist. A body that is not
 /// a Mastodon status, or a status of another account than the link's, is `Declined`.
 pub fn card(
@@ -118,12 +230,25 @@ pub fn card(
         Some(super::excerpt(&shown, 120))
     };
     doc.description = (!shown.is_empty()).then(|| super::excerpt_lines(&shown, 200));
-    doc.image = v["media_attachments"][0]["preview_url"]
-        .as_str()
-        .filter(|_| v["sensitive"] != true)
-        .or(account["avatar_static"].as_str())
-        .and_then(web_url)
-        .map(String::from);
+    let mut post = status_post(&v, &target.host);
+    // The post it quotes, where its author accepted the quote (Mastodon 4.4's `quote`).
+    if let Some(post) = post.as_mut() {
+        let quote = &v["quote"];
+        post.quoted = (quote["state"] == "accepted")
+            .then(|| status_post(&quote["quoted_status"], &target.host))
+            .flatten()
+            .map(Box::new);
+    }
+    // Its first photo or video still, none when they are sensitive; the author's avatar only
+    // for a post without media.
+    doc.image = match v["media_attachments"][0]["preview_url"].as_str() {
+        Some(_) if v["sensitive"] == true => None,
+        Some(preview) => Some(preview),
+        None => account["avatar_static"].as_str(),
+    }
+    .and_then(web_url)
+    .map(String::from);
+    doc.post = post;
     for (key, value) in [
         ("author", text(&account["acct"])),
         ("author_name", text(&account["display_name"])),
@@ -361,6 +486,106 @@ mod tests {
         let error = card(base.clone(), &target, 404, &read("not-mastodon.html")).unwrap_err();
         assert!(error.is::<Declined>());
         assert!(card(base, &media, 200, &read("status-1.json")).is_err());
+    }
+
+    /// The post from the API it reads: author with avatar and server, text with its links and
+    /// mentions (UTF-16 offsets), photo, counts; a video plays its MP4, a quote is the quoted
+    /// post, and sensitive media is no `image`.
+    #[test]
+    fn the_post_as_mastodon_shows_it() {
+        let target = link("https://mastodon.social/@Mastodon/116929144390213579");
+        let base = ResourceMeta::new(
+            "https://mastodon.social/@Mastodon/116929144390213579",
+            "mastodon",
+            3600,
+        );
+        let body = read("status-media-116929144390213579.json");
+        let doc = card(base.clone(), &target, 200, &body).unwrap().unwrap();
+        let post = doc.post.as_ref().unwrap();
+        assert_eq!(post.network, "mastodon");
+        assert_eq!(
+            post.url,
+            "https://mastodon.social/@Mastodon/116929144390213579"
+        );
+        assert_eq!(
+            post.author.handle.as_deref(),
+            Some("Mastodon@mastodon.social")
+        );
+        assert!(post
+            .author
+            .avatar
+            .as_deref()
+            .unwrap()
+            .starts_with("https://"));
+        assert_eq!(post.author.verified, None);
+        assert!(post
+            .text
+            .starts_with("New in Mastodon 4.6: Newsletters 📬\n\nMastodon servers now support"));
+        assert_eq!(post.media.len(), 1);
+        assert_eq!(post.media[0].kind, MediaKind::Photo);
+        assert_eq!(doc.image.as_deref(), Some(post.media[0].url.as_str()));
+        assert!(post.counts.as_ref().unwrap().likes.is_some());
+        assert!(post.published.is_some());
+        let utf16: Vec<u16> = post.text.encode_utf16().collect();
+        let blog = post
+            .entities
+            .iter()
+            .find(|e| e.kind == EntityKind::Url)
+            .unwrap();
+        assert_eq!(
+            String::from_utf16(&utf16[blog.start as usize..blog.end as usize]).unwrap(),
+            "https://blog.joinmastodon.org/2026/06/mastodon-4.6/"
+        );
+        for e in &post.entities {
+            let shown = String::from_utf16(&utf16[e.start as usize..e.end as usize]).unwrap();
+            match e.kind {
+                EntityKind::Hashtag => assert!(shown.starts_with('#'), "{shown}"),
+                EntityKind::Mention => assert!(shown.starts_with('@'), "{shown}"),
+                EntityKind::Url => assert!(e.href.starts_with("https://"), "{shown}"),
+            }
+        }
+        // A video, sensitive, quoting a post whose author accepted the quote.
+        let mut v: Value = serde_json::from_slice(&body).unwrap();
+        v["media_attachments"][0]["type"] = "video".into();
+        v["media_attachments"][0]["url"] = "https://files.mastodon.social/v.mp4".into();
+        v["sensitive"] = true.into();
+        v["spoiler_text"] = "spoilers".into();
+        let mut quoted: Value = serde_json::from_slice(&read("status-1.json")).unwrap();
+        quoted["account"]["acct"] = "Gargron".into();
+        v["quote"] = serde_json::json!({"state": "accepted", "quoted_status": quoted});
+        let doc = card(base.clone(), &target, 200, &serde_json::to_vec(&v).unwrap())
+            .unwrap()
+            .unwrap();
+        let post = doc.post.unwrap();
+        assert_eq!(post.media[0].kind, MediaKind::Video);
+        assert_eq!(
+            post.media[0].video_url.as_deref(),
+            Some("https://files.mastodon.social/v.mp4")
+        );
+        assert!(post.sensitive);
+        assert_eq!(post.content_warning.as_deref(), Some("spoilers"));
+        assert_eq!(doc.image, None);
+        let quoted = post.quoted.unwrap();
+        assert_eq!(
+            quoted.author.handle.as_deref(),
+            Some("Gargron@mastodon.social")
+        );
+        // A quote its author has not accepted shows nothing of the quoted post.
+        v["quote"]["state"] = "pending".into();
+        let doc = card(base, &target, 200, &serde_json::to_vec(&v).unwrap())
+            .unwrap()
+            .unwrap();
+        assert!(doc.post.unwrap().quoted.is_none());
+        // A post without media shows its author's avatar as `image`.
+        let doc = card(
+            ResourceMeta::new("https://mastodon.social/@Gargron/1", "mastodon", 3600),
+            &link("https://mastodon.social/@Gargron/1"),
+            200,
+            &read("status-1.json"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(doc.image, doc.post.unwrap().author.avatar);
     }
 
     #[test]

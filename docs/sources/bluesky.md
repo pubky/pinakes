@@ -68,7 +68,15 @@ A post is a `SocialMediaPosting`.
 - `name` is the first 120 characters of the text on one line, or "Post by {author}" for a post
   without text.
 - `description` is the first 200 characters of the text, with its line breaks.
-- `image` is the thumbnail of the first attached image, else the author's avatar.
+- `image` is the first attached image's thumbnail or video still, none when the post's labels
+  mark it adult or graphic; the author's avatar for a post without images or video.
+- `post` is the post as Bluesky's embed shows it ([post](../api.md#post)): the author (display
+  name, handle, avatar, `verified` from Bluesky's verification, `verified_type` `verifier` for a
+  trusted verifier), the text with its links, mentions and tags (the record's facets), the
+  attached images (a gallery's too) or video (its HLS playlist and still, a `gif` when Bluesky
+  shows it as one), the quoted post (a record embed, also beside media), likes, replies and
+  reposts, and the language. A quoted post that is gone, blocked, detached, or by an account
+  hidden from logged-out viewers is no `quoted`.
 
 ### Profiles
 

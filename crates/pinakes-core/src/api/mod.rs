@@ -950,6 +950,15 @@ pub(crate) fn card(row: &Value) -> Result<Card, ApiError> {
                 .collect()
         })
         .unwrap_or_default();
+    // A post read, never one found gone or refused (a blocked card has none of the post).
+    let post = doc
+        .as_ref()
+        .filter(|d| {
+            status != "missing"
+                && d.status != model::Status::Missing
+                && d.attributes.get("blocked").is_none_or(|b| b != "true")
+        })
+        .and_then(|d| d.post.clone());
     Ok(Card {
         site: site(
             &uri,
@@ -966,6 +975,7 @@ pub(crate) fn card(row: &Value) -> Result<Card, ApiError> {
         description,
         image,
         stream: doc.as_ref().and_then(|d| d.stream.clone()),
+        post,
         embed,
         episodes: None,
         point: doc.as_ref().and_then(|d| d.location.clone()),
@@ -3389,7 +3399,7 @@ fn related_because(sql: &mut QueryBuilder<'_, Postgres>, item: &str, n: &str, au
 /// The version of a search page's shape, in its ETag: a page cached under another version is
 /// never answered 304. Move it when a search row gains or loses a field, a field reads otherwise
 /// for stored rows, or the same query finds other rows or the same rows in another order.
-pub const SEARCH_SHAPE: u32 = 12;
+pub const SEARCH_SHAPE: u32 = 13;
 /// The most taggers a related row's `because` names.
 pub const BECAUSE_TAGGERS: usize = 3;
 

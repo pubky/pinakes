@@ -345,6 +345,32 @@ pub fn numeric(value: &str) -> bool {
     !value.is_empty() && value.len() <= 20 && value.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// A post read from its page's tags (its Open Graph title, description and image): its network,
+/// address, author and text, with the page's image as its one photo (or, `video`, as the still
+/// of its video, which the page does not give to play).
+pub fn page_post(
+    network: &str,
+    url: &str,
+    author: crate::post::Author,
+    text: &str,
+    image: Option<String>,
+    video: bool,
+) -> crate::post::Post {
+    use crate::post::{Media, MediaKind, Post};
+    let media = image.map(|image| match video {
+        true => Media::video(MediaKind::Video, image, None, "", (None, None), None),
+        false => Media::photo(image, None, None, None),
+    });
+    Post {
+        network: network.into(),
+        url: url.into(),
+        author,
+        text: lines(text),
+        media: media.into_iter().collect(),
+        ..Post::default()
+    }
+}
+
 /// A fact on a card, when there is a value.
 pub fn fact(doc: &mut ResourceMeta, key: &str, value: Option<String>) {
     if let Some(value) = value {

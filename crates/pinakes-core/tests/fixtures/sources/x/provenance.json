@@ -53,5 +53,65 @@
     "sha256": "3e915c4c651a86dff268d3f35cd0c7c9d77481c439170dc71ae03f740757a81a",
     "status": 200,
     "url": "https://x.com/X"
+  },
+  "syndication-1650975586469261312": {
+    "bytes": 3521,
+    "content_type": "application/json; charset=utf-8",
+    "file": "syndication-1650975586469261312.json",
+    "note": "a post whose text escapes & (AT&amp;T) before a hashtag and its video's link: X's indices count the escaped text",
+    "recorded_at": "2026-12-01T01:55:00+00:00",
+    "sha256": "cd8fc096996462c2d100489db29e6ce9d2239dbdfc6b7599919e2afe88ac2adc",
+    "status": 200,
+    "url": "https://cdn.syndication.twimg.com/tweet-result?id=1650975586469261312&lang=en&features=tfw_timeline_list%3A%3Btfw_follower_count_sunset%3Atrue%3Btfw_tweet_edit_backend%3Aon%3Btfw_refsrc_session%3Aon%3Btfw_fosnr_soft_interventions_enabled%3Aon%3Btfw_show_birdwatch_pivots_enabled%3Aon%3Btfw_show_business_verified_badge%3Aon%3Btfw_duplicate_scribes_to_settings%3Aon%3Btfw_use_profile_image_shape_enabled%3Aon%3Btfw_show_blue_verified_badge%3Aon%3Btfw_legacy_timeline_sunset%3Atrue%3Btfw_show_gov_verified_badge%3Aon%3Btfw_show_business_affiliate_badge%3Aon%3Btfw_tweet_edit_frontend%3Aon&token=42oxu1sy9q"
+  },
+  "syndication-1882872996031066248": {
+    "bytes": 2372,
+    "content_type": "application/json; charset=utf-8",
+    "file": "syndication-1882872996031066248.json",
+    "note": "a post with an animated GIF and its alt text",
+    "recorded_at": "2026-12-01T01:30:00+00:00",
+    "sha256": "1dd72006b45c85228d1b9433ef48685476d259d9be21abcaf09c1824e3efad91",
+    "status": 200,
+    "url": "https://cdn.syndication.twimg.com/tweet-result?id=1882872996031066248&lang=en&features=tfw_timeline_list%3A%3Btfw_follower_count_sunset%3Atrue%3Btfw_tweet_edit_backend%3Aon%3Btfw_refsrc_session%3Aon%3Btfw_fosnr_soft_interventions_enabled%3Aon%3Btfw_show_birdwatch_pivots_enabled%3Aon%3Btfw_show_business_verified_badge%3Aon%3Btfw_duplicate_scribes_to_settings%3Aon%3Btfw_use_profile_image_shape_enabled%3Aon%3Btfw_show_blue_verified_badge%3Aon%3Btfw_legacy_timeline_sunset%3Atrue%3Btfw_show_gov_verified_badge%3Aon%3Btfw_show_business_affiliate_badge%3Aon%3Btfw_tweet_edit_frontend%3Aon&token=4kb7x3g2zj"
+  },
+  "syndication-20": {
+    "bytes": 920,
+    "content_type": "application/json; charset=utf-8",
+    "file": "syndication-20.json",
+    "note": "a text post (the first post on X)",
+    "recorded_at": "2026-12-01T01:30:00+00:00",
+    "sha256": "57c9b76bb73282d2dfb94d421d2663aad52d004653df7422805ce4056e1d689f",
+    "status": 200,
+    "url": "https://cdn.syndication.twimg.com/tweet-result?id=20&lang=en&features=tfw_timeline_list%3A%3Btfw_follower_count_sunset%3Atrue%3Btfw_tweet_edit_backend%3Aon%3Btfw_refsrc_session%3Aon%3Btfw_fosnr_soft_interventions_enabled%3Aon%3Btfw_show_birdwatch_pivots_enabled%3Aon%3Btfw_show_business_verified_badge%3Aon%3Btfw_duplicate_scribes_to_settings%3Aon%3Btfw_use_profile_image_shape_enabled%3Aon%3Btfw_show_blue_verified_badge%3Aon%3Btfw_legacy_timeline_sunset%3Atrue%3Btfw_show_gov_verified_badge%3Aon%3Btfw_show_business_affiliate_badge%3Aon%3Btfw_tweet_edit_frontend%3Aon&token=6dq1a2xwd93"
+  },
+  "syndication-2039473910987534599": {
+    "bytes": 7849,
+    "content_type": "application/json; charset=utf-8",
+    "file": "syndication-2039473910987534599.json",
+    "note": "a post with a video (variants up to 2160p) and a mention",
+    "recorded_at": "2026-12-01T01:30:00+00:00",
+    "sha256": "12b50f0e4aa48c26e55fb357e91ad7b133c0b85d68702057d99ab48778e2cad1",
+    "status": 200,
+    "url": "https://cdn.syndication.twimg.com/tweet-result?id=2039473910987534599&lang=en&features=tfw_timeline_list%3A%3Btfw_follower_count_sunset%3Atrue%3Btfw_tweet_edit_backend%3Aon%3Btfw_refsrc_session%3Aon%3Btfw_fosnr_soft_interventions_enabled%3Aon%3Btfw_show_birdwatch_pivots_enabled%3Aon%3Btfw_show_business_verified_badge%3Aon%3Btfw_duplicate_scribes_to_settings%3Aon%3Btfw_use_profile_image_shape_enabled%3Aon%3Btfw_show_blue_verified_badge%3Aon%3Btfw_legacy_timeline_sunset%3Atrue%3Btfw_show_gov_verified_badge%3Aon%3Btfw_show_business_affiliate_badge%3Aon%3Btfw_tweet_edit_frontend%3Aon&token=4xz72cimlmx"
+  },
+  "syndication-2040939165572108545": {
+    "bytes": 10995,
+    "content_type": "application/json; charset=utf-8",
+    "file": "syndication-2040939165572108545.json",
+    "note": "a post with three photos, links and a quoted post with a photo",
+    "recorded_at": "2026-12-01T01:30:00+00:00",
+    "sha256": "8dcda3244f71d3b6b88435b6ef66a8a74b84936d158d2a8b26577c84859faebd",
+    "status": 200,
+    "url": "https://cdn.syndication.twimg.com/tweet-result?id=2040939165572108545&lang=en&features=tfw_timeline_list%3A%3Btfw_follower_count_sunset%3Atrue%3Btfw_tweet_edit_backend%3Aon%3Btfw_refsrc_session%3Aon%3Btfw_fosnr_soft_interventions_enabled%3Aon%3Btfw_show_birdwatch_pivots_enabled%3Aon%3Btfw_show_business_verified_badge%3Aon%3Btfw_duplicate_scribes_to_settings%3Aon%3Btfw_use_profile_image_shape_enabled%3Aon%3Btfw_show_blue_verified_badge%3Aon%3Btfw_legacy_timeline_sunset%3Atrue%3Btfw_show_gov_verified_badge%3Aon%3Btfw_show_business_affiliate_badge%3Aon%3Btfw_tweet_edit_frontend%3Aon&token=4y3ss4yhoey"
+  },
+  "syndication-2119830751713829276": {
+    "bytes": 2198,
+    "content_type": "application/json; charset=utf-8",
+    "file": "syndication-2119830751713829276.json",
+    "note": "a post with one photo and a blank line",
+    "recorded_at": "2026-12-01T01:30:00+00:00",
+    "sha256": "67c073b3578721d94bca1ed82e78107577a18e67c420e8735ce7da8f81bcafc0",
+    "status": 200,
+    "url": "https://cdn.syndication.twimg.com/tweet-result?id=2119830751713829276&lang=en&features=tfw_timeline_list%3A%3Btfw_follower_count_sunset%3Atrue%3Btfw_tweet_edit_backend%3Aon%3Btfw_refsrc_session%3Aon%3Btfw_fosnr_soft_interventions_enabled%3Aon%3Btfw_show_birdwatch_pivots_enabled%3Aon%3Btfw_show_business_verified_badge%3Aon%3Btfw_duplicate_scribes_to_settings%3Aon%3Btfw_use_profile_image_shape_enabled%3Aon%3Btfw_show_blue_verified_badge%3Aon%3Btfw_legacy_timeline_sunset%3Atrue%3Btfw_show_gov_verified_badge%3Aon%3Btfw_show_business_affiliate_badge%3Aon%3Btfw_tweet_edit_frontend%3Aon&token=54zn7jw1lqj"
   }
 }

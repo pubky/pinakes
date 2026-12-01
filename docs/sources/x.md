@@ -1,15 +1,15 @@
 # X
 
-Pinakes reads X (Twitter) posts from X's oEmbed endpoint and profiles from their pages' Open Graph
-tags. No key or account is needed. Posts and profiles are social content.
+Pinakes reads X (Twitter) posts from X's syndication endpoint (the one X's own embeds read), with
+X's oEmbed endpoint when that gives no post, and profiles from their pages' Open Graph tags. No key or account is needed. Posts and profiles are social content.
 
 | | |
 | --- | --- |
 | Source | `x`, official source |
 | Links | `x.com/{handle}/status/{id}`, `x.com/{handle}`, `x.com/i/web/status/{id}`, `x.com/i/status/{id}`; the same on `twitter.com` |
-| Fetches | `GET https://publish.x.com/oembed?omit_script=true&dnt=true&url={post}` for a post, `GET https://x.com/{handle}` for a profile |
+| Fetches | `GET https://cdn.syndication.twimg.com/tweet-result?id={id}&lang=en&features=…&token={token}` for a post, then `GET https://publish.x.com/oembed?omit_script=true&dnt=true&url={post}` when that gives none; `GET https://x.com/{handle}` for a profile |
 | Credentials | None |
-| Rate | Shared per-host default (`limits.host_requests_per_second`) on `publish.x.com` and `x.com` |
+| Rate | Shared per-host default (`limits.host_requests_per_second`) on `cdn.syndication.twimg.com`, `publish.x.com` and `x.com` |
 | Refresh | Within the hour (social content). A link the site refuses: after 1 day, doubling to every 7 days ([refusals](../operations.md#failures-and-retries)) |
 | Card types | `SocialMediaPosting` (post), `Person` (profile) |
 | Keys | None (facts only) |
@@ -43,10 +43,16 @@ profile's sub-pages (such as `/{handle}/likes`).
 
 ### Posts
 
-One request to X's oEmbed endpoint. `url` is the post's root, or
+First one request to X's syndication endpoint, as react-tweet asks it: the post's ID, `lang=en`,
+react-tweet's `features` list and its `token` (`((id / 1e15) * π)` written in base 36, without
+its zeros and point). An answer naming the post (`__typename` `Tweet`, the same ID) is the card.
+
+Any other answer (a 404, an empty object, a `TweetTombstone`, a refusal, an answer that is not
+JSON or names another post) sends the read to X's oEmbed endpoint. `url` is the post's root, or
 `https://x.com/i/web/status/{id}` for a link without an author. A 400 or 404 is `missing`. An
 answer for another post, an answer that is not a JSON object and any other status are errors, and
-the read is retried.
+the read is retried. A 429 or a server error from the syndication endpoint waits as below, so a
+card read before stays.
 
 ### Profiles
 
@@ -75,8 +81,16 @@ A post is a `SocialMediaPosting`.
   without text.
 - `description` is the first 200 characters of the text, with its line breaks and paragraphs.
 - The `pic.twitter.com/…` and `pic.x.com/…` links that X appends at the end of the text for photos
-  and videos are left out of both.
-- `image` is empty: the oEmbed answer carries none.
+  and videos are left out of both. Read from the syndication endpoint, links show as X shows them
+  (`display_url`).
+- `image` is the first photo or video still (X's `medium` size), none when X marks the media
+  sensitive; empty when the oEmbed answer made the card.
+- `post` is the post as X's embed shows it ([post](../api.md#post)): the author with their mark
+  (`verified_type` `blue`, `business` or `government`) and avatar shape, the text with its links,
+  mentions, hashtags and cashtags, up to 4 photos at X's `medium` size, a video's or GIF's still
+  with its MP4 to play (the best one of at most 720p), the quoted post, likes, replies and
+  reposts. From the oEmbed answer, `post` has the text, the author and the time the post's ID
+  carries (none for an ID from before November 2010), without media or counts.
 - `embed` is X's own frame for the post, from the link alone ([embed](../api.md#embed)).
 
 ### Profiles
@@ -99,7 +113,7 @@ link's handle (`Name (@handle) on X`). Otherwise it is the plain card: "Profile 
 | --- | --- |
 | `author` | For a post: the author's handle |
 | `author_name` | For a post: the author's display name |
-| `published` | For a post: its date (`YYYY-MM-DD`), as the oEmbed answer shows it |
+| `published` | For a post: its date (`YYYY-MM-DD`) |
 | `handle` | For a profile: its handle, in lower case |
 | `blocked` | `true` when X refused the request |
 

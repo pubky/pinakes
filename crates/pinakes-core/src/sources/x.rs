@@ -1,12 +1,18 @@
-//! X (Twitter) posts and profiles. A post comes from X's oEmbed endpoint (`publish.x.com`): its
-//! text, author and date. A profile comes from its page's Open Graph tags: name, bio and
-//! avatar. No key, no account. Every spelling (twitter.com, mobile., a photo's address) is one
-//! resource at `https://x.com/{handle}[/status/{id}]`.
+//! X (Twitter) posts and profiles. A post comes from X's syndication endpoint
+//! (`cdn.syndication.twimg.com`, the one X's own embeds and react-tweet read): its text with its
+//! links, author, avatar, photos, videos, quoted post and counts. When that endpoint gives no post,
+//! X's oEmbed endpoint (`publish.x.com`) gives its text, author and date. A profile comes from its
+//! page's Open Graph tags: name, bio and avatar. No key, no account. Every spelling (twitter.com,
+//! mobile., a photo's address) is one resource at `https://x.com/{handle}[/status/{id}]`.
 use super::{
     social::{self, Oembed, Page, Shape},
     text, web_url, Context, Example, Source,
 };
-use crate::model::ResourceMeta;
+use crate::{
+    model::ResourceMeta,
+    post::{self, Author, Counts, EntityKind, Media, MediaKind, Post},
+    resolver::{egress::FetchOptions, interstitial::Blocked},
+};
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
 use serde_json::Value;
@@ -15,6 +21,377 @@ pub struct X;
 
 const SITE: &str = "x.com";
 const OEMBED: &str = "https://publish.x.com/oembed?omit_script=true&dnt=true";
+const SYNDICATION: &str = "https://cdn.syndication.twimg.com/tweet-result";
+/// The features react-tweet asks the syndication endpoint for (its `fetchTweet`).
+const FEATURES: &str = "tfw_timeline_list:;tfw_follower_count_sunset:true;tfw_tweet_edit_backend:on;tfw_refsrc_session:on;tfw_fosnr_soft_interventions_enabled:on;tfw_show_birdwatch_pivots_enabled:on;tfw_show_business_verified_badge:on;tfw_duplicate_scribes_to_settings:on;tfw_use_profile_image_shape_enabled:on;tfw_show_blue_verified_badge:on;tfw_legacy_timeline_sunset:true;tfw_show_gov_verified_badge:on;tfw_show_business_affiliate_badge:on;tfw_tweet_edit_frontend:on";
+/// The shorter side of the largest video Pinakes names to play (720p).
+const VIDEO_MAX: u32 = 720;
+
+/// The token a read of post `id` from the syndication endpoint carries, as react-tweet makes it:
+/// `((id / 1e15) * π).toString(36)` with every `0` and the point left out.
+pub fn token(id: &str) -> String {
+    let value = id.parse::<f64>().unwrap_or(0.0) / 1e15 * std::f64::consts::PI;
+    radix36(value)
+        .chars()
+        .filter(|c| !matches!(c, '0' | '.'))
+        .collect()
+}
+
+/// A non-negative finite number in base 36 as JavaScript's `Number.prototype.toString(36)`
+/// writes it: V8's `DoubleToRadixCString`, the shortest fraction that reads back as the number.
+fn radix36(value: f64) -> String {
+    const DIGITS: &[u8; 36] = b"0123456789abcdefghijklmnopqrstuvwxyz";
+    const RADIX: f64 = 36.0;
+    if !value.is_finite() || value < 0.0 {
+        return String::new();
+    }
+    let mut integer = value.floor();
+    let mut fraction = value - integer;
+    // Half the distance to the next number: the digits stop once they say no more than that.
+    let mut delta = (0.5 * (f64::from_bits(value.to_bits() + 1) - value)).max(f64::from_bits(1));
+    let mut digits: Vec<u8> = vec![];
+    if fraction >= delta {
+        loop {
+            fraction *= RADIX;
+            delta *= RADIX;
+            let digit = fraction as u8;
+            digits.push(digit);
+            fraction -= f64::from(digit);
+            if (fraction > 0.5 || (fraction == 0.5 && digit & 1 == 1)) && fraction + delta > 1.0 {
+                // Round up, carrying through the digits that were the last one.
+                loop {
+                    match digits.pop() {
+                        None => {
+                            integer += 1.0;
+                            break;
+                        }
+                        Some(d) if d + 1 < 36 => {
+                            digits.push(d + 1);
+                            break;
+                        }
+                        Some(_) => {}
+                    }
+                }
+                break;
+            }
+            if fraction < delta {
+                break;
+            }
+        }
+    }
+    // The integer's digits; those past a double's precision are zeros.
+    let exponent = |x: f64| ((x.to_bits() >> 52) & 0x7ff) as i32 - 1075;
+    let mut whole: Vec<u8> = vec![];
+    while exponent(integer / RADIX) > 0 {
+        integer /= RADIX;
+        whole.push(b'0');
+    }
+    loop {
+        let remainder = integer % RADIX;
+        whole.push(DIGITS[remainder as usize]);
+        integer = (integer - remainder) / RADIX;
+        if integer <= 0.0 {
+            break;
+        }
+    }
+    whole.reverse();
+    let mut out = String::from_utf8(whole).expect("ASCII digits");
+    if !digits.is_empty() {
+        out.push('.');
+        out.extend(digits.iter().map(|&d| char::from(DIGITS[usize::from(d)])));
+    }
+    out
+}
+
+/// The address of a read of post `id` from the syndication endpoint, as react-tweet asks it.
+pub fn syndication_url(id: &str) -> String {
+    let mut url = url::Url::parse(SYNDICATION).expect("static URL");
+    url.query_pairs_mut()
+        .append_pair("id", id)
+        .append_pair("lang", "en")
+        .append_pair("features", FEATURES)
+        .append_pair("token", &token(id));
+    url.into()
+}
+
+/// The syndication endpoint's answer for post `id`, when it names that post (`__typename`
+/// `Tweet`). Anything else (no such post, a tombstone for one X does not show, a refusal, an
+/// answer that is not JSON) is `None`: the oEmbed endpoint is asked instead. A rate limit or a
+/// server error waits (`RetryLater`), so a stored card stays as it is.
+async fn syndicated(cx: &Context<'_>, id: &str) -> Result<Option<Value>> {
+    let fetched = match cx
+        .egress
+        .fetch_with(&syndication_url(id), &FetchOptions::json())
+        .await
+    {
+        Ok(fetched) => fetched,
+        Err(e) if e.is::<Blocked>() => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    super::retry(&fetched)?;
+    if fetched.status != 200 {
+        return Ok(None);
+    }
+    Ok(serde_json::from_slice::<Value>(&fetched.body)
+        .ok()
+        .filter(|v| v["__typename"] == "Tweet" && v["id_str"] == id))
+}
+
+/// `&lt;`, `&gt;` and `&amp;`, as X escapes them in a post's text, as the characters.
+fn unescape(s: &str) -> String {
+    s.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&amp;", "&")
+}
+
+/// A pair of code point offsets (`indices`, `display_text_range`).
+fn indices(v: &Value) -> Option<(usize, usize)> {
+    let a = v[0].as_u64()? as usize;
+    let b = v[1].as_u64()? as usize;
+    (a <= b).then_some((a, b))
+}
+
+/// A post's text as X shows it, from a syndication answer: the part `display_text_range` names
+/// (code points), up to its first photo's or video's link, which is never shown; each link shown
+/// as X shows it (`display_url`) and linked to where it goes (`expanded_url`), each mention,
+/// hashtag and cashtag linked to its page.
+fn post_text(v: &Value) -> (String, Vec<post::Entity>) {
+    let chars: Vec<char> = v["text"].as_str().unwrap_or_default().chars().collect();
+    let (start, mut end) = indices(&v["display_text_range"]).unwrap_or((0, chars.len()));
+    end = end.min(chars.len());
+    let entities = &v["entities"];
+    for media in entities["media"].as_array().into_iter().flatten() {
+        if let Some((at, _)) = indices(&media["indices"]) {
+            end = end.min(at.max(start));
+        }
+    }
+    let start = start.min(end);
+    let slice = |a: usize, b: usize| unescape(&chars[a..b].iter().collect::<String>());
+    let mut spans: Vec<(usize, usize, EntityKind, String, String)> = vec![];
+    for (key, kind) in [
+        ("hashtags", EntityKind::Hashtag),
+        ("symbols", EntityKind::Hashtag),
+        ("user_mentions", EntityKind::Mention),
+        ("urls", EntityKind::Url),
+    ] {
+        for e in entities[key].as_array().into_iter().flatten() {
+            let Some((a, b)) = indices(&e["indices"]).filter(|(_, b)| *b <= end) else {
+                continue;
+            };
+            let (shown, href) = match key {
+                "hashtags" => (
+                    slice(a, b),
+                    text(&e["text"]).map(|t| format!("https://x.com/hashtag/{t}")),
+                ),
+                "symbols" => (
+                    slice(a, b),
+                    text(&e["text"]).map(|t| format!("https://x.com/search?q=%24{t}")),
+                ),
+                "user_mentions" => (
+                    slice(a, b),
+                    text(&e["screen_name"])
+                        .filter(|h| handle(h))
+                        .map(|h| format!("https://x.com/{h}")),
+                ),
+                _ => (
+                    text(&e["display_url"]).unwrap_or_else(|| slice(a, b)),
+                    text(&e["expanded_url"]),
+                ),
+            };
+            if let Some(href) = href {
+                spans.push((a, b, kind, shown, href));
+            }
+        }
+    }
+    spans.sort_by_key(|s| (s.0, s.1));
+    let mut out = post::Text::default();
+    let mut at = start;
+    for (a, b, kind, shown, href) in spans {
+        if a < at || a >= b {
+            continue;
+        }
+        out.push(&slice(at, a));
+        out.link(kind, &shown, &href);
+        at = b;
+    }
+    out.push(&slice(at, end));
+    out.finish()
+}
+
+/// A photo's address at X's `medium` size (`…/media/{name}?format=jpg&name=medium`).
+fn photo_url(still: &str) -> String {
+    let Ok(mut url) = url::Url::parse(still) else {
+        return still.to_owned();
+    };
+    let Some((path, extension)) = url
+        .path()
+        .rsplit_once('.')
+        .map(|(p, e)| (p.to_owned(), e.to_owned()))
+    else {
+        return still.to_owned();
+    };
+    if extension.contains('/') {
+        return still.to_owned();
+    }
+    url.set_path(&path);
+    url.query_pairs_mut()
+        .clear()
+        .append_pair("format", &extension)
+        .append_pair("name", "medium");
+    url.into()
+}
+
+/// The MP4 to play of a video's variants: the best one (by its size in its address, then its
+/// bitrate) whose shorter side is at most 720 pixels, else the smallest. A GIF's one MP4 names no
+/// size.
+fn best_mp4(variants: &Value) -> Option<String> {
+    let size = |url: &str| {
+        url.split('/').find_map(|part| {
+            let (w, h) = part.split_once('x')?;
+            Some((w.parse::<u32>().ok()?, h.parse::<u32>().ok()?))
+        })
+    };
+    let mut mp4: Vec<(Option<u32>, u64, String)> = variants
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|v| v["content_type"] == "video/mp4")
+        .filter_map(|v| {
+            let url = text(&v["url"]).filter(|u| u.starts_with("https://"))?;
+            let short = size(&url).map(|(w, h)| w.min(h));
+            Some((short, v["bitrate"].as_u64().unwrap_or(0), url))
+        })
+        .collect();
+    mp4.sort_by_key(|(short, bitrate, _)| (short.unwrap_or(0), *bitrate));
+    mp4.iter()
+        .rev()
+        .find(|(short, _, _)| short.is_none_or(|s| s <= VIDEO_MAX))
+        .or(mp4.first())
+        .map(|(_, _, url)| url.clone())
+}
+
+/// A post's photos and videos from a syndication answer (`mediaDetails`).
+fn post_media(v: &Value) -> Vec<Media> {
+    v["mediaDetails"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|m| {
+            let still = text(&m["media_url_https"])?;
+            let dimension = |key: &str| {
+                m["original_info"][key]
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+            };
+            let size = (dimension("width"), dimension("height"));
+            let alt = text(&m["ext_alt_text"]);
+            let available = m["ext_media_availability"]["status"]
+                .as_str()
+                .is_none_or(|s| s.eq_ignore_ascii_case("available"));
+            let video = || best_mp4(&m["video_info"]["variants"]).filter(|_| available);
+            match m["type"].as_str()? {
+                "photo" => Some(Media::photo(photo_url(&still), size.0, size.1, alt)),
+                "video" => Some(Media::video(
+                    MediaKind::Video,
+                    still,
+                    video(),
+                    "video/mp4",
+                    size,
+                    alt,
+                )),
+                "animated_gif" => Some(Media::video(
+                    MediaKind::Gif,
+                    still,
+                    video(),
+                    "video/mp4",
+                    size,
+                    alt,
+                )),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// The post a syndication answer names, with the post it quotes when `quoted` (a quoted post
+/// carries none of its own).
+fn syndicated_post(v: &Value, quoted: bool) -> Option<Post> {
+    let user = &v["user"];
+    let screen = text(&user["screen_name"]).filter(|h| handle(h))?;
+    let id = text(&v["id_str"]).filter(|i| social::numeric(i))?;
+    let (body, entities) = post_text(v);
+    let verified_type = text(&user["verified_type"])
+        .map(|t| t.to_ascii_lowercase())
+        .or_else(|| {
+            (user["is_blue_verified"] == true || user["verified"] == true).then(|| "blue".into())
+        });
+    Some(Post {
+        network: "x".into(),
+        url: format!("https://x.com/{}/status/{id}", screen.to_ascii_lowercase()),
+        author: Author {
+            name: text(&user["name"]),
+            handle: Some(screen.clone()),
+            avatar: text(&user["profile_image_url_https"]),
+            verified: Some(verified_type.is_some()),
+            url: Some(format!("https://x.com/{screen}")),
+            verified_type,
+            avatar_shape: text(&user["profile_image_shape"]).map(|s| s.to_ascii_lowercase()),
+        },
+        text: body,
+        entities,
+        published: post::time(&v["created_at"]),
+        media: post_media(v),
+        quoted: v
+            .get("quoted_tweet")
+            .filter(|q| quoted && q.is_object())
+            .and_then(|q| syndicated_post(q, false))
+            .map(Box::new),
+        counts: Counts::now(
+            v["favorite_count"].as_u64(),
+            v["conversation_count"]
+                .as_u64()
+                .or_else(|| v["reply_count"].as_u64()),
+            v["retweet_count"].as_u64(),
+        ),
+        language: text(&v["lang"]).filter(|l| l != "und" && l != "zxx" && l != "qme"),
+        content_warning: None,
+        sensitive: v["possibly_sensitive"] == true,
+    })
+}
+
+/// The card of a post from its syndication answer: its `post`, and from it the fields older
+/// clients read (name, description, the first photo as `image`, the facts).
+pub fn syndicated_card(doc: ResourceMeta, id: &str, v: &Value) -> Result<ResourceMeta> {
+    let post = syndicated_post(v, true).context("X's answer names no post")?;
+    anyhow::ensure!(
+        post.url.ends_with(&format!("/status/{id}")),
+        "X answered for another post"
+    );
+    let mut doc = Shape::Post.card(doc, SITE);
+    let author = post.author.handle.as_ref().map(|h| h.to_ascii_lowercase());
+    let by = post.author.name.clone().or_else(|| author.clone());
+    social::post_text(&mut doc, &post.text, by.as_deref());
+    social::fact(&mut doc, "author", author.clone());
+    social::fact(&mut doc, "author_name", post.author.name.clone());
+    social::fact(
+        &mut doc,
+        "published",
+        post.published.map(|t| t.date_naive().to_string()),
+    );
+    doc.image = post.first_image();
+    doc.source_root = author.map(|a| format!("https://x.com/{a}/status/{id}"));
+    doc.post = Some(post);
+    Ok(doc)
+}
+
+/// When post `id` was published, from the time its ID carries (X's IDs since late 2010:
+/// milliseconds since X's epoch in the bits above the 22nd); `None` for an older ID.
+fn id_time(id: &str) -> Option<chrono::DateTime<chrono::Utc>> {
+    let id: u64 = id.parse().ok()?;
+    (id > 1_000_000_000_000_000)
+        .then(|| chrono::DateTime::from_timestamp_millis(((id >> 22) + 1_288_834_974_657) as i64))
+        .flatten()
+}
 /// First path segments that are X's own pages, never a handle.
 const RESERVED: &[&str] = &[
     "about",
@@ -134,6 +511,24 @@ pub fn post_card(mut doc: ResourceMeta, id: &str, v: &Value) -> Result<ResourceM
     social::fact(&mut doc, "author", author.clone());
     social::fact(&mut doc, "author_name", text(&v["author_name"]));
     social::fact(&mut doc, "published", published);
+    // What oEmbed gives of the post: its text, author and time (from its ID).
+    let page = match &author {
+        Some(author) => format!("https://x.com/{author}/status/{id}"),
+        None => format!("https://x.com/i/web/status/{id}"),
+    };
+    doc.post = Some(Post {
+        network: "x".into(),
+        url: page,
+        author: Author {
+            name: text(&v["author_name"]),
+            handle: author.clone(),
+            url: author.as_ref().map(|a| format!("https://x.com/{a}")),
+            ..Author::default()
+        },
+        text: body,
+        published: id_time(id),
+        ..Post::default()
+    });
     if let Some(author) = author {
         doc.source_root = Some(format!("https://x.com/{author}/status/{id}"));
     }
@@ -206,6 +601,14 @@ impl Source for X {
             ],
             answers: &[
                 E2eAnswer {
+                    host: "cdn.syndication.twimg.com",
+                    path: "/tweet-result",
+                    query: &[("id", "20")],
+                    header: None,
+                    content_type: "application/json",
+                    file: "syndication-20.json",
+                },
+                E2eAnswer {
                     host: "publish.x.com",
                     path: "/oembed",
                     query: &[("url", "https://x.com/jack/status/20")],
@@ -264,13 +667,18 @@ impl Source for X {
                     Some(author) => format!("https://x.com/{author}/status/{id}"),
                     None => format!("https://x.com/i/web/status/{id}"),
                 };
-                match social::oembed(cx, OEMBED, &link).await? {
-                    Oembed::Found(v) => {
-                        let id = id.clone();
-                        crate::resolver::html::blocking(move || post_card(doc, &id, &v)).await??
+                if let Some(v) = syndicated(cx, id).await? {
+                    syndicated_card(doc, id, &v)?
+                } else {
+                    match social::oembed(cx, OEMBED, &link).await? {
+                        Oembed::Found(v) => {
+                            let id = id.clone();
+                            crate::resolver::html::blocking(move || post_card(doc, &id, &v))
+                                .await??
+                        }
+                        Oembed::Missing => cx.missing(uri, self),
+                        Oembed::Blocked => social::blocked(doc, Shape::Post, SITE),
                     }
-                    Oembed::Missing => cx.missing(uri, self),
-                    Oembed::Blocked => social::blocked(doc, Shape::Post, SITE),
                 }
             }
             Target::Profile(handle) => {
@@ -475,6 +883,337 @@ mod tests {
         let doc = post_card(base, "20", &v).unwrap();
         assert_eq!(doc.name.as_deref(), Some("Post by jack"));
         assert_eq!(doc.description, None);
+    }
+
+    /// The token is react-tweet's, as JavaScript writes the number in base 36 (vectors from
+    /// Node's `((Number(id) / 1e15) * Math.PI).toString(36)`).
+    #[test]
+    fn tokens_as_javascript_writes_them() {
+        for (id, written, token_) in [
+            ("1", "0.000000000bhi2ay3f28n", "bhi2ay3f28n"),
+            ("2", "0.000000000mz04lw6u4h9", "mz4lw6u4h9"),
+            ("7", "0.0000000028eig4mnxfp", "28eig4mnxfp"),
+            ("20", "0.000000006dq1a2xwd93", "6dq1a2xwd93"),
+            ("1000", "0.00000008v25s032yek", "8v25s32yek"),
+            ("123456789", "0.0000ng9m4sqe3h", "ng9m4sqe3h"),
+            ("999999999999999999", "2f9.lc2ug9mm", "2f9lc2ug9mm"),
+            ("1234567890123456789", "2zq.ic77uqyk", "2zqic77uqyk"),
+            ("1585341984679469056", "3uc.hycv2wqc", "3uchycv2wqc"),
+            ("1882872996031066248", "4kb.7x30g2zj", "4kb7x3g2zj"),
+            ("2039473910987534599", "4xz.72cimlmx", "4xz72cimlmx"),
+            ("2119830751713829276", "54z.n7jw1lqj", "54zn7jw1lqj"),
+        ] {
+            let value = id.parse::<f64>().unwrap() / 1e15 * std::f64::consts::PI;
+            assert_eq!(radix36(value), written, "{id}");
+            assert_eq!(token(id), token_, "{id}");
+        }
+        assert_eq!(radix36(0.0), "0");
+        assert_eq!(radix36(35.0), "z");
+        assert_eq!(radix36(36.5), "10.i");
+        assert!(syndication_url("20").ends_with("&token=6dq1a2xwd93"));
+    }
+
+    fn syndicated_doc(id: &str) -> ResourceMeta {
+        let v: Value = serde_json::from_slice(&read(&format!("syndication-{id}.json"))).unwrap();
+        let base = ResourceMeta::new(&format!("https://x.com/i/web/status/{id}"), "x", 3600);
+        syndicated_card(base, id, &v).unwrap()
+    }
+
+    /// A text post: its author with their mark and avatar, its time and counts, and the fields
+    /// older clients read.
+    #[test]
+    fn a_post_from_the_syndication_endpoint() {
+        let doc = syndicated_doc("20");
+        assert_eq!(doc.name.as_deref(), Some("just setting up my twttr"));
+        assert_eq!(doc.attributes["author"], "jack");
+        assert_eq!(doc.attributes["published"], "2006-03-21");
+        assert_eq!(doc.image, None);
+        assert_eq!(
+            doc.source_root.as_deref(),
+            Some("https://x.com/jack/status/20")
+        );
+        let post = doc.post.unwrap();
+        assert_eq!(post.network, "x");
+        assert_eq!(post.url, "https://x.com/jack/status/20");
+        assert_eq!(post.text, "just setting up my twttr");
+        assert_eq!(post.author.handle.as_deref(), Some("jack"));
+        assert_eq!(post.author.verified, Some(true));
+        assert_eq!(post.author.verified_type.as_deref(), Some("blue"));
+        assert!(post
+            .author
+            .avatar
+            .unwrap()
+            .starts_with("https://pbs.twimg.com/"));
+        assert_eq!(
+            post.published.unwrap().to_rfc3339(),
+            "2006-03-21T20:50:14+00:00"
+        );
+        let counts = post.counts.unwrap();
+        assert!(counts.likes.unwrap() > 300_000);
+        assert!(post.media.is_empty() && post.quoted.is_none());
+        assert_eq!(post.language.as_deref(), Some("en"));
+        // An answer for another post is no card of this one.
+        let v: Value = serde_json::from_slice(&read("syndication-20.json")).unwrap();
+        let base = ResourceMeta::new("https://x.com/jack/status/21", "x", 3600);
+        assert!(syndicated_card(base, "21", &v).is_err());
+    }
+
+    /// A photo at X's medium size, its link (`pic.x.com`) left out of the text; the photo is the
+    /// card's `image` too.
+    #[test]
+    fn a_post_with_a_photo() {
+        let doc = syndicated_doc("2119830751713829276");
+        let post = doc.post.as_ref().unwrap();
+        assert!(post.text.ends_with("concludes with the exact same thing"));
+        assert!(!post.text.contains("t.co") && post.entities.is_empty());
+        assert_eq!(post.media.len(), 1);
+        let photo = &post.media[0];
+        assert_eq!(photo.kind, MediaKind::Photo);
+        assert_eq!(
+            photo.url,
+            "https://pbs.twimg.com/media/HWsmi3PXkAABeHx?format=png&name=medium"
+        );
+        assert_eq!((photo.width, photo.height), (Some(531), Some(414)));
+        assert_eq!(doc.image.as_deref(), Some(photo.url.as_str()));
+        assert_eq!(post.author.avatar_shape.as_deref(), Some("circle"));
+        assert_eq!(post.counts.as_ref().unwrap().replies, Some(22));
+        assert_eq!(
+            doc.description.as_deref().unwrap(),
+            "this guy has been on a rampage trying to dunk on me for saying bitcoin is dying in el \
+             salvador\n\nwhen his own viral post from just 3 months ago concludes with the exact \
+             same thing"
+        );
+    }
+
+    /// A video plays its best MP4 of at most 720p, its still the poster; a mention links its
+    /// account (UTF-16 offsets); a government account's mark and square avatar.
+    #[test]
+    fn a_post_with_a_video() {
+        let post = syndicated_doc("2039473910987534599").post.unwrap();
+        let video = &post.media[0];
+        assert_eq!(video.kind, MediaKind::Video);
+        assert!(video.url.contains("amplify_video_thumb"));
+        assert_eq!(video.poster.as_deref(), Some(video.url.as_str()));
+        assert_eq!(
+            video.video_url.as_deref(),
+            Some("https://video.twimg.com/amplify_video/2039472704156577792/vid/avc1/1280x720/ZV4C5POdZKCcdt5h.mp4")
+        );
+        assert_eq!(video.video_type.as_deref(), Some("video/mp4"));
+        let mention = &post.entities[0];
+        assert_eq!(mention.kind, EntityKind::Mention);
+        assert_eq!(mention.href, "https://x.com/NASAKennedy");
+        let utf16: Vec<u16> = post.text.encode_utf16().collect();
+        assert_eq!(
+            String::from_utf16(&utf16[mention.start as usize..mention.end as usize]).unwrap(),
+            "@NASAKennedy"
+        );
+        assert_eq!(post.author.verified_type.as_deref(), Some("government"));
+        assert_eq!(post.author.avatar_shape.as_deref(), Some("square"));
+        assert!(post.text.ends_with("astronauts on Mars."));
+        // The best MP4 of at most 720p, else the smallest; one of no size (a GIF's) plays.
+        let variants = serde_json::json!([
+            {"content_type": "video/mp4", "bitrate": 9, "url": "https://v.example.com/vid/1920x1080/a.mp4"},
+            {"content_type": "application/x-mpegURL", "url": "https://v.example.com/pl/a.m3u8"},
+            {"content_type": "video/mp4", "bitrate": 5, "url": "https://v.example.com/vid/1080x1920/b.mp4"},
+        ]);
+        assert_eq!(
+            best_mp4(&variants).as_deref(),
+            Some("https://v.example.com/vid/1080x1920/b.mp4")
+        );
+        let variants = serde_json::json!([
+            {"content_type": "video/mp4", "bitrate": 2, "url": "https://v.example.com/vid/720x1280/c.mp4"},
+            {"content_type": "video/mp4", "bitrate": 1, "url": "https://v.example.com/vid/480x852/d.mp4"},
+            {"content_type": "video/mp4", "bitrate": 3, "url": "http://v.example.com/vid/480x852/e.mp4"},
+        ]);
+        assert_eq!(
+            best_mp4(&variants).as_deref(),
+            Some("https://v.example.com/vid/720x1280/c.mp4")
+        );
+    }
+
+    /// X's text escapes `&`, `<` and `>`, and its indices count the escaped text: the slices are
+    /// taken there and unescaped. A reply's leading mentions (before `display_text_range`) are
+    /// not shown.
+    #[test]
+    fn indices_count_the_escaped_text() {
+        let post = syndicated_doc("1650975586469261312").post.unwrap();
+        assert!(post.text.contains("See what AT&T engineer, Suja John"));
+        assert!(post.text.ends_with("#ConnectingChangesEverything"));
+        let utf16: Vec<u16> = post.text.encode_utf16().collect();
+        let shown: Vec<(EntityKind, String)> = post
+            .entities
+            .iter()
+            .map(|e| {
+                (
+                    e.kind,
+                    String::from_utf16(&utf16[e.start as usize..e.end as usize]).unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (EntityKind::Mention, "@AST_SpaceMobile".to_owned()),
+                (
+                    EntityKind::Hashtag,
+                    "#ConnectingChangesEverything".to_owned()
+                ),
+            ]
+        );
+        assert_eq!(
+            post.entities[1].href,
+            "https://x.com/hashtag/ConnectingChangesEverything"
+        );
+        let reply = serde_json::json!({
+            "text": "@jack a &lt;b&gt; &amp; #c 😀 $X https://t.co/1",
+            "display_text_range": [6, 46],
+            "entities": {
+                "user_mentions": [{"indices": [0, 5], "screen_name": "jack"}],
+                "hashtags": [{"indices": [24, 26], "text": "c"}],
+                "symbols": [{"indices": [29, 31], "text": "X"}],
+                "urls": [{"indices": [32, 46], "url": "https://t.co/1",
+                          "display_url": "example.com/a…", "expanded_url": "https://example.com/a/b"}]
+            }
+        });
+        let (text, entities) = post_text(&reply);
+        assert_eq!(text, "a <b> & #c 😀 $X example.com/a…");
+        let utf16: Vec<u16> = text.encode_utf16().collect();
+        let shown: Vec<String> = entities
+            .iter()
+            .map(|e| String::from_utf16(&utf16[e.start as usize..e.end as usize]).unwrap())
+            .collect();
+        assert_eq!(shown, ["#c", "$X", "example.com/a…"]);
+        assert_eq!(entities[1].href, "https://x.com/search?q=%24X");
+    }
+
+    #[test]
+    fn a_post_with_a_gif() {
+        let post = syndicated_doc("1882872996031066248").post.unwrap();
+        let gif = &post.media[0];
+        assert_eq!(gif.kind, MediaKind::Gif);
+        assert_eq!(
+            gif.video_url.as_deref(),
+            Some("https://video.twimg.com/tweet_video/GiFPAi8WYAEgiBu.mp4")
+        );
+        assert_eq!(gif.alt.as_deref(), Some("Earth Blue Ghost GIF by NASA"));
+    }
+
+    /// Three photos, links shown as X shows them and linked where they go, and the quoted post
+    /// with its own photo and no quoted post of its own.
+    #[test]
+    fn a_post_quoting_another() {
+        let post = syndicated_doc("2040939165572108545").post.unwrap();
+        assert_eq!(post.media.len(), 3);
+        assert!(post.media.iter().all(|m| m.kind == MediaKind::Photo));
+        let utf16: Vec<u16> = post.text.encode_utf16().collect();
+        let shown = |e: &post::Entity| {
+            String::from_utf16(&utf16[e.start as usize..e.end as usize]).unwrap()
+        };
+        let links: Vec<(String, &str)> = post
+            .entities
+            .iter()
+            .map(|e| (shown(e), e.href.as_str()))
+            .collect();
+        assert_eq!(
+            links[0],
+            (
+                "plus.nasa.gov/scheduled-vide…".to_owned(),
+                "https://plus.nasa.gov/scheduled-video/nasas-artemis-ii-crew-flies-around-the-moon-official-broadcast/"
+            )
+        );
+        assert_eq!(links.len(), 4);
+        assert!(!post.text.contains("t.co/"));
+        let quoted = post.quoted.unwrap();
+        assert_eq!(
+            quoted.url,
+            "https://x.com/spacesfuture/status/2040936255358464306"
+        );
+        assert_eq!(quoted.text, "x.com/SpacesFuture/s…");
+        assert_eq!(quoted.media.len(), 1);
+        assert!(quoted.quoted.is_none());
+        assert_eq!(post.author.verified, Some(false));
+    }
+
+    /// The oEmbed endpoint answers when the syndication endpoint gives no post (here none, or a
+    /// tombstone): text, author and the time the ID carries.
+    #[tokio::test(start_paused = true)]
+    async fn oembed_answers_when_the_syndication_endpoint_gives_no_post() {
+        let id = "2119830751713829276";
+        let mut oembed = url::Url::parse(OEMBED).unwrap();
+        oembed
+            .query_pairs_mut()
+            .append_pair("url", &format!("https://x.com/joenakamoto/status/{id}"));
+        let syndication = syndication_url(id);
+        for answer in [None, Some(br#"{"__typename":"TweetTombstone"}"#.to_vec())] {
+            let mut routes = vec![(
+                oembed.as_str(),
+                200,
+                "application/json",
+                read("oembed-joenakamoto-2119830751713829276.json"),
+            )];
+            if let Some(body) = answer.clone() {
+                routes.push((syndication.as_str(), 200, "application/json", body));
+            }
+            let (egress, recorded) = crate::sources::fixture::egress(routes);
+            let cx = Context {
+                egress: &egress,
+                ttl: 3600,
+            };
+            let doc = X
+                .resolve(&cx, &format!("https://x.com/joenakamoto/status/{id}"))
+                .await
+                .unwrap();
+            assert_eq!(recorded.asked()[0], syndication);
+            let post = doc.post.unwrap();
+            assert!(post.text.starts_with("this guy has been on a rampage"));
+            assert_eq!(post.author.handle.as_deref(), Some("joenakamoto"));
+            assert!(post.media.is_empty() && post.counts.is_none());
+            assert_eq!(
+                post.published.unwrap().to_rfc3339(),
+                "2026-11-09T16:33:30.416+00:00"
+            );
+        }
+        // The syndication endpoint's post is the card, and no oEmbed is asked.
+        let (egress, recorded) = crate::sources::fixture::egress(vec![(
+            syndication.as_str(),
+            200,
+            "application/json",
+            read("syndication-2119830751713829276.json"),
+        )]);
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let doc = X
+            .resolve(
+                &cx,
+                &format!("https://twitter.com/JoeNakamoto/status/{id}/photo/1"),
+            )
+            .await
+            .unwrap();
+        assert_eq!(recorded.asked(), std::slice::from_ref(&syndication));
+        assert_eq!(doc.post.unwrap().media.len(), 1);
+        assert_eq!(
+            doc.source_root.as_deref(),
+            Some("https://x.com/joenakamoto/status/2119830751713829276")
+        );
+        // A rate limit waits: the stored card stays.
+        let (egress, _) = crate::sources::fixture::egress(vec![(
+            syndication.as_str(),
+            429,
+            "application/json",
+            b"{}".to_vec(),
+        )]);
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let error = X
+            .resolve(&cx, &format!("https://x.com/joenakamoto/status/{id}"))
+            .await
+            .unwrap_err();
+        assert!(error.is::<crate::resolver::RetryLater>());
+        assert_eq!(id_time("20"), None);
     }
 
     #[test]

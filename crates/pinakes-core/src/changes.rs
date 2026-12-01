@@ -27,6 +27,13 @@ pub fn normalize(doc: &ResourceMeta) -> Value {
     if let Some(attrs) = object.get_mut("attributes").and_then(Value::as_object_mut) {
         attrs.remove("content_length");
     }
+    // A post's likes, replies and reposts are what it had when read, as the fetch clock is.
+    if let Some(post) = object.get_mut("post").and_then(Value::as_object_mut) {
+        post.remove("counts");
+        if let Some(quoted) = post.get_mut("quoted").and_then(Value::as_object_mut) {
+            quoted.remove("counts");
+        }
+    }
     if let Some(aliases) = object.get_mut("aliases").and_then(Value::as_array_mut) {
         aliases.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
         aliases.dedup();
@@ -371,6 +378,7 @@ fn says_more_than(stored: &Value, plain: &ResourceMeta) -> bool {
     stored["name"].as_str() != plain.name.as_deref()
         || stored["description"].is_string()
         || stored["image"].is_string()
+        || stored["post"].is_object()
         || stored["attributes"]
             .as_object()
             .is_some_and(|facts| facts.keys().any(|k| !plain.attributes.contains_key(k)))
@@ -1186,6 +1194,30 @@ mod tests {
             .attributes
             .insert("content_length".into(), "999".into());
         assert!(diff(Some(&normalize(&before)), Some(&normalize(&after))).is_none());
+        // A post's counts are what it had when read: new counts are no change of the card, a new
+        // text is.
+        let post = |likes: u64, text: &str| crate::post::Post {
+            network: "x".into(),
+            url: "https://x.com/jack/status/20".into(),
+            text: text.into(),
+            counts: crate::post::Counts::now(Some(likes), None, None),
+            quoted: Some(Box::new(crate::post::Post {
+                counts: crate::post::Counts::now(Some(likes), None, None),
+                ..Default::default()
+            })),
+            ..Default::default()
+        };
+        let (mut read, mut again) = (before.clone(), before.clone());
+        read.post = Some(post(1, "a"));
+        again.post = Some(post(2, "a"));
+        assert!(diff(Some(&normalize(&read)), Some(&normalize(&again))).is_none());
+        again.post = Some(post(2, "b"));
+        assert_eq!(
+            diff(Some(&normalize(&read)), Some(&normalize(&again)))
+                .unwrap()
+                .fields,
+            ["post"]
+        );
         let base = normalize(&before);
         for (field, value, class) in [
             ("name", json!("Two"), "renamed"),

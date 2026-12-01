@@ -430,6 +430,10 @@ pub struct ResourceMeta {
     /// follows from the link alone (`embed::link`) is added when the card is served, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub embed: Option<crate::embed::Embed>,
+    /// A social post as its network shows it ([`crate::post::Post`]), read by the post's
+    /// source: author, text, media, quoted post and counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub post: Option<crate::post::Post>,
     pub url: String,
     pub site: String,
     /// The service the link is on, by its URL alone ("Spotify", "F-Droid", "Wikidata"), when
@@ -724,6 +728,7 @@ impl ResourceMeta {
             )
         });
         self.embed = self.embed.take().and_then(crate::embed::Embed::bounded);
+        self.post = self.post.take().and_then(crate::post::Post::bounded);
         self.credits = std::mem::take(&mut self.credits)
             .into_iter()
             .filter_map(Credit::bounded)
@@ -753,7 +758,8 @@ impl ResourceMeta {
             if self.shed() {
                 continue;
             }
-            if self.embed.take().is_some()
+            if self.post.take().is_some()
+                || self.embed.take().is_some()
                 || self.description.take().is_some()
                 || self.image.take().is_some()
                 || self.stream.take().is_some()
@@ -782,10 +788,11 @@ impl ResourceMeta {
         true
     }
     /// Drops one of the parts a document too large gives up first, before its description and
-    /// image: an entry of `related` (the last), an attribute (the last), an alias, a client, a
-    /// group key, a performer. False when none is left.
+    /// image: a part of its post (`Post::shed`), an entry of `related` (the last), an attribute
+    /// (the last), an alias, a client, a group key, a performer. False when none is left.
     fn shed(&mut self) -> bool {
-        self.cut_related()
+        self.post.as_mut().is_some_and(crate::post::Post::shed)
+            || self.cut_related()
             || self.attributes.pop_last().is_some()
             || self.aliases.pop().is_some()
             || self.open_in.pop().is_some()
@@ -966,6 +973,49 @@ pub fn valid_id(id: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A document too large gives up its post's parts first (quoted post, media), then the post,
+    /// before its description: older clients keep what they read.
+    #[test]
+    fn a_large_post_sheds_its_parts_before_the_description() {
+        use crate::post::{Media, Post};
+        let media = |n: usize| {
+            (0..4)
+                .map(|i| {
+                    Media::photo(
+                        format!(
+                            "https://p.example.com/{n}/{i}/{}",
+                            "a".repeat(2100 - 300 * n)
+                        ),
+                        None,
+                        None,
+                        Some("alt".into()),
+                    )
+                })
+                .collect::<Vec<_>>()
+        };
+        let mut doc = ResourceMeta::new("https://x.com/jack/status/20", "x", 3600);
+        doc.description = Some("d".repeat(200));
+        doc.post = Some(Post {
+            network: "x".into(),
+            url: "https://x.com/jack/status/20".into(),
+            text: "t".repeat(1400),
+            media: media(1),
+            quoted: Some(Box::new(Post {
+                network: "x".into(),
+                url: "https://x.com/b/status/2".into(),
+                text: "q".into(),
+                media: media(2),
+                ..Post::default()
+            })),
+            ..Post::default()
+        });
+        let doc = doc.bounded(&[]).unwrap();
+        assert!(doc.fits());
+        let post = doc.post.unwrap();
+        assert!(post.quoted.is_none());
+        assert!(!post.media.is_empty() && post.media.len() < 4);
+        assert_eq!(doc.description.unwrap().len(), 200);
+    }
     /// A URI the URL parser refuses keeps its text as written: one with a control character in
     /// it (a NUL, which PostgreSQL stores in no text) is no link. One the parser reads has its
     /// control characters cut or percent-encoded, and is a link.
