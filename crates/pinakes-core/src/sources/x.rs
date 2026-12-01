@@ -128,8 +128,17 @@ async fn syndicated(cx: &Context<'_>, id: &str) -> Result<Option<Value>> {
         Ok(fetched) => fetched,
         Err(e) if e.is::<crate::resolver::RetryLater>() => return Err(e),
         Err(e) if e.is::<Blocked>() => return Ok(None),
+        // A timeout or a failed connection is the network's, not the endpoint's answer: the read
+        // fails and a stored card stays, as on every route.
+        Err(e) if matches!(crate::resolver::error_class(&e), "timeout" | "connect") => {
+            return Err(e)
+        }
         Err(e) => {
-            tracing::debug!(error = %e, "X's syndication endpoint gave no answer; oEmbed is asked");
+            let class = crate::resolver::error_class(&e);
+            tracing::debug!(
+                class,
+                "X's syndication endpoint gave no answer; oEmbed is asked"
+            );
             return Ok(None);
         }
     };

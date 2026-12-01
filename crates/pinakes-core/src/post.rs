@@ -570,10 +570,13 @@ mod tests {
         let mut p = post("see example.com/a…");
         p.entities = vec![link(4, 18)];
         assert_eq!(p.bounded().unwrap().entities.len(), 1);
+        // Cut to 1,497 bytes and `…`: 1,498 UTF-16 units; an entity ending at the `…` ran
+        // through the cut.
         let mut p = post(&format!("{}x", "a".repeat(TEXT_CAP)));
-        let len = utf16_len(&p.text);
-        p.entities = vec![link(0, 1), link(len - 5, len)];
-        assert_eq!(p.bounded().unwrap().entities, vec![link(0, 1)]);
+        p.entities = vec![link(0, 1), link(1490, 1498)];
+        let p = p.bounded().unwrap();
+        assert_eq!(utf16_len(&p.text), 1498);
+        assert_eq!(p.entities, vec![link(0, 1)]);
         let mut p = post("a\0 b");
         p.entities = vec![link(3, 4)];
         let p = p.bounded().unwrap();
