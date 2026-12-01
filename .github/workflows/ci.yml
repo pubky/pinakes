@@ -137,7 +137,7 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
       - name: Build and publish release platforms
-        uses: pubky/ci-workflows/.github/actions/docker/build_and_push@a57f2ae6382a8519ba4aa09d58b706f6b68a4426
+        uses: pubky/ci-workflows/.github/actions/docker/build_and_push@9be45ecd706b732a627b18f355b0adce6ee06be4
         with:
           registry: ghcr.io/pubky
           image: pinakes
