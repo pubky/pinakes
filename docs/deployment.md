@@ -67,7 +67,7 @@ The commands start the daemon with a read-only root file system, named volumes f
 the catalogue files and the text index, and the public port published on the host's loopback only:
 
 ```sh
-PINAKES_IMAGE=ghcr.io/pubky/pinakes:v0.1.0
+PINAKES_IMAGE=ghcr.io/pubky/pinakes:v0.2.0
 docker pull "$PINAKES_IMAGE"
 for v in pinakes-dumps pinakes-catalogues pinakes-search-index; do docker volume create "$v"; done
 docker run --detach --name pinakes --restart unless-stopped \
@@ -232,7 +232,7 @@ repository settings above. These commands create and push the signed tag; they d
 image:
 
 ```sh
-VERSION=v0.1.0
+VERSION=v0.2.0
 git tag -s "$VERSION" -m "Pinakes $VERSION"
 git push origin "refs/tags/$VERSION"
 # After the publish jobs succeed, check that the manifest holds both platforms.
@@ -597,7 +597,7 @@ Follow these steps in order:
    and starts the catalogue imports (`--migrate` instead creates the schema and exits):
 
    ```sh
-   PINAKES_IMAGE=ghcr.io/pubky/pinakes:v0.1.0
+   PINAKES_IMAGE=ghcr.io/pubky/pinakes:v0.2.0
    for v in pinakes-dumps pinakes-catalogues pinakes-search-index; do docker volume create "$v"; done
    docker run --detach --name pinakes --restart unless-stopped \
      --read-only --cap-drop ALL --security-opt no-new-privileges \
