@@ -218,7 +218,11 @@ impl OpenGraph {
 
 /// The Open Graph tags of a page. Run under a parse slot (`html::blocking`).
 pub fn open_graph(body: &str) -> Result<OpenGraph> {
-    let html = html::document(body)?;
+    Ok(open_graph_of(&html::document(body)?))
+}
+
+/// The Open Graph tags of a parsed page.
+pub fn open_graph_of(html: &scraper::Html) -> OpenGraph {
     let selector = scraper::Selector::parse("meta[property]").expect("static selector");
     let mut tags = OpenGraph::default();
     for meta in html.select(&selector) {
@@ -243,7 +247,7 @@ pub fn open_graph(body: &str) -> Result<OpenGraph> {
         }
     }
     tags.image = tags.image.filter(|i| crate::sources::web_url(i).is_some());
-    Ok(tags)
+    tags
 }
 
 /// A post's text as its card's name (its first 120 characters, on one line) and description
