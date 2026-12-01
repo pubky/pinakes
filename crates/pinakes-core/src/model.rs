@@ -758,8 +758,7 @@ impl ResourceMeta {
             if self.shed() {
                 continue;
             }
-            if self.post.take().is_some()
-                || self.embed.take().is_some()
+            if self.embed.take().is_some()
                 || self.description.take().is_some()
                 || self.image.take().is_some()
                 || self.stream.take().is_some()
@@ -788,10 +787,12 @@ impl ResourceMeta {
         true
     }
     /// Drops one of the parts a document too large gives up first, before its description and
-    /// image: a part of its post (`Post::shed`), an entry of `related` (the last), an attribute
-    /// (the last), an alias, a client, a group key, a performer. False when none is left.
+    /// image: a part of its post (`Post::shed`), then the post itself (before any fact, which may
+    /// say `blocked` or `opted_out`), an entry of `related` (the last), an attribute (the last), an
+    /// alias, a client, a group key, a performer. False when none is left.
     fn shed(&mut self) -> bool {
         self.post.as_mut().is_some_and(crate::post::Post::shed)
+            || self.post.take().is_some()
             || self.cut_related()
             || self.attributes.pop_last().is_some()
             || self.aliases.pop().is_some()

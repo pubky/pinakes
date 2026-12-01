@@ -116,7 +116,8 @@ pub fn syndication_url(id: &str) -> String {
 
 /// The syndication endpoint's answer for post `id`, when it names that post (`__typename`
 /// `Tweet`). Anything else (no such post, a tombstone for one X does not show, a refusal, an
-/// answer that is not JSON) is `None`: the oEmbed endpoint is asked instead. A rate limit or a
+/// answer that is not JSON or that the fetch refuses) is `None`: the oEmbed endpoint is asked
+/// instead. A rate limit or a
 /// server error waits (`RetryLater`), so a stored card stays as it is.
 async fn syndicated(cx: &Context<'_>, id: &str) -> Result<Option<Value>> {
     let fetched = match cx
@@ -125,8 +126,12 @@ async fn syndicated(cx: &Context<'_>, id: &str) -> Result<Option<Value>> {
         .await
     {
         Ok(fetched) => fetched,
+        Err(e) if e.is::<crate::resolver::RetryLater>() => return Err(e),
         Err(e) if e.is::<Blocked>() => return Ok(None),
-        Err(e) => return Err(e),
+        Err(e) => {
+            tracing::debug!(error = %e, "X's syndication endpoint gave no answer; oEmbed is asked");
+            return Ok(None);
+        }
     };
     super::retry(&fetched)?;
     if fetched.status != 200 {
@@ -913,8 +918,13 @@ mod tests {
         assert!(syndication_url("20").ends_with("&token=6dq1a2xwd93"));
     }
 
-    fn syndicated_doc(id: &str) -> ResourceMeta {
-        let v: Value = serde_json::from_slice(&read(&format!("syndication-{id}.json"))).unwrap();
+    /// The card of a recorded syndication answer (`syndication-{id}.json`).
+    fn syndicated_doc(file: &str) -> ResourceMeta {
+        let id = file
+            .strip_prefix("syndication-")
+            .and_then(|f| f.strip_suffix(".json"))
+            .unwrap();
+        let v: Value = serde_json::from_slice(&read(file)).unwrap();
         let base = ResourceMeta::new(&format!("https://x.com/i/web/status/{id}"), "x", 3600);
         syndicated_card(base, id, &v).unwrap()
     }
@@ -923,7 +933,7 @@ mod tests {
     /// older clients read.
     #[test]
     fn a_post_from_the_syndication_endpoint() {
-        let doc = syndicated_doc("20");
+        let doc = syndicated_doc("syndication-20.json");
         assert_eq!(doc.name.as_deref(), Some("just setting up my twttr"));
         assert_eq!(doc.attributes["author"], "jack");
         assert_eq!(doc.attributes["published"], "2006-03-21");
@@ -962,7 +972,7 @@ mod tests {
     /// card's `image` too.
     #[test]
     fn a_post_with_a_photo() {
-        let doc = syndicated_doc("2119830751713829276");
+        let doc = syndicated_doc("syndication-2119830751713829276.json");
         let post = doc.post.as_ref().unwrap();
         assert!(post.text.ends_with("concludes with the exact same thing"));
         assert!(!post.text.contains("t.co") && post.entities.is_empty());
@@ -989,7 +999,9 @@ mod tests {
     /// account (UTF-16 offsets); a government account's mark and square avatar.
     #[test]
     fn a_post_with_a_video() {
-        let post = syndicated_doc("2039473910987534599").post.unwrap();
+        let post = syndicated_doc("syndication-2039473910987534599.json")
+            .post
+            .unwrap();
         let video = &post.media[0];
         assert_eq!(video.kind, MediaKind::Video);
         assert!(video.url.contains("amplify_video_thumb"));
@@ -1036,7 +1048,9 @@ mod tests {
     /// not shown.
     #[test]
     fn indices_count_the_escaped_text() {
-        let post = syndicated_doc("1650975586469261312").post.unwrap();
+        let post = syndicated_doc("syndication-1650975586469261312.json")
+            .post
+            .unwrap();
         assert!(post.text.contains("See what AT&T engineer, Suja John"));
         assert!(post.text.ends_with("#ConnectingChangesEverything"));
         let utf16: Vec<u16> = post.text.encode_utf16().collect();
@@ -1088,7 +1102,9 @@ mod tests {
 
     #[test]
     fn a_post_with_a_gif() {
-        let post = syndicated_doc("1882872996031066248").post.unwrap();
+        let post = syndicated_doc("syndication-1882872996031066248.json")
+            .post
+            .unwrap();
         let gif = &post.media[0];
         assert_eq!(gif.kind, MediaKind::Gif);
         assert_eq!(
@@ -1102,7 +1118,9 @@ mod tests {
     /// with its own photo and no quoted post of its own.
     #[test]
     fn a_post_quoting_another() {
-        let post = syndicated_doc("2040939165572108545").post.unwrap();
+        let post = syndicated_doc("syndication-2040939165572108545.json")
+            .post
+            .unwrap();
         assert_eq!(post.media.len(), 3);
         assert!(post.media.iter().all(|m| m.kind == MediaKind::Photo));
         let utf16: Vec<u16> = post.text.encode_utf16().collect();
@@ -1123,6 +1141,10 @@ mod tests {
         );
         assert_eq!(links.len(), 4);
         assert!(!post.text.contains("t.co/"));
+        // Its bounds keep a link X shortened with `…` at the end of a text.
+        let kept = post.clone().bounded().unwrap();
+        assert_eq!(kept.quoted.as_ref().unwrap().entities.len(), 1);
+        assert_eq!(kept.entities, post.entities);
         let quoted = post.quoted.unwrap();
         assert_eq!(
             quoted.url,
@@ -1144,7 +1166,13 @@ mod tests {
             .query_pairs_mut()
             .append_pair("url", &format!("https://x.com/joenakamoto/status/{id}"));
         let syndication = syndication_url(id);
-        for answer in [None, Some(br#"{"__typename":"TweetTombstone"}"#.to_vec())] {
+        for answer in [
+            None,
+            Some(br#"{"__typename":"TweetTombstone"}"#.to_vec()),
+            Some(b"{}".to_vec()),
+            Some(br#"{"__typename":"Tweet","id_str":"20"}"#.to_vec()),
+            Some(b"<html>".to_vec()),
+        ] {
             let mut routes = vec![(
                 oembed.as_str(),
                 200,

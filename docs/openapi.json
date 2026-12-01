@@ -246,11 +246,11 @@
           "post": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/Post",
+                "description": "On a social post's card (`SocialMediaPosting` and its kinds): the post as its network's\nown embed shows it (docs/api.md, Post): network, author, text with its links, photos and\nvideos, the quoted post and counts. Every image and video it names is on the network's\nservers. Absent on every other card, on a post Pinakes could not read (a blocked card) and\non one found gone (`missing`)."
               },
               {
-                "$ref": "#/components/schemas/Post",
-                "description": "On a social post's card (`SocialMediaPosting` and its kinds): the post as its network's\nown embed shows it (docs/api.md, Post): network, author, text with its links, photos and\nvideos, the quoted post and counts. Every image and video it names is on the network's\nservers. Null on every other card, on a post Pinakes could not read (a blocked card) and\non one found gone (`missing`)."
+                "type": "null"
               }
             ]
           },
@@ -1875,11 +1875,11 @@
           "counts": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/PostCounts",
                 "description": "How many likes, replies and reposts it had when read (`read_at`)."
+              },
+              {
+                "type": "null"
               }
             ]
           },
@@ -1918,11 +1918,11 @@
           "quoted": {
             "oneOf": [
               {
-                "type": "null"
-              },
-              {
                 "$ref": "#/components/schemas/Post",
                 "description": "The post it quotes, without that post's own `quoted`."
+              },
+              {
+                "type": "null"
               }
             ]
           },

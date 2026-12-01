@@ -31,8 +31,9 @@ pub struct Card {
     /// On a social post's card (`SocialMediaPosting` and its kinds): the post as its network's
     /// own embed shows it (docs/api.md, Post): network, author, text with its links, photos and
     /// videos, the quoted post and counts. Every image and video it names is on the network's
-    /// servers. Null on every other card, on a post Pinakes could not read (a blocked card) and
+    /// servers. Absent on every other card, on a post Pinakes could not read (a blocked card) and
     /// on one found gone (`missing`).
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub post: Option<crate::post::Post>,
     /// On a podcast show's card (`PodcastSeries`, status `ok`): its latest episodes that have a
     /// `stream`, newest first, at most 5, each as `GET /v1/resources/{id}/episodes` lists it (its

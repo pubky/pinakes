@@ -220,7 +220,7 @@ collapsed. Its `name` is the start of the text on one line.
 | `image` | An image URL. Images point to their origin and are never proxied. A web image (`https` or `http`) is on a named host: never an IP address, `localhost`, a single-label name or a link with a user. |
 | `stream` | Audio a client can play, `{url, type, duration_s, preview}` ([Stream](#stream)). Absent when the card has none. |
 | `embed` | The frame that shows the link as its own site does, `{provider, kind, src, height, aspect, allow, autoplay_param}` ([Embed](#embed)). `null` when there is none and on a `missing` card. |
-| `post` | On a social post's card: the post as its network shows it, to draw it the way the network's own embed does: author, text with its links, photos and videos, the quoted post and counts ([Post](#post)). `null` on every other card, on a blocked card and on a `missing` one. |
+| `post` | On a social post's card: the post as its network shows it, to draw it the way the network's own embed does: author, text with its links, photos and videos, the quoted post and counts ([Post](#post)). Absent on every other card, on a blocked card and on a `missing` one. |
 | `episodes` | On a podcast show's card (`PodcastSeries`, status `ok`) only: its latest episodes that have a `stream`, newest first, at most 5 ([Episodes](#episodes)). Absent on every other card and on a show without one. |
 | `site` | The publishing site ([site](#site)) |
 | `point` | `{lat, lon}` |
@@ -556,7 +556,7 @@ the page's image). Other social sources give no `post`.
 | `published` | RFC 3339 with its time, or `null` when the read gives none (an X post read from oEmbed whose ID carries no time, an Instagram or Threads page) |
 | `media` | Photos and videos in order, at most 4: `{kind, url, width?, height?, alt?, poster?, video_url?, video_type?}`. `kind` is `photo`, `video` or `gif`. `url` is always an image: the photo, or a video's or GIF's still (repeated as `poster`). `video_url` is the video itself, to play only after a press: an MP4 (`video_type` `video/mp4`; on X the best one of at most 720p) or an HLS playlist on Bluesky (`application/x-mpegURL`). A video without `video_url` (Instagram, Telegram) has only its still. `width` and `height` are the original's pixels (Bluesky: its aspect ratio). `[]` when there is none. |
 | `quoted` | The post it quotes, in the same shape without a `quoted` of its own (text up to 600 bytes), or `null`. A quote Mastodon's author has not accepted, and a Bluesky post that is gone, blocked or hidden from logged-out viewers, is `null`. |
-| `counts` | `{likes?, replies?, reposts?, read_at}`: the counts when the card was read (`read_at`); they refresh with the card. `null` when the read gave none. A change of counts alone is no [change](#changes) of the card. |
+| `counts` | `{likes?, replies?, reposts?, read_at}`: the counts when the card was read (`read_at`); they refresh with the card. `null` when the read gave none. A change of counts alone is no [change](#changes) of the card, and the card's history keeps no `counts` and no `quoted`: the quoted post is another author's words, gone from the card at its next read once that post is deleted. |
 | `language` | The post's language (BCP 47), when the network names one |
 | `content_warning` | Mastodon's content warning: show it, and the text after a press. Absent when there is none. |
 | `sensitive` | `true` when the network marks the media sensitive: show it after a press. Absent when `false`. |
@@ -573,7 +573,7 @@ author's avatar on a Mastodon or Bluesky post without media), and the facts (`au
 `author_name`, `published`, the counts) stay.
 
 `post` follows the [social content](design.md#social-content) rules: a post found gone keeps
-nothing (its card's `post` is `null`), a blocked card has none, and a Bluesky author hidden from
+nothing (its card has no `post`), a blocked card has none, and a Bluesky author hidden from
 logged-out viewers gives none.
 
 ### Credits

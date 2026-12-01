@@ -215,8 +215,13 @@ impl Post {
             verified_type: capped(author.verified_type, 32),
             avatar_shape: capped(author.avatar_shape, 32),
         };
-        self.text.retain(|c| c != '\0');
-        if self.text.len() > text_cap {
+        // A NUL (which PostgreSQL stores in no text) becomes U+FFFD, one UTF-16 unit as it was, so
+        // the entities' offsets stay where they were.
+        if self.text.contains('\0') {
+            self.text = self.text.replace('\0', "\u{fffd}");
+        }
+        let cut = self.text.len() > text_cap;
+        if cut {
             crate::model::truncate(&mut self.text, text_cap.saturating_sub('…'.len_utf8()));
             self.text = format!("{}…", self.text.trim_end());
         }
@@ -230,10 +235,9 @@ impl Post {
             }
             keep
         });
-        // An entity cut by `…` would link only part of what it names.
-        if self.text.ends_with('…') {
-            let cut = len - 1;
-            self.entities.retain(|e| e.end <= cut);
+        // An entity the cut ran through would link only part of what it names.
+        if cut {
+            self.entities.retain(|e| e.end < len);
         }
         self.entities.truncate(ENTITIES_CAP);
         self.media = std::mem::take(&mut self.media)
@@ -286,20 +290,6 @@ impl Post {
         }
         self.quoted.take().is_some() || self.media.pop().is_some()
     }
-    /// Every image and video the post names, its quoted post's too: what a client may fetch for
-    /// it.
-    pub fn urls(&self) -> Vec<&str> {
-        let mut out: Vec<&str> = self.author.avatar.iter().map(String::as_str).collect();
-        for m in &self.media {
-            out.push(&m.url);
-            out.extend(m.poster.as_deref());
-            out.extend(m.video_url.as_deref());
-        }
-        if let Some(q) = &self.quoted {
-            out.extend(q.urls());
-        }
-        out
-    }
     /// The image a card of this post shows as its `image` for older clients: its first photo or
     /// video still, none when its media is sensitive.
     pub fn first_image(&self) -> Option<String> {
@@ -318,9 +308,9 @@ impl Media {
         self.alt = capped(self.alt, ALT_CAP);
         self.poster = link(self.poster);
         self.video_url = link(self.video_url).filter(|v| v.starts_with("https://"));
-        self.video_type = self
-            .video_type
-            .filter(|t| self.video_url.is_some() && t.len() <= 64);
+        self.video_type = self.video_type.filter(|t| {
+            self.video_url.is_some() && matches!(t.as_str(), "video/mp4" | "application/x-mpegURL")
+        });
         self.width = self.width.filter(|w| (1..=100_000).contains(w));
         self.height = self.height.filter(|h| (1..=100_000).contains(h));
         Some(self)
@@ -565,6 +555,29 @@ mod tests {
         );
         assert_eq!((p.media[0].width, p.media[0].height), (None, Some(720)));
         assert_eq!(p.media[0].alt.as_ref().unwrap().len(), ALT_CAP);
+    }
+
+    /// A text that ends with `…` of its own (X's shortened `display_url`) keeps the link there;
+    /// only a cut drops the entity it ran through. A NUL keeps the offsets after it.
+    #[test]
+    fn only_a_cut_drops_the_last_entity() {
+        let link = |start, end| Entity {
+            kind: EntityKind::Url,
+            start,
+            end,
+            href: "https://example.com/a/b".into(),
+        };
+        let mut p = post("see example.com/a…");
+        p.entities = vec![link(4, 18)];
+        assert_eq!(p.bounded().unwrap().entities.len(), 1);
+        let mut p = post(&format!("{}x", "a".repeat(TEXT_CAP)));
+        let len = utf16_len(&p.text);
+        p.entities = vec![link(0, 1), link(len - 5, len)];
+        assert_eq!(p.bounded().unwrap().entities, vec![link(0, 1)]);
+        let mut p = post("a\0 b");
+        p.entities = vec![link(3, 4)];
+        let p = p.bounded().unwrap();
+        assert_eq!((p.text.as_str(), p.entities.len()), ("a\u{fffd} b", 1));
     }
 
     #[test]

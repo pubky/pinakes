@@ -83,7 +83,7 @@ A post is a `SocialMediaPosting`.
 - The `pic.twitter.com/…` and `pic.x.com/…` links that X appends at the end of the text for photos
   and videos are left out of both. Read from the syndication endpoint, links show as X shows them
   (`display_url`).
-- `image` is the first photo or video still (X's `medium` size), none when X marks the media
+- `image` is the first photo (at X's `medium` size) or video still, none when X marks the media
   sensitive; empty when the oEmbed answer made the card.
 - `post` is the post as X's embed shows it ([post](../api.md#post)): the author with their mark
   (`verified_type` `blue`, `business` or `government`) and avatar shape, the text with its links,

@@ -27,12 +27,12 @@ pub fn normalize(doc: &ResourceMeta) -> Value {
     if let Some(attrs) = object.get_mut("attributes").and_then(Value::as_object_mut) {
         attrs.remove("content_length");
     }
-    // A post's likes, replies and reposts are what it had when read, as the fetch clock is.
+    // A post's likes, replies and reposts are what it had when read, as the fetch clock is. The
+    // post it quotes is another author's words, which the history of this card never keeps: the
+    // quoted post may be deleted or its author opt out, and this card's next read drops it.
     if let Some(post) = object.get_mut("post").and_then(Value::as_object_mut) {
         post.remove("counts");
-        if let Some(quoted) = post.get_mut("quoted").and_then(Value::as_object_mut) {
-            quoted.remove("counts");
-        }
+        post.remove("quoted");
     }
     if let Some(aliases) = object.get_mut("aliases").and_then(Value::as_array_mut) {
         aliases.sort_by(|a, b| a.as_str().cmp(&b.as_str()));
@@ -1202,7 +1202,7 @@ mod tests {
             text: text.into(),
             counts: crate::post::Counts::now(Some(likes), None, None),
             quoted: Some(Box::new(crate::post::Post {
-                counts: crate::post::Counts::now(Some(likes), None, None),
+                text: format!("quoted {likes}"),
                 ..Default::default()
             })),
             ..Default::default()
@@ -1218,6 +1218,8 @@ mod tests {
                 .fields,
             ["post"]
         );
+        // What the history keeps holds no quoted post.
+        assert!(normalize(&again)["post"].get("quoted").is_none());
         let base = normalize(&before);
         for (field, value, class) in [
             ("name", json!("Two"), "renamed"),

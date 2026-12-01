@@ -40,7 +40,7 @@
     "bytes": 4548,
     "content_type": "application/json; charset=utf-8",
     "file": "bsky-thread-3mz263w23ik2f.json",
-    "note": "a post with a gallery of four images by a verified account",
+    "note": "a post with a gallery of five images by a verified account (the card keeps four)",
     "recorded_at": "2026-12-01T01:35:00+00:00",
     "sha256": "adc7f6b260c1ff481fa783fc799d40f154c13f2f22d571a1e6098d5247bdf51d",
     "status": 200,

@@ -706,23 +706,26 @@ mod tests {
         assert_eq!((doc.description, doc.image), (None, None));
     }
 
-    fn thread_post(did_: &str, key: &str) -> ResourceMeta {
+    /// The card of a recorded thread answer (`bsky-thread-{key}.json`) of a post by `did_`.
+    fn thread_post(did_: &str, file: &str) -> ResourceMeta {
+        let key = file
+            .strip_prefix("bsky-thread-")
+            .and_then(|f| f.strip_suffix(".json"))
+            .unwrap();
         let at = format!("at://{did_}/app.bsky.feed.post/{key}");
         let base = ResourceMeta::new(
             &format!("https://bsky.app/profile/{did_}/post/{key}"),
             "bluesky",
             3600,
         );
-        post_card(base, &at, 200, &read(&format!("bsky-thread-{key}.json")))
-            .unwrap()
-            .unwrap()
+        post_card(base, &at, 200, &read(file)).unwrap().unwrap()
     }
 
     /// The post from the AppView it reads: the author with avatar and verification, the text with
     /// its facets (UTF-16 offsets), the quoted post, counts.
     #[test]
     fn the_post_as_bluesky_shows_it() {
-        let doc = thread_post(DID, "3mxzez2m7wk2r");
+        let doc = thread_post(DID, "bsky-thread-3mxzez2m7wk2r.json");
         let post = doc.post.as_ref().unwrap();
         assert_eq!(post.network, "bluesky");
         assert_eq!(
@@ -758,7 +761,7 @@ mod tests {
     /// (an HLS playlist) shown as a GIF; a gallery of four.
     #[test]
     fn photos_and_videos() {
-        let doc = thread_post(DID, "3n2m24be4e223");
+        let doc = thread_post(DID, "bsky-thread-3n2m24be4e223.json");
         let post = doc.post.unwrap();
         let image = &post.media[0];
         assert_eq!(image.kind, MediaKind::Photo);
@@ -775,9 +778,12 @@ mod tests {
             String::from_utf16(&utf16[mention.start as usize..mention.end as usize]).unwrap(),
             "@germnetwork.com"
         );
-        let post = thread_post("did:plc:dalbbospvxinrzc7a5clbnyj", "3n2xthjwiac22")
-            .post
-            .unwrap();
+        let post = thread_post(
+            "did:plc:dalbbospvxinrzc7a5clbnyj",
+            "bsky-thread-3n2xthjwiac22.json",
+        )
+        .post
+        .unwrap();
         let video = &post.media[0];
         assert_eq!(video.kind, MediaKind::Gif);
         assert!(video
@@ -788,9 +794,12 @@ mod tests {
         assert_eq!(video.video_type.as_deref(), Some("application/x-mpegURL"));
         assert!(video.poster.as_deref().unwrap().ends_with("/thumbnail.jpg"));
         assert_eq!((video.width, video.height), (Some(800), Some(1302)));
-        let post = thread_post("did:plc:fgxcknpm4lhmzizgyqq73bo6", "3mz263w23ik2f")
-            .post
-            .unwrap();
+        let post = thread_post(
+            "did:plc:fgxcknpm4lhmzizgyqq73bo6",
+            "bsky-thread-3mz263w23ik2f.json",
+        )
+        .post
+        .unwrap();
         // A gallery of five: the card keeps four, as many as a post's grid shows.
         assert_eq!(post.media.len(), 5);
         assert_eq!(post.clone().bounded().unwrap().media.len(), 4);
