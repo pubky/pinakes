@@ -115,6 +115,25 @@ pub(crate) fn path_segments(url: &url::Url) -> Option<Vec<String>> {
     }
     Some(segments)
 }
+/// Whether an http(s) link reads a homeserver (`pubky-host` among its parameters, by its decoded
+/// name) below `pub/{namespace}/` of a namespace Pinakes never fetches
+/// (`pubky_apps::never_fetched`), anywhere in its path (a gateway may sit below a prefix), or has
+/// a `..` segment. Read as loosely as any server might read the path: decoded whole, split at
+/// `/` and `\`, without empty and `.` segments.
+fn gateway_into_never_fetched(url: &url::Url) -> bool {
+    if !url.query_pairs().any(|(name, _)| name == "pubky-host") {
+        return false;
+    }
+    let path = percent_encoding::percent_decode_str(url.path()).decode_utf8_lossy();
+    let segments: Vec<&str> = path
+        .split(['/', '\\'])
+        .filter(|s| !s.is_empty() && *s != ".")
+        .collect();
+    segments.contains(&"..")
+        || segments
+            .windows(2)
+            .any(|w| w[0] == "pub" && pubky_apps::never_fetched(w[1]))
+}
 /// Scheme modules and host adapters go before the generic web fallback.
 pub fn classify(uri: &str) -> Option<&'static str> {
     let route = classify_route(uri);
@@ -146,6 +165,10 @@ fn classify_route(uri: &str) -> Option<&'static str> {
         {
             None
         }
+        // A homeserver read into a namespace Pinakes never fetches, in any spelling the gateway
+        // rule does not fold (`alias::homeserver_object`: a folder, another parameter, `http:`):
+        // no route, as its `pubky://` object has none.
+        "http" | "https" if gateway_into_never_fetched(&url) => None,
         "http" | "https" if crate::links::osm::parse_id(uri).is_some() => Some(OSM),
         // Map links that name a point; never identity, so they never group.
         "http" | "https" if geo::location_link(uri).is_some() => Some(GEO),

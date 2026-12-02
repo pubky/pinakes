@@ -234,13 +234,49 @@ pub fn card_at(
             links.append(&mut doc.open_in);
             doc.open_in = links;
         }
-        _ => {
-            if let Some(value) = &json {
-                general(uri, value, &mut doc);
-            }
-        }
+        _ => match &json {
+            Some(value) if value.is_object() => general(uri, value, &mut doc),
+            _ if content_type == "text/plain" => text_file(&segments, body, &mut doc),
+            Some(value) => general(uri, value, &mut doc),
+            None => {}
+        },
     }
     doc
+}
+/// How much of a plain-text file is read for its first line ([`text_file`]).
+const TEXT_HEAD_BYTES: usize = 4096;
+/// The card of a plain-text file (`text/plain`) of an app no profile knows, a body that is no
+/// JSON object: a
+/// `TextDigitalDocument` named by its file name, described by its first line that holds text,
+/// its spaces collapsed, cut at 200 characters. That line is its owner's own words, so a card
+/// with it is social content (`cards::social`): it refreshes within the hour and is purged with
+/// its history once the file is gone. A name over 200 characters, or a name or line that holds a
+/// control character, is left out (a body that is no UTF-8 text has no description); the card
+/// stays.
+fn text_file(segments: &[String], body: &[u8], doc: &mut ResourceMeta) {
+    doc.set_type("TextDigitalDocument");
+    let plain = |s: &str| !s.is_empty() && !s.chars().any(char::is_control);
+    doc.name = segments
+        .last()
+        .map(|s| s.trim())
+        .filter(|s| plain(s) && s.chars().count() <= 200)
+        .map(str::to_owned);
+    let head = &body[..body.len().min(TEXT_HEAD_BYTES)];
+    let text = match std::str::from_utf8(head) {
+        Ok(text) => text,
+        // A character cut at the end of the head, not a body that is no text.
+        Err(e) if e.error_len().is_none() => {
+            std::str::from_utf8(&head[..e.valid_up_to()]).expect("valid up to there")
+        }
+        Err(_) => return,
+    };
+    doc.description = text
+        .trim_start_matches('\u{feff}')
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "))
+        .find(|line| !line.is_empty())
+        .filter(|line| plain(line))
+        .map(|line| line.chars().take(200).collect());
 }
 /// The general card of an app no profile knows: the common names for a title, a text and an
 /// image; a text-only object is a post. A field no stored text may hold (a NUL) or longer than

@@ -88,7 +88,7 @@ pub const TRACKING: &[Tracking] = &[
 pub struct Alias {
     pub root: String,
     /// `cursor`, `osm`, `identifier`, `service` (a music service's, Wikipedia's or a Wikidata
-    /// item's URL forms), `tracking`, `canonical` (the page's own canonical) or `source` (an
+    /// item's URL forms, a homeserver's gateway link to a Pubky object), `tracking`, `canonical` (the page's own canonical) or `source` (an
     /// official API's answer, or a podcast feed naming its episode's page on its own site:
     /// `episodes::join_page`). The last two are no rule of the URI.
     pub basis: &'static str,
@@ -108,6 +108,7 @@ pub enum Rule {
     Wikipedia,
     Wikidata,
     MusicBrainz,
+    Homeserver,
     Tracking,
 }
 impl Rule {
@@ -120,6 +121,7 @@ impl Rule {
             Self::Wikipedia => "wikipedia",
             Self::Wikidata => "wikidata",
             Self::MusicBrainz => "musicbrainz",
+            Self::Homeserver => "homeserver",
             Self::Tracking => "tracking",
         }
     }
@@ -172,6 +174,8 @@ pub fn rooted(uri: &str) -> Option<(Alias, Named)> {
         Some((page, "service", Core(Rule::MusicBrainz)))
     } else if let Some((_, page)) = crate::links::musicbrainz::isrc_link(&uri) {
         Some((page, "service", Core(Rule::MusicBrainz)))
+    } else if let Some(object) = homeserver_object(&uri) {
+        Some((object, "service", Core(Rule::Homeserver)))
     } else {
         untracked(&uri).map(|root| (root, "tracking", Core(Rule::Tracking)))
     }?;
@@ -183,6 +187,50 @@ pub fn rooted(uri: &str) -> Option<(Alias, Named)> {
         },
         found.2,
     ))
+}
+/// The Pubky object a homeserver's gateway link names: `https://{homeserver}/pub/{path}?pubky-host={owner}`
+/// (a homeserver read from a browser, the owner named by the query instead of the `pubky-host`
+/// header the SDK sends) is `pubky://{owner}/pub/{path}`. The link names the owner's object, not
+/// the server, so any host and port spell it: Pinakes reads the object as it reads every
+/// `pubky://` link, from the homeserver the owner's own PKARR record names (`resolver::pubky`),
+/// and never fetches the host written in the link. Only an `https:` link without a user name or
+/// password, with `pubky-host` as its one parameter besides tracking ones ([`untracked`]), the
+/// owner as its canonical z32 key, and a path below `/pub/` that names an object
+/// (`resolver::path_segments`: no folder, no dot segment, no encoded separator). The object's
+/// namespace is not checked here: a gateway link into `/pub/pubky.app/` or `/pub/social/` folds
+/// to its `pubky://` object, which gets no route, as every link to those namespaces.
+pub(crate) fn homeserver_object(uri: &str) -> Option<String> {
+    let url = Url::parse(&untracked(uri).unwrap_or_else(|| uri.to_owned())).ok()?;
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return None;
+    }
+    let (name, owner) = url.query()?.split_once('=')?;
+    let decode = |s: &str| {
+        percent_encoding::percent_decode_str(s)
+            .decode_utf8()
+            .ok()
+            .map(|s| s.into_owned())
+    };
+    if owner.contains('&') || decode(name)? != "pubky-host" {
+        return None;
+    }
+    let owner = decode(owner)?;
+    // The canonical z32 spelling only, as a `pubky://` link's owner must be.
+    owner
+        .parse::<pkarr::PublicKey>()
+        .ok()
+        .filter(|key| crate::nexus::valid_author(&owner) && key.to_z32() == owner)?;
+    match crate::resolver::path_segments(&url)?.as_slice() {
+        [public, app, ..] if public == "pub" && !app.is_empty() => {}
+        _ => return None,
+    }
+    // The path as the `pubky:` link writes it: one that would read otherwise there names no
+    // object of this link.
+    let object = Url::parse(&format!("pubky://{owner}{}", url.path())).ok()?;
+    (object.path() == url.path()
+        && object.query().is_none()
+        && object.host_str() == Some(owner.as_str()))
+    .then(|| object.to_string())
 }
 /// The web page Pinakes links for an identifier, built from the identifier alone, with the rule
 /// that builds it: a join key's page (`wikidata:{Q-id}`, `mb:{kind}:{mbid}`, `isrc:{ISRC}`,
@@ -610,6 +658,112 @@ pub async fn resolve_id(pool: &PgPool, id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A homeserver's gateway link is a spelling of its `pubky://` object, whatever the host;
+    /// anything else that looks like one keeps its own card.
+    #[test]
+    fn a_homeserver_gateway_link_spells_its_pubky_object() {
+        let key = "iy31dmbex6te8w5bzb1qhu485q69hposnenh8bh1935mofyj348o";
+        let object = format!("pubky://{key}/pub/example.com/note.txt");
+        let r = |u: String| rooted(&u).map(|(a, rule)| (a.root, a.basis, rule.name()));
+        let folds = |u: String| {
+            assert_eq!(
+                r(u.clone()),
+                Some((object.clone(), "service", "homeserver".to_owned())),
+                "{u}"
+            )
+        };
+        folds(format!(
+            "https://homeserver.staging.pubky.app/pub/example.com/note.txt?pubky-host={key}"
+        ));
+        // Any host and port, the host in any case, a fragment, tracking parameters, an encoded
+        // parameter name.
+        folds(format!(
+            "https://HS.Example.org:6286/pub/example.com/note.txt?pubky-host={key}#top"
+        ));
+        folds(format!(
+            "https://hs.example.org/pub/example.com/note.txt?utm_source=x&pubky-host={key}"
+        ));
+        folds(format!(
+            "https://hs.example.org/pub/example.com/note.txt?pubky%2Dhost={key}"
+        ));
+        folds(format!(
+            "https://bücher.example/pub/example.com/note.txt?pubky-host={key}"
+        ));
+        // The root is its own root.
+        assert_eq!(root(&object), None);
+        // An encoded segment keeps its spelling.
+        assert_eq!(
+            r(format!(
+                "https://hs.example.org/pub/a.app/b%20c?pubky-host={key}"
+            ))
+            .map(|a| a.0),
+            Some(format!("pubky://{key}/pub/a.app/b%20c"))
+        );
+        // The social folder folds as well; its object gets no route there.
+        let social =
+            format!("https://hs.example.org/pub/pubky.app/posts/0034A0X7NJ52G?pubky-host={key}");
+        let (alias, _) = rooted(&social).unwrap();
+        assert_eq!(
+            alias.root,
+            format!("pubky://{key}/pub/pubky.app/posts/0034A0X7NJ52G")
+        );
+        assert_eq!(crate::resolver::classify(&alias.root), None);
+        assert_eq!(crate::resolver::classify(&object), Some("pubky"));
+        // A homeserver read into those namespaces that does not fold has no route either; one
+        // into another app's namespace stays a web link.
+        for unfolded in [
+            format!("https://hs.example.org/pub/pubky.app/posts/?pubky-host={key}&limit=1"),
+            format!("http://hs.example.org/pub/social/v1/posts/X?pubky-host={key}"),
+            format!("https://hs.example.org/pub/%73ocial/v1/posts/X?a=1&pubky%2Dhost={key}"),
+            format!("https://hs.example.org/pub/social%2Fv1/posts/X?pubky-host={key}"),
+            format!("https://hs.example.org/pub//social/v1/posts/X?pubky-host={key}"),
+            format!("https://hs.example.org/pub%2F%2Fpubky.app/posts/X?pubky-host={key}"),
+            format!("https://hs.example.org/pub/x/%2E%2E%2Fsocial/v1/posts/X?pubky-host={key}"),
+            format!("https://gw.example.org/hs/pub/social/v1/posts/X?pubky-host={key}"),
+        ] {
+            assert_eq!(crate::resolver::classify(&unfolded), None, "{unfolded}");
+        }
+        assert_eq!(
+            crate::resolver::classify(&format!(
+                "https://hs.example.org/pub/example.com/note.txt?pubky-host={key}&limit=1"
+            )),
+            Some("web")
+        );
+        for other in [
+            // Not https, another parameter, a parameter twice, an empty value.
+            format!("http://hs.example.org/pub/example.com/note.txt?pubky-host={key}"),
+            format!("https://hs.example.org/pub/example.com/note.txt?pubky-host={key}&limit=1"),
+            format!(
+                "https://hs.example.org/pub/example.com/note.txt?pubky-host={key}&pubky-host={key}"
+            ),
+            "https://hs.example.org/pub/example.com/note.txt?pubky-host=".to_owned(),
+            // A second `=` (written or encoded) or a `+` in the value, `+` for `-` in the name.
+            format!("https://hs.example.org/pub/example.com/note.txt?pubky-host={key}=x"),
+            format!("https://hs.example.org/pub/example.com/note.txt?pubky-host={key}%3D"),
+            format!("https://hs.example.org/pub/example.com/note.txt?pubky-host=+{key}"),
+            format!("https://hs.example.org/pub/example.com/note.txt?pubky+host={key}"),
+            // Not a canonical z32 key.
+            format!(
+                "https://hs.example.org/pub/example.com/note.txt?pubky-host={}",
+                key.to_uppercase()
+            ),
+            format!("https://hs.example.org/pub/example.com/note.txt?pubky-host=pk:{key}"),
+            // A folder, a doubled slash, an encoded separator, outside `/pub/`, `/pub/` alone.
+            format!("https://hs.example.org/pub/example.com/?pubky-host={key}"),
+            format!("https://hs.example.org/pub/example.com//note.txt?pubky-host={key}"),
+            format!("https://hs.example.org/pub/example.com%2Fnote.txt?pubky-host={key}"),
+            format!("https://hs.example.org/dav/example.com/note.txt?pubky-host={key}"),
+            format!("https://hs.example.org/pub/?pubky-host={key}"),
+            // No parameter.
+            "https://hs.example.org/pub/example.com/note.txt".to_owned(),
+        ] {
+            assert_eq!(
+                r(other.clone()).filter(|a| a.2 == "homeserver"),
+                None,
+                "{other}"
+            );
+        }
+    }
     #[test]
     fn official_api_spellings_and_named_roots() {
         let r = |u: &str| root(u).map(|a| (a.root, a.basis));

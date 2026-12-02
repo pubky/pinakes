@@ -1295,7 +1295,7 @@ fn csl_date(v: &Value) -> Option<String> {
     )
 }
 /// Social content: a note or post whose card quotes its text (Nostr, ActivityPub, a Pubky
-/// object described by its content, an official-API source's posts and comments). Its excerpt
+/// object described by its content or a Pubky text file by its first line, an official-API source's posts and comments). Its excerpt
 /// is short, refreshes within `social_refresh_secs` (an hour by default) and is purged, with its
 /// change history, once the object is confirmed gone.
 pub fn social(doc: &ResourceMeta) -> bool {
@@ -1304,7 +1304,11 @@ pub fn social(doc: &ResourceMeta) -> bool {
             doc.type_name.as_str(),
             "SocialMediaPosting" | "Article" | "CreativeWork"
         ),
-        "pubky" => doc.type_name == "SocialMediaPosting",
+        // A post, or a plain-text file described by its first line (`pubky_apps::text_file`).
+        "pubky" => {
+            doc.type_name == "SocialMediaPosting"
+                || (doc.type_name == "TextDigitalDocument" && doc.description.is_some())
+        }
         name => crate::sources::by_name(name).is_some_and(|s| s.social(doc)),
     }
 }

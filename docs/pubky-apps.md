@@ -29,6 +29,31 @@ A link names one object by its path below `/pub/`. These links get no route and 
 The owner must be written as its canonical z32 key. Any other spelling of the key is refused
 (`policy`).
 
+### Gateway links
+
+A browser reads a Pubky object from a homeserver as
+`https://{homeserver}/pub/{path}?pubky-host={owner}`. Such a link is an
+[alias](api.md#aliases) of `pubky://{owner}/pub/{path}`: both answer with one card. The link
+names the owner's object, not the server, so the host and port can be any. Pinakes never
+fetches the host written in the link: it reads the object as it reads every `pubky://` link,
+from the homeserver the owner's PKARR record names.
+
+A link is a gateway link when all of these hold:
+
+- it is `https:`;
+- `pubky-host` is its one parameter, besides [tracking parameters](api.md#aliases);
+- the owner is written as its canonical z32 key;
+- the path is below `/pub/` and names an object: no folder, no doubled slash, no segment that
+  decodes to a separator or a dot segment.
+
+A gateway link into a namespace Pinakes never fetches (`/pub/pubky.app/…`, `/pub/social/…`) is
+an alias of its object too, and that object gets no route. Any other `http:` or `https:` link
+with a `pubky-host` parameter and a path into those namespaces (a folder, another parameter, a
+key in another spelling, below a path prefix) gets no route either, so none of them is fetched.
+That path is read as loosely as a server might read it: decoded whole, split at `/` and `\`,
+empty and `.` segments left out. Any `http:` or `https:` link with a `pubky-host` parameter and
+a `..` segment gets no route as well.
+
 ### What is never fetched
 
 Pinakes never fetches two namespaces (`pubky_apps::NEVER_FETCHED`), however the path spells them
@@ -274,6 +299,14 @@ object, is read as its `content`.
 A field longer than its cap (a name 200 characters, a description 2,000, an image URL 2,048), or
 one that holds a NUL, is left out; the card stays. An image must be an `https:` link or a
 `pubky:` link under `/pub/`, with no user name, password or port.
+
+A plain-text file (`text/plain`) whose body is no JSON object is a `TextDigitalDocument`. Its
+`name` is the file name (the last segment of the path), and its `description` is the first line
+that holds text, read from the first 4 KB, with spaces collapsed and cut at 200 characters. A
+name over 200 characters, or a name or line with a control character, is left out, and a body
+that is no UTF-8 text has no description. The line is the owner's own words, so a card with a
+description is social content, as a post is. A JSON object served as `text/plain` gets the
+general card above. A file over the 1 MB read limit is an error, as every Pubky object is.
 
 The general card has no client link.
 
