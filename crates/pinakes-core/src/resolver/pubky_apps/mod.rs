@@ -248,9 +248,9 @@ const TEXT_HEAD_BYTES: usize = 4096;
 /// The card of a plain-text file (`text/plain`) of an app no profile knows, a body that is no
 /// JSON object: a
 /// `TextDigitalDocument` named by its file name, described by its first line that holds text,
-/// its spaces collapsed, cut at 200 characters. That line is its owner's own words, so the card
-/// is social content (`cards::social`): it refreshes within the hour and is purged with its
-/// history once the file is gone. A name over 200 characters, or a name or line that holds a
+/// its spaces collapsed, cut at 200 characters. That line is its owner's own words, so a card
+/// with it is social content (`cards::social`): it refreshes within the hour and is purged with
+/// its history once the file is gone. A name over 200 characters, or a name or line that holds a
 /// control character, is left out (a body that is no UTF-8 text has no description); the card
 /// stays.
 fn text_file(segments: &[String], body: &[u8], doc: &mut ResourceMeta) {

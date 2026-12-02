@@ -1305,10 +1305,10 @@ pub fn social(doc: &ResourceMeta) -> bool {
             "SocialMediaPosting" | "Article" | "CreativeWork"
         ),
         // A post, or a plain-text file described by its first line (`pubky_apps::text_file`).
-        "pubky" => matches!(
-            doc.type_name.as_str(),
-            "SocialMediaPosting" | "TextDigitalDocument"
-        ),
+        "pubky" => {
+            doc.type_name == "SocialMediaPosting"
+                || (doc.type_name == "TextDigitalDocument" && doc.description.is_some())
+        }
         name => crate::sources::by_name(name).is_some_and(|s| s.social(doc)),
     }
 }

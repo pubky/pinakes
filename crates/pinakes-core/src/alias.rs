@@ -88,7 +88,7 @@ pub const TRACKING: &[Tracking] = &[
 pub struct Alias {
     pub root: String,
     /// `cursor`, `osm`, `identifier`, `service` (a music service's, Wikipedia's or a Wikidata
-    /// item's URL forms), `tracking`, `canonical` (the page's own canonical) or `source` (an
+    /// item's URL forms, a homeserver's gateway link to a Pubky object), `tracking`, `canonical` (the page's own canonical) or `source` (an
     /// official API's answer, or a podcast feed naming its episode's page on its own site:
     /// `episodes::join_page`). The last two are no rule of the URI.
     pub basis: &'static str,
@@ -686,6 +686,9 @@ mod tests {
         folds(format!(
             "https://hs.example.org/pub/example.com/note.txt?pubky%2Dhost={key}"
         ));
+        folds(format!(
+            "https://bücher.example/pub/example.com/note.txt?pubky-host={key}"
+        ));
         // The root is its own root.
         assert_eq!(root(&object), None);
         // An encoded segment keeps its spelling.
@@ -706,6 +709,21 @@ mod tests {
         );
         assert_eq!(crate::resolver::classify(&alias.root), None);
         assert_eq!(crate::resolver::classify(&object), Some("pubky"));
+        // A homeserver read into those namespaces that does not fold has no route either; one
+        // into another app's namespace stays a web link.
+        for unfolded in [
+            format!("https://hs.example.org/pub/pubky.app/posts/?pubky-host={key}&limit=1"),
+            format!("http://hs.example.org/pub/social/v1/posts/X?pubky-host={key}"),
+            format!("https://hs.example.org/pub/%73ocial/v1/posts/X?a=1&pubky%2Dhost={key}"),
+        ] {
+            assert_eq!(crate::resolver::classify(&unfolded), None, "{unfolded}");
+        }
+        assert_eq!(
+            crate::resolver::classify(&format!(
+                "https://hs.example.org/pub/example.com/note.txt?pubky-host={key}&limit=1"
+            )),
+            Some("web")
+        );
         for other in [
             // Not https, another parameter, a parameter twice, an empty value.
             format!("http://hs.example.org/pub/example.com/note.txt?pubky-host={key}"),
@@ -714,6 +732,11 @@ mod tests {
                 "https://hs.example.org/pub/example.com/note.txt?pubky-host={key}&pubky-host={key}"
             ),
             "https://hs.example.org/pub/example.com/note.txt?pubky-host=".to_owned(),
+            // A second `=` (written or encoded) or a `+` in the value, `+` for `-` in the name.
+            format!("https://hs.example.org/pub/example.com/note.txt?pubky-host={key}=x"),
+            format!("https://hs.example.org/pub/example.com/note.txt?pubky-host={key}%3D"),
+            format!("https://hs.example.org/pub/example.com/note.txt?pubky-host=+{key}"),
+            format!("https://hs.example.org/pub/example.com/note.txt?pubky+host={key}"),
             // Not a canonical z32 key.
             format!(
                 "https://hs.example.org/pub/example.com/note.txt?pubky-host={}",

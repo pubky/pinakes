@@ -306,6 +306,7 @@ mod tests {
                 (Some("note.txt"), None, "TextDigitalDocument"),
                 "{body:?}"
             );
+            assert!(!crate::resolver::cards::social(&doc), "it quotes nothing");
         }
         // A JSON object keeps the general card; another type is no text file.
         let deck = card("text/plain", br#"{"title":"A deck"}"#);
