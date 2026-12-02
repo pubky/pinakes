@@ -302,7 +302,11 @@ mod tests {
         for body in bodies {
             let doc = card("text/plain", body);
             assert_eq!(
-                (doc.name.as_deref(), doc.description, doc.type_name.as_str()),
+                (
+                    doc.name.as_deref(),
+                    doc.description.as_deref(),
+                    doc.type_name.as_str()
+                ),
                 (Some("note.txt"), None, "TextDigitalDocument"),
                 "{body:?}"
             );

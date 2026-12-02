@@ -715,6 +715,10 @@ mod tests {
             format!("https://hs.example.org/pub/pubky.app/posts/?pubky-host={key}&limit=1"),
             format!("http://hs.example.org/pub/social/v1/posts/X?pubky-host={key}"),
             format!("https://hs.example.org/pub/%73ocial/v1/posts/X?a=1&pubky%2Dhost={key}"),
+            format!("https://hs.example.org/pub/social%2Fv1/posts/X?pubky-host={key}"),
+            format!("https://hs.example.org/pub//social/v1/posts/X?pubky-host={key}"),
+            format!("https://hs.example.org/pub%2F%2Fpubky.app/posts/X?pubky-host={key}"),
+            format!("https://hs.example.org/pub/x/%2E%2E%2Fsocial/v1/posts/X?pubky-host={key}"),
         ] {
             assert_eq!(crate::resolver::classify(&unfolded), None, "{unfolded}");
         }
