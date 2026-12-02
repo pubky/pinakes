@@ -49,9 +49,10 @@ A link is a gateway link when all of these hold:
 A gateway link into a namespace Pinakes never fetches (`/pub/pubky.app/…`, `/pub/social/…`) is
 an alias of its object too, and that object gets no route. Any other `http:` or `https:` link
 with a `pubky-host` parameter and a path into those namespaces (a folder, another parameter, a
-key in another spelling) gets no route either, so none of them is fetched. That path is read as
-loosely as a server might read it: decoded whole, split at `/` and `\`, empty and `.` segments
-left out. A `..` segment in such a link gets no route too.
+key in another spelling, below a path prefix) gets no route either, so none of them is fetched.
+That path is read as loosely as a server might read it: decoded whole, split at `/` and `\`,
+empty and `.` segments left out. Any `http:` or `https:` link with a `pubky-host` parameter and
+a `..` segment gets no route as well.
 
 ### What is never fetched
 
