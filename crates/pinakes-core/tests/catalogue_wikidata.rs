@@ -55,6 +55,9 @@ fn sha1_hex(bytes: &[u8]) -> String {
 #[derive(Default)]
 struct Mock {
     dump: Mutex<Vec<u8>>,
+    /// A listed directory that holds no dump file (`mock` lists the newest one so); a test that
+    /// lists dates of its own, relative to today, clears it so no day can meet it.
+    empty_dir: Mutex<Option<String>>,
     /// Ranges starting at or after this byte answer 400 while set.
     fail_ranges_from: Mutex<Option<u64>>,
     /// The first open-ended range (a stream) breaks after this many bytes, and the ranges after
@@ -150,7 +153,9 @@ async fn dated(
     method: axum::http::Method,
     headers: HeaderMap,
 ) -> Response {
-    if !m.dates.lock().unwrap().contains(&date) || date == "20261125" {
+    if !m.dates.lock().unwrap().contains(&date)
+        || m.empty_dir.lock().unwrap().as_deref() == Some(date.as_str())
+    {
         return StatusCode::NOT_FOUND.into_response();
     }
     if file == format!("wikidata-{date}-sha1sums.txt") {
@@ -464,6 +469,7 @@ fn mock() -> Arc<Mock> {
     Arc::new(Mock {
         dump: Mutex::new(dump),
         dates: Mutex::new(vec!["20261116".into(), DATE.into(), "20261125".into()]),
+        empty_dir: Mutex::new(Some("20261125".into())),
         sha1: Mutex::new(Some(sha1)),
         labels: Mutex::new(labels),
         ..Mock::default()
@@ -998,6 +1004,7 @@ async fn a_long_gap_waits_for_the_next_dump(pool: PgPool) {
         .format("%Y%m%d")
         .to_string();
     *m.dates.lock().unwrap() = vec![yesterday.clone()];
+    *m.empty_dir.lock().unwrap() = None;
     let base = serve(m.clone()).await;
     let (ctx, _dir) = context(&pool, Some(3));
     let Once::Finished(state) = import(&pool, &ctx, &base).await.unwrap() else {
@@ -1043,6 +1050,8 @@ async fn a_long_gap_imports_no_dump_older_than_the_position(pool: PgPool) {
         .await
         .unwrap();
     *m.dates.lock().unwrap() = vec![days_ago(7).format("%Y%m%d").to_string()];
+    // Seven days ago may be the date the mock's empty directory has (it was on 2026-12-02).
+    *m.empty_dir.lock().unwrap() = None;
     m.ranges.lock().unwrap().clear();
     let Once::Finished(state) = once(importer(&base), &ctx, Run::Update).await.unwrap() else {
         panic!()
