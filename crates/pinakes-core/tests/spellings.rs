@@ -376,11 +376,13 @@ fn core_rules() -> Vec<Rule> {
         Wikipedia,
         Wikidata,
         MusicBrainz,
+        Homeserver,
         Tracking,
     ];
     for r in all {
         match r {
-            Cursor | Osm | Isbn | Doi | Wikipedia | Wikidata | MusicBrainz | Tracking => {}
+            Cursor | Osm | Isbn | Doi | Wikipedia | Wikidata | MusicBrainz | Homeserver
+            | Tracking => {}
         }
     }
     all.to_vec()

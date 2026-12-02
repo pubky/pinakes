@@ -262,6 +262,64 @@ mod tests {
         );
     }
 
+    /// A plain-text file of an app no profile knows is a text document named by its file and
+    /// described by its first line; a JSON object labelled `text/plain` keeps the general card.
+    #[test]
+    fn a_plain_text_file_is_named_by_its_file_and_described_by_its_first_line() {
+        let uri =
+            "pubky://iy31dmbex6te8w5bzb1qhu485q69hposnenh8bh1935mofyj348o/pub/example.com/note.txt";
+        let card = |content_type: &str, body: &[u8]| {
+            super::super::pubky_apps::card_at(uri, content_type, body, 10, chrono::Utc::now())
+                .bounded(super::super::pubky_apps::attributes())
+                .unwrap()
+        };
+        let note = "A plain text note written by a moderation test account on staging.";
+        let doc = card("text/plain", note.as_bytes());
+        assert_eq!(doc.name.as_deref(), Some("note.txt"));
+        assert_eq!(doc.description.as_deref(), Some(note));
+        assert_eq!(doc.type_name, "TextDigitalDocument");
+        assert!(doc.type_path.iter().any(|t| t == "DigitalDocument"));
+        assert_eq!(doc.site, "example.com");
+        assert!(crate::resolver::cards::social(&doc), "its owner's words");
+        // The first line that holds text, spaces collapsed, cut at 200 characters.
+        let long = format!(
+            "\u{feff}\n  \r\n  First\t line   {}\nsecond",
+            "x".repeat(300)
+        );
+        let description = card("text/plain", long.as_bytes()).description.unwrap();
+        assert!(description.starts_with("First line xxx"), "{description}");
+        assert_eq!(description.chars().count(), 200);
+        // A character cut at the end of the part read is no reason to drop the line.
+        let cut = format!("{}\u{e9}", "a".repeat(4095));
+        assert_eq!(
+            card("text/plain", cut.as_bytes())
+                .description
+                .map(|d| d.len()),
+            Some(200)
+        );
+        // No text (not UTF-8, a control character, an empty file): the name alone.
+        let bodies: [&[u8]; 4] = [b"\xff\xfe\x00", b"bell\x07 here", b"", b" \n\n"];
+        for body in bodies {
+            let doc = card("text/plain", body);
+            assert_eq!(
+                (doc.name.as_deref(), doc.description, doc.type_name.as_str()),
+                (Some("note.txt"), None, "TextDigitalDocument"),
+                "{body:?}"
+            );
+        }
+        // A JSON object keeps the general card; another type is no text file.
+        let deck = card("text/plain", br#"{"title":"A deck"}"#);
+        assert_eq!(
+            (deck.name.as_deref(), deck.type_name.as_str()),
+            (Some("A deck"), "CreativeWork")
+        );
+        let other = card("application/octet-stream", note.as_bytes());
+        assert_eq!(
+            (other.name, other.description, other.type_name.as_str()),
+            (None, None, "CreativeWork")
+        );
+    }
+
     /// Public addresses for the relays, `homeserver` for the homeserver's domain.
     struct FixedDns {
         homeserver: Vec<SocketAddr>,

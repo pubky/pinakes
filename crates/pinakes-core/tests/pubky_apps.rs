@@ -794,3 +794,86 @@ fn a_deck_with_a_nul_in_its_text_keeps_its_card_without_it() {
     let stored = serde_json::to_string(&doc).unwrap();
     assert!(!stored.contains("\\u0000"), "{stored}");
 }
+
+/// A homeserver's gateway link (`https://{homeserver}/pub/…?pubky-host={owner}`) is a spelling of
+/// its `pubky://` object: one card, read from the object, never from the host in the link; a
+/// plain-text file's card is named by its file and described by its first line. A gateway link
+/// into the social folder gets no route, as its `pubky://` object gets none.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_homeserver_gateway_link_answers_with_its_pubky_object(pool: PgPool) {
+    let key = "iy31dmbex6te8w5bzb1qhu485q69hposnenh8bh1935mofyj348o";
+    let object = format!("pubky://{key}/pub/example.com/note.txt");
+    let gateway =
+        format!("https://homeserver.staging.pubky.app/pub/example.com/note.txt?pubky-host={key}");
+    let alias = store::ensure_resource(&pool, &gateway).await.unwrap();
+    let root = pinakes_core::model::identity(&object).unwrap().0;
+    assert_ne!(alias, root);
+    assert_eq!(
+        pinakes_core::alias::resolve_id(&pool, &alias)
+            .await
+            .unwrap(),
+        root
+    );
+    let routes: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT id,resolver FROM resource ORDER BY id=$1 DESC")
+            .bind(&root)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        routes,
+        [(root.clone(), Some("pubky".into())), (alias.clone(), None)],
+        "only the object is read, on the pubky route"
+    );
+    let basis: String = sqlx::query_scalar("SELECT basis FROM resource_alias WHERE alias_id=$1")
+        .bind(&alias)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(basis, "service");
+    let body = b"A plain text note written by a moderation test account on staging.";
+    let doc = pubky_apps::card_at(&object, "text/plain", body, 86400, Utc::now())
+        .bounded(pubky_apps::attributes())
+        .unwrap();
+    store::save_document(&pool, &root, 0, &doc).await.unwrap();
+    let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
+    let by_uri = |uri: &str| {
+        format!(
+            "/v1/resources/by-uri?uri={}",
+            url::form_urlencoded::byte_serialize(uri.as_bytes()).collect::<String>()
+        )
+    };
+    // The object, its gateway link, and a gateway link on another host never seen before.
+    let other_host =
+        format!("https://hs.example.org:6286/pub/example.com/note.txt?pubky-host={key}");
+    for uri in [&object, &gateway, &other_host] {
+        let card = get(&app, &by_uri(uri)).await;
+        assert_eq!(card["id"], root.as_str(), "{uri}: {card}");
+        assert_eq!(card["status"], "ok", "{uri}");
+        assert_eq!(card["name"], "note.txt", "{uri}");
+        assert_eq!(
+            card["description"],
+            "A plain text note written by a moderation test account on staging.",
+            "{uri}"
+        );
+        assert_eq!(card["type"], "TextDigitalDocument", "{uri}");
+    }
+    // The social folder: folded to its object, which has no route.
+    let post =
+        format!("https://homeserver.pubky.app/pub/pubky.app/posts/0034A0X7NJ52G?pubky-host={key}");
+    let post_alias = store::ensure_resource(&pool, &post).await.unwrap();
+    let post_root = pinakes_core::alias::resolve_id(&pool, &post_alias)
+        .await
+        .unwrap();
+    assert_ne!(post_root, post_alias);
+    let resolver: Option<String> = sqlx::query_scalar("SELECT resolver FROM resource WHERE id=$1")
+        .bind(&post_root)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(resolver, None, "the social folder is never fetched");
+    assert_eq!(
+        classify(&format!("pubky://{key}/pub/pubky.app/posts/0034A0X7NJ52G")),
+        None
+    );
+}

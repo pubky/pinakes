@@ -1794,6 +1794,9 @@ Aliases follow these rules:
   on `musicbrainz.org`, `www.` or `beta.`, over http or https, its web service record
   (`/ws/2/…`), the MBID in any letter case, a trailing slash and parameters are aliases of
   `https://musicbrainz.org/{kind}/{mbid}` or `https://musicbrainz.org/isrc/{ISRC}`.
+- **Homeserver gateway links**: `https://{homeserver}/pub/{path}?pubky-host={owner}`, a Pubky
+  object as a browser reads it from a homeserver, is an alias of `pubky://{owner}/pub/{path}`, on
+  any host and port ([Pubky apps](pubky-apps.md#gateway-links)).
 - **The page's own canonical**: after a fetch, a page becomes an alias of the URL its head
   canonical link or all-permanent redirect chain names, when that URL differs from it only by a
   trailing slash and tracking parameters. A canonical to another path (a homepage, a sibling
@@ -1875,7 +1878,7 @@ Pinakes answers for it:
 | `link` | The link as written |
 | `root` | The URI of the card Pinakes answers for it |
 | `basis` | The alias basis: `tracking`, `osm`, `identifier`, `service` or `cursor`; `null` when the link is no alias |
-| `rule` | The rule that names the root: `tracking`, `osm`, `cursor`, `isbn`, `doi`, `wikipedia`, `wikidata`, `musicbrainz`, `music/{service}` or `source/{name}` (an official source's addresses); `identity` when only normalization changes the link ([IDs and URIs](#ids-and-uris)), `none` when nothing does |
+| `rule` | The rule that names the root: `tracking`, `osm`, `cursor`, `isbn`, `doi`, `wikipedia`, `wikidata`, `musicbrainz`, `homeserver`, `music/{service}` or `source/{name}` (an official source's addresses); `identity` when only normalization changes the link ([IDs and URIs](#ids-and-uris)), `none` when nothing does |
 
 - A test runs every vector through the code that roots links, so the file says what the build
   does: a rule change that changes an answer fails it until the file says the same. Every rule
