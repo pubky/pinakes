@@ -688,6 +688,7 @@ mod tests {
         let ended_at = url::Url::parse(&target.root()).unwrap();
         let base = ResourceMeta::new(&target.root(), "instagram", 3600);
         let doc = post_card(base, &target, &tags, &page, &ended_at);
+        crate::sources::kit::checked_doc(&Instagram, &doc);
         assert!(!doc.shape_only);
         assert_eq!(doc.type_name, "SocialMediaPosting");
         let name = doc.name.as_deref().unwrap();
@@ -735,6 +736,7 @@ mod tests {
             &page,
             &ended_at,
         );
+        crate::sources::kit::checked_doc(&Instagram, &doc);
         assert_eq!(doc.type_name, "VideoObject");
         assert_eq!(doc.attributes["author_name"], "Motorsport");
         let post = doc.post.unwrap();
@@ -1079,6 +1081,7 @@ mod tests {
             ttl: 3600,
         };
         let doc = Instagram.resolve(&cx, reel).await.unwrap();
+        crate::sources::kit::checked_doc(&Instagram, &doc);
         assert_eq!(doc.status, crate::model::Status::Ok);
         assert_eq!(doc.type_name, "VideoObject");
         assert_eq!(doc.attributes["blocked"], "true");
@@ -1097,6 +1100,7 @@ mod tests {
             ..OpenGraph::default()
         };
         let doc = profile_card(base.clone(), "instagram", &shown);
+        crate::sources::kit::checked_doc(&Instagram, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("Instagram"));
         assert_eq!(doc.attributes["handle"], "instagram");

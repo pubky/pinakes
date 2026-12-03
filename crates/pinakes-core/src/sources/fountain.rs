@@ -229,6 +229,7 @@ mod tests {
         let mut web = ResourceMeta::new(SHOW, "web", 3600);
         web.name = Some("TFTC: A Bitcoin Podcast".into());
         let doc = card(&web, &show, data).unwrap();
+        crate::sources::kit::checked_doc(&Fountain, &doc);
         assert_eq!(doc.type_name, "PodcastSeries");
         assert_eq!(doc.source, "fountain");
         assert_eq!(doc.attributes["podcast_feed"], FEED);
@@ -244,6 +245,7 @@ mod tests {
             }
         );
         let doc = card(&ResourceMeta::new(EPISODE, "web", 3600), &episode, data).unwrap();
+        crate::sources::kit::checked_doc(&Fountain, &doc);
         assert_eq!(doc.type_name, "PodcastEpisode");
         assert_eq!(
             doc.attributes["podcast_guid"],

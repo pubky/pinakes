@@ -796,6 +796,7 @@ mod tests {
         let h = parse_header(body).unwrap();
         let uri = "https://www.sec.gov/Archives/edgar/data/20/000000000126000001/";
         let doc = filing_card(base(uri), 20, &h, None);
+        crate::sources::kit::checked_doc(&Sec, &doc);
         assert_eq!(
             doc.source_root.as_deref(),
             Some("https://www.sec.gov/Archives/edgar/data/10/000000000126000001/")
@@ -809,6 +810,7 @@ mod tests {
         let h = header("sec-hdr-xxi-8k.sgml");
         let uri = "https://www.sec.gov/Archives/edgar/data/2070457/000121390026079805/";
         let doc = filing_card(base(uri), 2070457, &h, None);
+        crate::sources::kit::checked_doc(&Sec, &doc);
         assert_eq!(doc.type_name, "Report");
         assert_eq!(
             doc.name.as_deref(),
@@ -846,6 +848,7 @@ mod tests {
             &h,
             Some(("ea029862901ex99-1.htm", row)),
         );
+        crate::sources::kit::checked_doc(&Sec, &doc);
         assert_eq!(doc.attributes["exhibit"], "EX-99.1");
         assert_eq!(doc.attributes["document"], "ea029862901ex99-1.htm");
         assert_eq!(doc.source_root.as_deref(), Some(exhibit.as_str()));
@@ -880,6 +883,7 @@ mod tests {
         // EDGAR files the form under the owner's CIK too.
         let uri = "https://www.sec.gov/Archives/edgar/data/2133238/000121390026098382/";
         let doc = filing_card(base(uri), 2133238, &h, None);
+        crate::sources::kit::checked_doc(&Sec, &doc);
         assert_eq!(
             doc.name.as_deref(),
             Some("Form 4 · Twenty One Capital, Inc.")
@@ -912,6 +916,7 @@ mod tests {
         assert_eq!(h.asset_class.as_deref(), Some("Auto loans"));
         let uri = "https://www.sec.gov/Archives/edgar/data/1979860/000092963826003805/";
         let doc = filing_card(base(uri), 1979860, &h, None);
+        crate::sources::kit::checked_doc(&Sec, &doc);
         assert_eq!(doc.attributes["depositor_cik"], "1136586");
         assert_eq!(doc.attributes["asset_class"], "Auto loans");
 
@@ -958,6 +963,7 @@ mod tests {
         }
         // Always a `Report` of its own, whatever the Federal Register publishes.
         let doc = release_card(base(uri), "34-106268", "34-106268.pdf");
+        crate::sources::kit::checked_doc(&Sec, &doc);
         assert_eq!(doc.type_name, "Report");
         assert_eq!(doc.site, "www.sec.gov");
         assert_eq!(doc.name.as_deref(), Some("Release No. 34-106268"));
@@ -1038,6 +1044,7 @@ mod tests {
         let raw = read("sec-submissions-2070457.json");
         let uri = "https://www.sec.gov/cgi-bin/browse-edgar?action=getcompany&CIK=0002070457";
         let doc = company_card(base(uri), 2070457, &raw).unwrap();
+        crate::sources::kit::checked_doc(&Sec, &doc);
         assert_eq!(doc.type_name, "Corporation");
         assert_eq!(doc.name.as_deref(), Some("Twenty One Capital, Inc."));
         assert_eq!(doc.attributes["tickers"], "XXI");

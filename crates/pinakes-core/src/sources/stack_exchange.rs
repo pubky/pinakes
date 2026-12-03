@@ -649,6 +649,7 @@ mod tests {
         let doc = card(base(&t), &t, 200, &read("se-stackoverflow-11227809.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&StackExchange, &doc);
         assert_eq!(doc.type_name, "Question");
         assert_eq!(
             doc.name.as_deref(),
@@ -678,6 +679,7 @@ mod tests {
         let doc = card(base(&t), &t, 200, &read("se-stackoverflow-663171.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&StackExchange, &doc);
         assert_eq!(doc.attributes["closed_reason"], "Duplicate");
         assert_eq!(
             doc.attributes["duplicate_of"],
@@ -802,6 +804,7 @@ mod pause_tests {
         };
         let pause = Pause::new();
         let question = resolve(&pause, &cx, &uri(336), None).await.unwrap();
+        crate::sources::kit::checked_doc(&StackExchange, &question);
         assert_eq!(question.type_name, "Question");
         assert!(crate::resolver::cards::social(&question));
         assert!(!crate::changes::gone_social(&question));

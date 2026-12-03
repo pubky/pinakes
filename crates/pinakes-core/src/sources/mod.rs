@@ -217,10 +217,9 @@ pub trait Source: Send + Sync {
     fn invalid(&self, _uri: &str) -> bool {
         false
     }
-    /// The attribute keys its cards publish as `details.facts`.
-    fn facts(&self) -> &'static [&'static str] {
-        &[]
-    }
+    /// The attribute keys its cards publish as `details.facts` (`&[]` for none): every source
+    /// states them, and its tests check its cards against them (`kit::checked_doc`).
+    fn facts(&self) -> &'static [&'static str];
     /// The namespaces of its cards' ids (`kit::Card::key`) that join groups ([`own_keys`]):
     /// its own DOIs, by the prefix it issues them under, or the Wikidata item its record names.
     /// Every other id stays a fact.
@@ -316,10 +315,8 @@ pub trait Source: Send + Sync {
     /// table holds, say).
     fn configure(&self, _config: &Config) {}
     /// What the mock end-to-end run tags for this source and the answers its service gives there
-    /// (`examples/e2e_stack.rs`); `None` for a source that run leaves out.
-    fn e2e(&self) -> Option<E2e> {
-        None
-    }
+    /// (`examples/e2e_stack.rs`); `None`, with the reason, for a source that run leaves out.
+    fn e2e(&self) -> Option<E2e>;
     /// A finished card of `uri` named from the title the also-on sources found since its page
     /// was read (`also_on::media::type_card`), for a page whose card this source names: whether
     /// it applied.
@@ -1766,6 +1763,82 @@ mod tests {
             for (host, rate) in source.budgets() {
                 assert!(rate.is_finite() && *rate > 0.0 && !host.is_empty());
             }
+        }
+    }
+
+    /// Every source module's tests check the cards it parses as the `official` route does
+    /// (`kit::checked`, `kit::checked_doc`): each module of `src/sources/` but the shared ones
+    /// implements a `Source` and has a tests module calling one of them, and each registered
+    /// source is such a module. A shared module implements no `Source`.
+    #[test]
+    fn every_source_module_checks_its_cards() {
+        const SHARED: &[&str] = &["biodiversity.rs", "kit.rs", "mod.rs", "social.rs"];
+        // A call of `checked(&…` or `checked_doc(&…` outside a comment, not of another name
+        // ending so.
+        let calls_checked = |text: &str| {
+            let code: String = text
+                .lines()
+                .filter(|line| !line.trim_start().starts_with("//"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            code.match_indices("checked").any(|(at, _)| {
+                let before = code[..at].chars().next_back();
+                let after = &code[at + "checked".len()..];
+                let args = after
+                    .strip_prefix('(')
+                    .or_else(|| after.strip_prefix("_doc("));
+                !before.is_some_and(|c| c.is_alphanumeric() || c == '_')
+                    && args.is_some_and(|args| args.trim_start().starts_with('&'))
+            })
+        };
+        // ... and the name is kit's: called by its path or imported from kit, never a function
+        // of that name the tests define themselves.
+        let from_kit = |text: &str| {
+            let imported = text.match_indices("kit::{").any(|(at, _)| {
+                text[at..]
+                    .split_once('}')
+                    .is_some_and(|(list, _)| list.contains("checked"))
+            });
+            (text.contains("kit::checked") || imported)
+                && !text.contains("fn checked(")
+                && !text.contains("fn checked_doc(")
+        };
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sources");
+        let mut checked = std::collections::BTreeSet::new();
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            let file = path.file_name().unwrap().to_str().unwrap().to_owned();
+            assert!(
+                path.is_file() && file.ends_with(".rs"),
+                "src/sources/{file}: a source is one module file"
+            );
+            let text = std::fs::read_to_string(&path).unwrap();
+            let implements = text.lines().any(|line| {
+                let line = line.trim_start();
+                line.starts_with("impl") && line.contains("Source for ")
+            });
+            if SHARED.contains(&file.as_str()) {
+                assert!(
+                    !implements,
+                    "src/sources/{file} is shared and implements a Source"
+                );
+                continue;
+            }
+            assert!(implements, "src/sources/{file} implements no Source");
+            // The module's own tests, at its top level (an inner module may have its own).
+            let tests = text.find("\nmod tests").map(|at| &text[at..]);
+            assert!(
+                tests.is_some_and(|tests| calls_checked(tests) && from_kit(tests)),
+                "src/sources/{file}: its tests pass no card through kit::checked or kit::checked_doc"
+            );
+            checked.insert(file.trim_end_matches(".rs").to_owned());
+        }
+        for source in REGISTRY {
+            assert!(
+                checked.contains(source.name()),
+                "{} is no checked module of src/sources",
+                source.name()
+            );
         }
     }
 

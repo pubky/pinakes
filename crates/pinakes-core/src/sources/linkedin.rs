@@ -402,6 +402,7 @@ mod tests {
         );
         let doc =
             person_card(base, "williamhgates", &tags("person-williamhgates.html.gz")).unwrap();
+        crate::sources::kit::checked_doc(&LinkedIn, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("Bill Gates"));
         assert!(doc.attributes["headline"].starts_with("Chair, Gates Foundation"));
@@ -424,6 +425,7 @@ mod tests {
         );
         let doc =
             company_card(base.clone(), "linkedin", &tags("company-linkedin.html.gz")).unwrap();
+        crate::sources::kit::checked_doc(&LinkedIn, &doc);
         assert_eq!(doc.type_name, "Organization");
         assert_eq!(doc.name.as_deref(), Some("LinkedIn"));
         assert!(doc
@@ -446,6 +448,7 @@ mod tests {
             ttl: 3600,
         };
         let doc = LinkedIn.resolve(&cx, company).await.unwrap();
+        crate::sources::kit::checked_doc(&LinkedIn, &doc);
         assert_eq!(doc.type_name, "Organization");
         assert_eq!(doc.attributes["blocked"], "true");
         assert!(
@@ -474,6 +477,7 @@ mod tests {
         };
         let doc = LinkedIn.resolve(&cx, person).await.unwrap();
         assert_eq!(doc.status, crate::model::Status::Ok);
+        crate::sources::kit::checked_doc(&LinkedIn, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("Profile on linkedin.com"));
         assert_eq!(doc.attributes["handle"], "williamhgates");
@@ -483,6 +487,7 @@ mod tests {
         assert_eq!(doc.source_root.as_deref(), Some(person));
         let doc = LinkedIn.resolve(&cx, company).await.unwrap();
         assert_eq!(doc.status, crate::model::Status::Ok);
+        crate::sources::kit::checked_doc(&LinkedIn, &doc);
         assert_eq!(doc.type_name, "Organization");
         assert_eq!(doc.name.as_deref(), Some("Profile on linkedin.com"));
         assert_eq!(doc.attributes["handle"], "linkedin");
@@ -514,10 +519,12 @@ mod tests {
         let doc = LinkedIn.resolve(&cx, posts).await.unwrap();
         assert!(recorded.asked().is_empty());
         assert_eq!(doc.source_root.as_deref(), Some(posts));
+        crate::sources::kit::checked_doc(&LinkedIn, &doc);
         assert_eq!(doc.type_name, "SocialMediaPosting");
         assert_eq!(doc.attributes["author"], "linkedin");
         let doc = LinkedIn.resolve(&cx, person).await.unwrap();
         assert_eq!(doc.status, crate::model::Status::Ok);
+        crate::sources::kit::checked_doc(&LinkedIn, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.attributes["blocked"], "true");
         assert_eq!(doc.name.as_deref(), Some("Profile on linkedin.com"));

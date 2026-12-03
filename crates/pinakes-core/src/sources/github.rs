@@ -218,6 +218,10 @@ impl Source for Github {
     fn site(&self, _uri: &str) -> Option<&'static str> {
         Some("GitHub")
     }
+    fn e2e(&self) -> Option<super::E2e> {
+        // None: no mock sample is recorded for it; its recorded answers serve its unit tests.
+        None
+    }
     fn reads(&self, uri: &str) -> bool {
         repository(uri).is_some()
     }
@@ -333,6 +337,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Github, &doc);
         assert_eq!(doc.type_name, "SoftwareSourceCode");
         assert_eq!(doc.name.as_deref(), Some("BurntSushi/ripgrep"));
         assert_eq!(doc.site, "GitHub");

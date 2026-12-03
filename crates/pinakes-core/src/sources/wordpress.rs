@@ -383,6 +383,7 @@ mod tests {
         let doc = card(&web_card(), &url, 55992, &read("post-55992.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Wordpress, &doc);
         // The editorial title, not the shorter social one.
         assert_eq!(
             doc.name.as_deref(),
@@ -413,6 +414,7 @@ mod tests {
         let doc = card(&plain, &url, 55992, &read("post-55992.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Wordpress, &doc);
         assert_eq!(doc.type_name, "BlogPosting");
     }
 
@@ -435,6 +437,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Wordpress, &doc);
         assert_eq!(doc.attributes["wordpress_post"], "55992");
         assert_eq!(recorded.asked(), [record]);
     }

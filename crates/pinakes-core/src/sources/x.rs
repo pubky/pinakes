@@ -755,9 +755,11 @@ mod tests {
             }
         };
         let doc = read_at(own).await;
+        crate::sources::kit::checked_doc(&X, &doc);
         assert_eq!(doc.name.as_deref(), Some("jack"));
         assert!(doc.description.is_some());
         let doc = read_at(elsewhere).await;
+        crate::sources::kit::checked_doc(&X, &doc);
         assert_eq!(doc.status, crate::model::Status::Ok);
         assert_eq!(doc.name.as_deref(), Some("Profile on x.com"));
         assert_eq!((doc.description, doc.image), (None, None));
@@ -836,6 +838,7 @@ mod tests {
         let v: Value = serde_json::from_slice(&read("oembed-jack-20.json")).unwrap();
         let base = ResourceMeta::new("https://twitter.com/jack/status/20", "x", 3600);
         let doc = post_card(base.clone(), "20", &v).unwrap();
+        crate::sources::kit::checked_doc(&X, &doc);
         assert_eq!(doc.type_name, "SocialMediaPosting");
         assert_eq!(doc.name.as_deref(), Some("just setting up my twttr"));
         assert_eq!(doc.attributes["author"], "jack");
@@ -861,6 +864,7 @@ mod tests {
             3600,
         );
         let doc = post_card(base, "2119830751713829276", &v).unwrap();
+        crate::sources::kit::checked_doc(&X, &doc);
         let description = doc.description.as_deref().unwrap();
         assert_eq!(
             description,
@@ -898,6 +902,7 @@ mod tests {
         });
         let base = ResourceMeta::new("https://x.com/jack/status/20", "x", 3600);
         let doc = post_card(base, "20", &v).unwrap();
+        crate::sources::kit::checked_doc(&X, &doc);
         assert_eq!(doc.name.as_deref(), Some("Post by jack"));
         assert_eq!(doc.description, None);
     }
@@ -938,7 +943,9 @@ mod tests {
             .unwrap();
         let v: Value = serde_json::from_slice(&read(file)).unwrap();
         let base = ResourceMeta::new(&format!("https://x.com/i/web/status/{id}"), "x", 3600);
-        syndicated_card(base, id, &v).unwrap()
+        let doc = syndicated_card(base, id, &v).unwrap();
+        crate::sources::kit::checked_doc(&X, &doc);
+        doc
     }
 
     /// A text post: its author with their mark and avatar, its time and counts, and the fields
@@ -1203,6 +1210,7 @@ mod tests {
                 .resolve(&cx, &format!("https://x.com/joenakamoto/status/{id}"))
                 .await
                 .unwrap();
+            crate::sources::kit::checked_doc(&X, &doc);
             assert_eq!(recorded.asked()[0], syndication);
             let post = doc.post.unwrap();
             assert!(post.text.starts_with("this guy has been on a rampage"));
@@ -1269,6 +1277,7 @@ mod tests {
             .doc;
         let base = ResourceMeta::new("https://x.com/X", "x", 3600);
         let doc = profile_card(base.clone(), "x", &page);
+        crate::sources::kit::checked_doc(&X, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("X"));
         assert_eq!(doc.description.as_deref(), Some("what's happening?!"));
@@ -1280,6 +1289,7 @@ mod tests {
         assert_eq!(doc.attributes["handle"], "x");
         // A page naming another handle (a redirect to someone else) gives the plain card.
         let doc = profile_card(base, "jack", &page);
+        crate::sources::kit::checked_doc(&X, &doc);
         assert_eq!(doc.name.as_deref(), Some("Profile on x.com"));
         assert_eq!(doc.description, None);
     }

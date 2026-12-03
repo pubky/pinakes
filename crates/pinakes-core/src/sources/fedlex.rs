@@ -403,6 +403,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Fedlex, &dated);
         assert_eq!(dated.attributes["version_date"], "2024-03-03");
         assert_eq!(
             dated.source_root.as_deref(),
@@ -417,6 +418,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Fedlex, &doc);
         assert_eq!(doc.type_name, "Legislation");
         assert_eq!(
             doc.name.as_deref(),
@@ -445,6 +447,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Fedlex, &civil);
         assert_eq!(civil.attributes["sr_number"], "210");
         assert!(card(
             base(),

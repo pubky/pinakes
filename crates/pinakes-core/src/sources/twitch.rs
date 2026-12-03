@@ -384,6 +384,7 @@ mod tests {
             &page("https://www.twitch.tv/twitch", "channel-twitch.html.gz"),
         )
         .unwrap();
+        crate::sources::kit::checked_doc(&Twitch, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("Twitch"));
         let bio = doc.description.as_deref().unwrap();
@@ -424,6 +425,7 @@ mod tests {
             ttl: 3600,
         };
         let doc = Twitch.resolve(&cx, channel).await.unwrap();
+        crate::sources::kit::checked_doc(&Twitch, &doc);
         assert_eq!(doc.status, crate::model::Status::Ok);
         assert_eq!(doc.type_name, "Person");
         // It never replaces a stored card that says more.
@@ -458,6 +460,7 @@ mod tests {
                 "video-2896433713.html.gz",
             ),
         );
+        crate::sources::kit::checked_doc(&Twitch, &doc);
         assert_eq!(doc.type_name, "VideoObject");
         assert!(doc
             .name
@@ -476,6 +479,7 @@ mod tests {
             &clip,
             &page(&clip.root(), "clip-BoldRelievedElephantTwitchRPG.html.gz"),
         );
+        crate::sources::kit::checked_doc(&Twitch, &doc);
         assert_eq!(doc.name.as_deref(), Some("Video on twitch.tv"));
         assert_eq!(doc.attributes["author"], "twitch");
         assert_eq!(doc.image, None);

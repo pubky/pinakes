@@ -423,6 +423,7 @@ mod tests {
         let base = ResourceMeta::new(&target.root(), "ecfr", 3600);
         let raw = read("ancestry_current_title-17_section-240.10b-5.json");
         let doc = card(base.clone(), &target, 200, &raw).unwrap().unwrap();
+        crate::sources::kit::checked_doc(&Ecfr, &doc);
         assert_eq!(doc.type_name, "Legislation");
         assert_eq!(
             doc.name.as_deref(),
@@ -447,6 +448,7 @@ mod tests {
         let dated = section(17, "240.10b-5", Some("2020-01-01"));
         let raw = read("ancestry_2020-01-01_title-17_section-240.10b-5.json");
         let doc = card(base.clone(), &dated, 200, &raw).unwrap().unwrap();
+        crate::sources::kit::checked_doc(&Ecfr, &doc);
         assert_eq!(doc.attributes["version_date"], "2020-01-01");
         // The date reaches the card's facts, as docs/sources/ecfr.md says.
         let facts = crate::sources::facts(&doc).unwrap();
@@ -463,6 +465,7 @@ mod tests {
         };
         let raw = read("ancestry_current_title-14_part-39.json");
         let doc = card(base.clone(), &part, 200, &raw).unwrap().unwrap();
+        crate::sources::kit::checked_doc(&Ecfr, &doc);
         assert_eq!(
             doc.name.as_deref(),
             Some("Part 39 Airworthiness Directives")

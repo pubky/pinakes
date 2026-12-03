@@ -263,6 +263,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Gleif, &doc);
         assert_eq!(doc.type_name, "Organization");
         assert_eq!(doc.name.as_deref(), Some("NESTLÉ S.A."));
         assert_eq!(doc.site, "GLEIF");
@@ -287,6 +288,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Gleif, &doc);
         assert_eq!(doc.attributes["jurisdiction"], "US-DE");
         assert!(card(
             base("lei:529900ZZZZZZZZZZZZ46"),

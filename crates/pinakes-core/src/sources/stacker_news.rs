@@ -284,6 +284,7 @@ mod tests {
         let doc = card(base(1596515), 1596515, 200, &read("sn-item-1596515.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&StackerNews, &doc);
         assert_eq!(doc.type_name, "DiscussionForumPosting");
         assert_eq!(
             doc.name.as_deref(),
@@ -304,6 +305,7 @@ mod tests {
         let doc = card(base(1596517), 1596517, 200, &read("sn-item-1596517.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&StackerNews, &doc);
         assert_eq!(doc.type_name, "Comment");
         assert_eq!(
             doc.name.as_deref(),
@@ -317,6 +319,7 @@ mod tests {
         let doc = card(base(1), 1, 200, &read("sn-item-1.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&StackerNews, &doc);
         assert_eq!(
             doc.attributes["link"],
             "https://bitcoinmagazine.com/business/el-salvador-approves-bitcoin-legal-tender"

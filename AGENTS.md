@@ -144,8 +144,10 @@ the table in `docs/operations.md` (a test checks every limit is listed).
 **Sources.** A new official-API source is one module in `sources/`, listed in `REGISTRY`, with
 `docs/sources/<name>.md`, a line in `docs/sources/README.md`, `[sources.<name>]` in
 `pinakes.example.toml` (alphabetical), recorded fixtures in
-`tests/fixtures/sources/<name>/` with `provenance.json`, and examples (`Source::examples`).
-Tests check the docs, the example config and the examples against the registry.
+`tests/fixtures/sources/<name>/` with `provenance.json`, examples (`Source::examples`), its facts
+(`Source::facts`) and its mock end-to-end sample (`Source::e2e`, or `None` with the reason). Its
+tests pass the cards it parses through `kit::checked` or `kit::checked_doc`. Tests check the docs,
+the example config, the examples and those checks against the registry.
 
 **Removing a source** (official, also-on, or a lookup family) is deleting its own files, its
 registry lines and the tests that need it, nothing else ([docs/sources](docs/sources/README.md#removing-a-source) has the

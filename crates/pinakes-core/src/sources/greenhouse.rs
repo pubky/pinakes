@@ -228,6 +228,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Greenhouse, &doc);
         assert_eq!(doc.type_name, "JobPosting");
         assert_eq!(doc.name.as_deref(), Some("AI Transformation Owner, CRO"));
         assert!(doc
@@ -258,6 +259,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Greenhouse, &doc);
         assert!(!doc.attributes.contains_key("remote"));
         assert!(!doc.attributes.contains_key("salary_min"));
         assert_eq!(doc.event.venue.as_ref().unwrap().text, "Berlin, Germany");

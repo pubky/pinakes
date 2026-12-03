@@ -398,6 +398,7 @@ mod tests {
         let doc = card(base(8863), 8863, 200, &read("hn-item-8863.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&HackerNews, &doc);
         assert_eq!(doc.type_name, "DiscussionForumPosting");
         assert_eq!(
             doc.name.as_deref(),
@@ -412,6 +413,7 @@ mod tests {
         let doc = card(base(2921983), 2921983, 200, &read("hn-item-2921983.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&HackerNews, &doc);
         assert_eq!(doc.type_name, "Comment");
         assert_eq!(doc.name.as_deref(), Some("Comment by norvig"));
         assert!(doc
@@ -443,6 +445,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&HackerNews, &doc);
         assert_eq!(doc.type_name, "JobPosting");
         assert_eq!(
             doc.name.as_deref(),
@@ -474,6 +477,7 @@ mod tests {
             doc
         };
         let doc = comment(49926618);
+        crate::sources::kit::checked_doc(&HackerNews, &doc);
         assert_eq!(doc.type_name, "JobPosting");
         assert_eq!(
             doc.name.as_deref(),
@@ -495,6 +499,7 @@ mod tests {
         assert!(!doc.attributes.contains_key("employment_type"));
         // A comment that is no header stays a comment.
         let doc = comment(49925643);
+        crate::sources::kit::checked_doc(&HackerNews, &doc);
         assert_eq!(doc.type_name, "Comment");
         assert!(!doc.attributes.contains_key("hiring_organization"));
         assert!(doc.bounded(crate::sources::attributes()).is_ok());

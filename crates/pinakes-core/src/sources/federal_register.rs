@@ -809,10 +809,12 @@ mod tests {
     }
     fn card_of(file: &str, number: &str) -> ResourceMeta {
         let document = parse(200, &fixture(file), number).unwrap().unwrap();
-        card(
+        let doc = card(
             ResourceMeta::new(&identifier(number), "federal_register", 86400),
             document,
-        )
+        );
+        crate::sources::kit::checked_doc(&super::FederalRegister, &doc);
+        doc
     }
 
     #[test]

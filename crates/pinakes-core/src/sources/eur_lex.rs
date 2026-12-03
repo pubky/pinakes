@@ -425,6 +425,7 @@ mod tests {
         let doc = card(base(), &gdpr, 200, &read("celex_32016R0679.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&EurLex, &doc);
         assert_eq!(doc.type_name, "Legislation");
         assert!(doc
             .name
@@ -445,6 +446,7 @@ mod tests {
         let doc = card(base(), &eli, 200, &read("eli_reg_2016_679_oj.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&EurLex, &doc);
         assert_eq!(
             doc.source_root.as_deref(),
             Some(root("32016R0679").as_str())
@@ -453,6 +455,7 @@ mod tests {
         let doc = card(base(), &oj, 200, &read("sameas_oj_L_202401689.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&EurLex, &doc);
         assert_eq!(doc.attributes["celex"], "32024R1689");
         // A corrigendum is its own work with two resource types.
         let corr = Key::Celex("32016R0679R(02)".into());
@@ -464,6 +467,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&EurLex, &doc);
         assert!(doc.attributes["resource_type"].contains("CORRIGENDUM"));
         let none = Key::Celex("32099R9999".into());
         assert!(
@@ -510,6 +514,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&EurLex, &doc);
         assert_eq!(
             doc.description.as_deref(),
             Some("CELEX 02016R0679-20160504 · 2016-05-04")
@@ -534,6 +539,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&EurLex, &doc);
         assert!(doc
             .name
             .as_deref()

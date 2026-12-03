@@ -865,6 +865,7 @@ mod tests {
             parse(&read("raw-towns.mbox")).unwrap(),
         )
         .unwrap();
+        crate::sources::kit::checked_doc(&PublicInbox, &doc);
         assert_eq!(doc.type_name, "EmailMessage");
         assert_eq!(
             doc.attributes["message_id"],
@@ -962,6 +963,7 @@ mod tests {
         };
         let old = "https://lists.linuxfoundation.org/pipermail/bitcoin-dev/2023-May/021637.html";
         let doc = PublicInbox.resolve(&cx, old).await.unwrap();
+        crate::sources::kit::checked_doc(&PublicInbox, &doc);
         assert_eq!(doc.source_root.as_deref(), Some(message.as_str()));
         assert_eq!(
             doc.attributes["list"],
@@ -975,6 +977,7 @@ mod tests {
             )
             .await
             .unwrap();
+        crate::sources::kit::checked_doc(&PublicInbox, &doc);
         // lore.kernel.org's mbox comes as text/plain.
         assert_eq!(doc.attributes["list"], "git.vger.kernel.org");
         let doc = PublicInbox
@@ -1045,6 +1048,7 @@ mod tests {
         let numbered = "https://inbox.example.net/list/20260101.1234@host-01/";
         assert!(!PublicInbox.reads(numbered));
         let doc = PublicInbox.resolve(&cx, learned).await.unwrap();
+        crate::sources::kit::checked_doc(&PublicInbox, &doc);
         assert_eq!(doc.type_name, "EmailMessage");
         assert!(PublicInbox.reads(numbered));
         let doc = PublicInbox.resolve(&cx, numbered).await.unwrap();
@@ -1075,6 +1079,7 @@ mod tests {
         let uri = "https://gnusha.org/pi/bitcoindev/s@example.org/";
         let message = parse(mbox.as_bytes()).unwrap();
         let doc = card(base(uri), &Target::of_uri(uri).unwrap(), message).unwrap();
+        crate::sources::kit::checked_doc(&PublicInbox, &doc);
         assert_eq!(doc.name.as_deref(), Some("Re: ask or about the patch"));
     }
 }

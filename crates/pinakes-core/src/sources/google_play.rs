@@ -265,6 +265,7 @@ mod tests {
         web.set_type("SoftwareApplication");
         web.name = Some("Signal Private Messenger - Apps on Google Play".into());
         let doc = card(&web, SIGNAL, listing);
+        crate::sources::kit::checked_doc(&GooglePlay, &doc);
         assert_eq!(doc.type_name, "MobileApplication");
         assert_eq!(doc.source, "google_play");
         assert_eq!(doc.site, "Google Play");

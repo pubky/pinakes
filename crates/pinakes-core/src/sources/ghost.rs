@@ -344,6 +344,7 @@ mod tests {
         let doc = card(&web_card(), &url, &read("post-cellebrite.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Ghost, &doc);
         assert_eq!(
             doc.name.as_deref(),
             Some("Leaked Document Suggests Cellebrite Can Wirelessly Exploit iPhones")
@@ -361,6 +362,13 @@ mod tests {
             .image
             .unwrap()
             .starts_with("https://images.unsplash.com/"));
+        // A page that is no article becomes a blog post.
+        let plain = ResourceMeta::new(PAGE, "opengraph", 3600);
+        let post = card(&plain, &url, &read("post-cellebrite.json"))
+            .unwrap()
+            .unwrap();
+        assert_eq!(post.type_name, "BlogPosting");
+        crate::sources::kit::checked_doc(&Ghost, &post);
         let other = Url::parse("https://www.privacyguides.org/news/other/").unwrap();
         assert!(card(&web_card(), &other, &read("post-cellebrite.json"))
             .unwrap()

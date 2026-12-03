@@ -1739,6 +1739,39 @@ pub async fn run(
 mod tests {
     use super::*;
 
+    /// Every key form a source lists (`Source::key_forms`) is a key as it is stored, left as it is
+    /// by `normal_key` (its validity is `api`'s `every_key_form_searches_back`), so the debug
+    /// build's check (`check_key_forms`) and a search see it as written. A search asks the sources in turn for the key a `key=` names
+    /// (`lookups::search_key`) and takes the first answer: any source's `search_key` that
+    /// answers for a form answers with the key unchanged, whichever source lists it, so no order
+    /// of the registry hides a recorded key.
+    #[test]
+    fn every_key_form_is_stored_and_searched_as_written() {
+        let sources = registered();
+        for source in sources {
+            let id = source.id();
+            for (namespace, example) in source.key_forms() {
+                let key = format!("{namespace}:{example}");
+                assert_eq!(
+                    normal_key(&key).as_deref(),
+                    Some(key.as_str()),
+                    "{id}: {key}"
+                );
+                let (first, rest) = key.split_once(':').expect("a key has a namespace");
+                for other in sources {
+                    if let Some(searched) = other.search_key(first, rest) {
+                        assert_eq!(
+                            searched,
+                            key,
+                            "{} searches {id}'s {key} as another",
+                            other.id()
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     /// Each also-on source and lookup family has its page in docs/sources, listed in the index
     /// there: a family's sources their family's page, an official source's also-on half that
     /// source's.

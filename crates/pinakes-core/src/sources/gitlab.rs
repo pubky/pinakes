@@ -731,6 +731,7 @@ mod tests {
     #[test]
     fn cards() {
         let doc = project_card(base(), "gitlab.com", &read("project-inkscape.json")).unwrap();
+        crate::sources::kit::checked_doc(&Gitlab, &doc);
         assert_eq!(doc.type_name, "SoftwareSourceCode");
         assert_eq!(doc.name.as_deref(), Some("inkscape/inkscape"));
         assert_eq!(doc.attributes["default_branch"], "master");
@@ -751,6 +752,7 @@ mod tests {
             &read("tag-inkscape-1-4.json"),
         )
         .unwrap();
+        crate::sources::kit::checked_doc(&Gitlab, &doc);
         assert_eq!(
             doc.name.as_deref(),
             Some("inkscape/inkscape · INKSCAPE_1_4")
@@ -774,6 +776,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Gitlab, &doc);
         assert_eq!(doc.name.as_deref(), Some("README.md · inkscape/inkscape"));
         assert_eq!(doc.attributes["branch"], "master");
         assert!(!serde_json::to_string(&doc).unwrap().contains('@'));
@@ -798,6 +801,7 @@ mod tests {
             &read("release-inkscape-1-4.json"),
         )
         .unwrap();
+        crate::sources::kit::checked_doc(&Gitlab, &doc);
         assert_eq!(doc.name.as_deref(), Some("inkscape/inkscape Inkscape 1.4"));
         assert_eq!(doc.attributes["published"], "2024-10-12T22:00:00.000Z");
         assert!(!doc.description.unwrap().contains("**"));

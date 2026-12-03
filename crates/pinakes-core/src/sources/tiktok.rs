@@ -227,10 +227,33 @@ mod tests {
     fn a_profile_from_its_oembed_answer() {
         let base = ResourceMeta::new("https://www.tiktok.com/@tiktok", "tiktok", 3600);
         let doc = profile_card(base.clone(), "tiktok", &read("oembed-profile.json"));
+        crate::sources::kit::checked_doc(&TikTok, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("TikTok"));
         assert_eq!(doc.attributes["handle"], "tiktok");
         let doc = profile_card(base, "someone", &read("oembed-profile.json"));
+        crate::sources::kit::checked_doc(&TikTok, &doc);
         assert_eq!(doc.name.as_deref(), Some("Profile on tiktok.com"));
+    }
+
+    /// A video's card is the link's own: nothing is fetched.
+    #[tokio::test(start_paused = true)]
+    async fn a_video_from_its_link_alone() {
+        let (egress, recorded) = crate::sources::fixture::egress(vec![]);
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let doc = TikTok
+            .resolve(
+                &cx,
+                "https://www.tiktok.com/@scout2015/video/6718335390845095173",
+            )
+            .await
+            .unwrap();
+        crate::sources::kit::checked_doc(&TikTok, &doc);
+        assert_eq!(doc.type_name, "VideoObject");
+        assert_eq!(doc.attributes["author"], "scout2015");
+        assert!(recorded.asked().is_empty());
     }
 }

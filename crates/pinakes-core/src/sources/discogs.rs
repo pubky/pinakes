@@ -533,6 +533,7 @@ mod tests {
     fn cards_say_what_the_record_says() {
         let uri = "https://www.discogs.com/master/21491";
         let d = card(base(uri), Kind::Master, &read("master-21491.json"), false).unwrap();
+        crate::sources::kit::checked_doc(&Discogs, &d);
         assert_eq!(
             (
                 d.type_name.as_str(),
@@ -551,6 +552,7 @@ mod tests {
         let release = read("release-83182.json");
         let uri = "https://www.discogs.com/release/83182";
         let d = card(base(uri), Kind::Release, &release, true).unwrap();
+        crate::sources::kit::checked_doc(&Discogs, &d);
         assert_eq!(
             d.description.as_deref(),
             Some("Radiohead · CD, Album, Stereo · Europe · 1997")
@@ -565,6 +567,7 @@ mod tests {
         assert_eq!(a["country"], "Europe");
         let uri = "https://www.discogs.com/artist/3840";
         let d = card(base(uri), Kind::Artist, &read("artist-3840.json"), false).unwrap();
+        crate::sources::kit::checked_doc(&Discogs, &d);
         assert_eq!(
             (d.type_name.as_str(), d.name.as_deref()),
             ("MusicGroup", Some("Radiohead"))

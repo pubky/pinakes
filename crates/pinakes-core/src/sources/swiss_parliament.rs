@@ -248,6 +248,7 @@ mod tests {
         let base = ResourceMeta::new(&root(20223765), "swiss_parliament", 3600);
         let raw = read("business_20223765_DE_select.json");
         let doc = card(base.clone(), 20223765, 200, &raw).unwrap().unwrap();
+        crate::sources::kit::checked_doc(&SwissParliament, &doc);
         // A postulate is a request to the government, not legislation.
         assert_eq!(doc.type_name, "CreativeWork");
         assert!(doc
@@ -274,6 +275,7 @@ mod tests {
         let doc = card(base.clone(), 20223765, 200, bill.as_bytes())
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&SwissParliament, &doc);
         assert_eq!(doc.type_name, "Legislation");
         let missing = read("business_99999999_DE_missing.json");
         assert!(card(base, 99999999, 404, &missing).unwrap().is_none());

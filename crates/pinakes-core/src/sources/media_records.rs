@@ -365,6 +365,11 @@ impl Source for MediaRecords {
     ) -> bool {
         apply_title(uri, title, description, doc)
     }
+    fn e2e(&self) -> Option<super::E2e> {
+        // None: its records come from Wikidata and the services' APIs, which only the live run
+        // samples (`e2e/samples/media_records.json`).
+        None
+    }
     fn reads(&self, _uri: &str) -> bool {
         false
     }
@@ -842,6 +847,7 @@ mod tests {
             .await
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&MediaRecords, &doc);
         assert_eq!(doc.name.as_deref(), Some("Breaking Bad"));
         assert_eq!(
             doc.description.as_deref(),
@@ -873,6 +879,7 @@ mod tests {
             "Trakt Web: Track Your Shows & Movies",
         );
         let doc = named_by_item(&shell, &item, "Breaking Bad".into(), None, Text::Shell);
+        crate::sources::kit::checked_doc(&MediaRecords, &doc);
         assert_eq!(doc.name.as_deref(), Some("Breaking Bad"));
         assert!(doc.description.is_none() && doc.image.is_none());
         let own = named_by_item(
@@ -933,6 +940,7 @@ mod tests {
             "Ka hopita by J.R.R. Tolkien | Open Library",
         );
         let doc = named_by_open_library(&page, "works/OL27482W", &raw).unwrap();
+        crate::sources::kit::checked_doc(&MediaRecords, &doc);
         assert_eq!(doc.name.as_deref(), Some("The Hobbit"));
         assert!(doc.description.unwrap().starts_with("The Hobbit is a tale"));
         // A merged work's record redirects: it names another object.
@@ -949,6 +957,7 @@ mod tests {
             "Breaking Bad | TVmaze",
         );
         let doc = named_by_tvmaze(&page, 169, &read("tvmaze-show-169.json")).unwrap();
+        crate::sources::kit::checked_doc(&MediaRecords, &doc);
         assert_eq!(doc.name.as_deref(), Some("Breaking Bad"));
         assert!(!doc.description.unwrap().contains('<'));
         assert!(doc.image.unwrap().starts_with("https://static.tvmaze.com/"));
@@ -963,6 +972,7 @@ mod tests {
             "Darknet Diaries | Podcastindex.org",
         );
         let doc = named_by_podcast_index(&page).unwrap();
+        crate::sources::kit::checked_doc(&MediaRecords, &doc);
         assert_eq!(doc.name.as_deref(), Some("Darknet Diaries"));
         assert!(
             named_by_podcast_index(&web_card("https://podcastindex.org/podcast/1", "Plain"))
@@ -980,6 +990,7 @@ mod tests {
         };
         let uri = "https://pca.st/itunes/1584274529";
         let doc = itunes_card(&cx, uri, 1584274529, &raw).unwrap();
+        crate::sources::kit::checked_doc(&MediaRecords, &doc);
         assert_eq!(doc.type_name, "PodcastSeries");
         assert!(doc.name.is_some() && doc.status == Status::Ok);
         assert!(itunes_card(&cx, uri, 1, &raw).is_none());

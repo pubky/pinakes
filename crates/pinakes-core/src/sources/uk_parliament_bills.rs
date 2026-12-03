@@ -228,6 +228,7 @@ mod tests {
         let base = ResourceMeta::new(&root(3737), "uk_parliament_bills", 3600);
         let raw = read("bill_3737_employment_rights_act_2025.json");
         let doc = card(base.clone(), 3737, 200, &raw).unwrap().unwrap();
+        crate::sources::kit::checked_doc(&UkParliamentBills, &doc);
         assert_eq!(doc.type_name, "Legislation");
         assert_eq!(doc.name.as_deref(), Some("Employment Rights Act 2025"));
         assert!(doc

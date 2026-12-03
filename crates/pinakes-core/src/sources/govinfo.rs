@@ -581,6 +581,7 @@ mod tests {
             .resolve(&cx, "https://www.govinfo.gov/app/details/PLAW-117publ58")
             .await
             .unwrap();
+        crate::sources::kit::checked_doc(&Govinfo, &doc);
         assert_eq!(doc.name.as_deref(), Some("Public Law 117-58"));
         assert_eq!(doc.type_name, "Legislation");
     }
@@ -703,6 +704,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Govinfo, &doc);
         assert_eq!(doc.type_name, "Legislation");
         assert_eq!(
             doc.name.as_deref(),
@@ -730,6 +732,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Govinfo, &doc);
         assert_eq!(
             doc.name.as_deref(),
             Some("Infrastructure Investment and Jobs Act")
@@ -752,6 +755,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Govinfo, &doc);
         assert_eq!(
             doc.name.as_deref(),
             Some("Exemption from tax on corporations, certain trusts, etc.")
@@ -776,6 +780,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Govinfo, &doc);
         assert_eq!(doc.attributes["edition"], "2024");
         let other = Target::of_uri(&format!(
             "https://www.govinfo.gov/app/details/USCODE-2022-title26/{}",
@@ -793,6 +798,7 @@ mod tests {
 
         // A record over the size cap: the card the link names.
         let big = minimal_card(base(&law()), &law());
+        crate::sources::kit::checked_doc(&Govinfo, &big);
         assert_eq!(big.name.as_deref(), Some("Public Law 117-58"));
         let bill = Target::Bill {
             package: "BILLS-117hr3684enr".into(),
@@ -815,6 +821,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Govinfo, &doc);
         assert_eq!(doc.attributes["citation"], "135 Stat. 429");
         assert_eq!(doc.attributes["public_law"], "Public Law 117-58");
 
