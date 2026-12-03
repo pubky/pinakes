@@ -13,7 +13,7 @@ pub static PROFILE: Profile = Profile {
         open_in: &[],
     }],
     facts: &[],
-    links_off: Some("rooms.pubky.app does not resolve yet, and the client's address today is a hosting provider's subdomain anyone could take over once the app leaves it; set `open_in` in resolver/pubky_apps/rooms.rs to https://rooms.pubky.app/r/{owner}/{room} when it resolves, then run `pinakesd reextract pubky`"),
+    links_off: Some("rooms.pubky.app does not resolve yet, and the client's address today is a hosting provider's subdomain anyone could take over once the app leaves it; set `open_in` in resolver/pubky_apps/rooms.rs to https://rooms.pubky.app/r/{owner}/{room} when it resolves (with a spelling vector of it in data/spellings.json), then run `pinakesd reextract pubky` and `pinakesd reextract web`"),
 };
 
 /// A room: its name and topic. Only a listed (`public`) room has a card; an unlisted one is left
