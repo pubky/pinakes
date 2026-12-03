@@ -1,0 +1,31 @@
+{
+ "relations": [
+  {
+   "type": "free streaming",
+   "ended": false,
+   "attribute-ids": {
+    "video": "112054d5-e706-4dd8-99ea-09aabee36cd6"
+   },
+   "attributes": [
+    "video"
+   ],
+   "target-credit": "",
+   "begin": "2008-08-01",
+   "end": null,
+   "target-type": "recording",
+   "direction": "backward",
+   "type-id": "7e41ef12-a124-4324-afdb-fdbae687a89c",
+   "recording": {
+    "title": "Bohemian Rhapsody",
+    "video": true,
+    "length": 363106,
+    "disambiguation": "",
+    "id": "3eea5cf7-feba-49bc-be94-1b155dbcb165"
+   },
+   "source-credit": "",
+   "attribute-values": {}
+  }
+ ],
+ "id": "9de4e5f0-a7b3-4e6c-ba4c-64816a79736b",
+ "resource": "https://www.youtube.com/watch?v=fJ9rUzIMcZQ"
+}

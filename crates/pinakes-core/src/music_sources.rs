@@ -263,6 +263,37 @@ pub(crate) async fn isrc_is_own(cx: &Context, isrc: &str, mbid: &str) -> Result<
         IsrcMatch::Picked { .. } | IsrcMatch::Shared => false,
     })
 }
+/// The song a link's recording stands for when the recording is a music video: MusicBrainz
+/// keeps an official music video as a recording of its own (`video`), often without ISRCs or
+/// service pages, and relates the song's recording to it (`music video`,
+/// `hubs::musicbrainz::song_of_video`). `None` for a recording that is no video, one MusicBrainz
+/// doesn't know, a video of no song or of several, and one whose song can't be read. The
+/// recording's own read is the one
+/// `entities_found` makes (cached), so only a video costs a request more (its relations).
+pub(crate) async fn song_of_video(
+    egress: &crate::resolver::egress::Egress,
+    base: &str,
+    mbid: &str,
+) -> Result<Option<(String, crate::hubs::musicbrainz::Entity)>> {
+    // A read over MusicBrainz's cap tells nothing: the link keeps its video's recording.
+    let Some(video) = secondary(musicbrainz::entity(egress, base, MbKind::Recording, mbid).await)?
+        .flatten()
+        .filter(|e| e.video)
+    else {
+        return Ok(None);
+    };
+    let Some(song) =
+        secondary(musicbrainz::song_of_video(egress, base, &video.mbid).await)?.flatten()
+    else {
+        return Ok(None);
+    };
+    // A song that can't be read (gone, over the cap) is no song: every source then keys the
+    // video's own recording, so no link gets both. The read is cached for `entities_found`.
+    let readable = secondary(musicbrainz::entity(egress, base, MbKind::Recording, &song).await)?
+        .flatten()
+        .is_some();
+    Ok(readable.then_some((song, video)))
+}
 /// The MBID every producer keys a recording by (`mb:recording:…`): the recording that stands for
 /// its duplicates ([`standing`]), else its own. The one function behind every recording key: a
 /// service's own ISRC ([`isrc_match`]: duplicates and a duration's pick), a URL relation and a
@@ -417,7 +448,7 @@ pub(crate) async fn standing(
 /// source's run. Any other error is the read's own. An over-cap read is logged and counted
 /// (`pinakes_also_on_service_errors_total{service="musicbrainz",class="too_large"}`), so the
 /// cards it left a part out of can be told.
-fn secondary<T>(read: Result<T>) -> Result<Option<T>> {
+pub(crate) fn secondary<T>(read: Result<T>) -> Result<Option<T>> {
     match read {
         Ok(value) => Ok(Some(value)),
         Err(error) if crate::resolver::egress::over_cap(&error) => {

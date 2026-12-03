@@ -1,0 +1,152 @@
+{
+ "id": "3eea5cf7-feba-49bc-be94-1b155dbcb165",
+ "video": true,
+ "length": 363106,
+ "artist-credit": [
+  {
+   "artist": {
+    "type": "Group",
+    "genres": [
+     {
+      "name": "afro house",
+      "count": 1,
+      "id": "07041357-bba4-415f-8b9b-5423ae05f907",
+      "disambiguation": ""
+     },
+     {
+      "name": "art rock",
+      "count": 16,
+      "disambiguation": "",
+      "id": "b7ef058e-6d83-4ca4-8123-9724bff4648b"
+     },
+     {
+      "id": "150eb95a-7739-4fde-a5fe-b62ca576a928",
+      "disambiguation": "",
+      "count": 1,
+      "name": "baroque pop"
+     },
+     {
+      "disambiguation": "",
+      "id": "93244085-20e5-4f16-9067-1d19143b3810",
+      "count": 8,
+      "name": "classic rock"
+     },
+     {
+      "disambiguation": "",
+      "id": "2c473395-9cd5-465d-8d85-c308de067c04",
+      "count": 1,
+      "name": "dance-rock"
+     },
+     {
+      "count": 1,
+      "id": "82c2ef18-d28a-48fa-992e-793328bcc117",
+      "disambiguation": "",
+      "name": "deep tech"
+     },
+     {
+      "id": "a04d680b-b5c5-4f6a-87a3-f9f1ff98e3ea",
+      "disambiguation": "",
+      "count": 1,
+      "name": "disco"
+     },
+     {
+      "count": 26,
+      "disambiguation": "",
+      "id": "54d89e62-5bfb-42bc-a321-9230e6fdcd75",
+      "name": "glam rock"
+     },
+     {
+      "count": 23,
+      "id": "51cb9f91-e6a2-41bf-891f-e78e3f1e52ab",
+      "disambiguation": "",
+      "name": "hard rock"
+     },
+     {
+      "count": 1,
+      "id": "a6719055-99c4-47eb-beaa-71081f2376f9",
+      "disambiguation": "",
+      "name": "heavy metal"
+     },
+     {
+      "name": "pop",
+      "id": "911c7bbb-172d-4df8-9478-dbff4296e791",
+      "disambiguation": "",
+      "count": 2
+     },
+     {
+      "disambiguation": "",
+      "id": "797e2e85-5ffd-495c-a757-8b4079052f0e",
+      "count": 12,
+      "name": "pop rock"
+     },
+     {
+      "name": "progressive rock",
+      "id": "ae9b8279-3959-48d8-8a88-741a7f6d4a48",
+      "disambiguation": "",
+      "count": 7
+     },
+     {
+      "name": "rock",
+      "id": "0e3fc579-2d24-4f20-9dae-736e1ec78798",
+      "disambiguation": "",
+      "count": 45
+     },
+     {
+      "name": "symphonic rock",
+      "disambiguation": "",
+      "id": "f729e6f8-30dc-4b81-9ff4-f4e7de82225d",
+      "count": 6
+     }
+    ],
+    "disambiguation": "UK rock group",
+    "id": "0383dadf-2a4e-4d10-a46a-e9e041da8eb3",
+    "country": "GB",
+    "sort-name": "Queen",
+    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+    "name": "Queen"
+   },
+   "name": "Queen",
+   "joinphrase": ""
+  }
+ ],
+ "title": "Bohemian Rhapsody",
+ "isrcs": [],
+ "disambiguation": "",
+ "rating": {
+  "votes-count": 2,
+  "value": 4
+ },
+ "relations": [
+  {
+   "type": "free streaming",
+   "target-type": "url",
+   "begin": "2008-08-01",
+   "source-credit": "",
+   "ended": false,
+   "target-credit": "",
+   "url": {
+    "id": "9de4e5f0-a7b3-4e6c-ba4c-64816a79736b",
+    "resource": "https://www.youtube.com/watch?v=fJ9rUzIMcZQ"
+   },
+   "attributes": [
+    "video"
+   ],
+   "direction": "forward",
+   "attribute-ids": {
+    "video": "112054d5-e706-4dd8-99ea-09aabee36cd6"
+   },
+   "type-id": "7e41ef12-a124-4324-afdb-fdbae687a89c",
+   "attribute-values": {},
+   "end": null
+  }
+ ],
+ "genres": [
+  {
+   "name": "rock",
+   "count": 2,
+   "disambiguation": "",
+   "id": "0e3fc579-2d24-4f20-9dae-736e1ec78798"
+  }
+ ],
+ "first-release-date": "1993"
+}

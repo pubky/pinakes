@@ -1,0 +1,31 @@
+{
+ "resource": "https://www.youtube.com/watch?v=74NluS3jzTo",
+ "id": "e7a9f5b4-5a7a-46be-a976-cb8dfd8565b3",
+ "relations": [
+  {
+   "end": null,
+   "target-type": "recording",
+   "direction": "backward",
+   "type-id": "7e41ef12-a124-4324-afdb-fdbae687a89c",
+   "recording": {
+    "disambiguation": "",
+    "id": "031fa5fa-05a1-4fa8-87e0-ac9978dea987",
+    "title": "Introit / Prophecy at 1420 Mhz",
+    "video": true,
+    "length": 346000
+   },
+   "attribute-values": {},
+   "source-credit": "",
+   "type": "free streaming",
+   "ended": false,
+   "attribute-ids": {
+    "video": "112054d5-e706-4dd8-99ea-09aabee36cd6"
+   },
+   "attributes": [
+    "video"
+   ],
+   "target-credit": "",
+   "begin": null
+  }
+ ]
+}
