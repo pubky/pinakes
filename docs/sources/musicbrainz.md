@@ -8,13 +8,13 @@ music-service pages as [also on](../api.md#also-on) links. It never matches by t
 | --- | --- |
 | Source | `musicbrainz`, also-on source |
 | Runs on | Track, video, album, YouTube album playlist and artist links on Spotify, Apple Music, YouTube, Deezer, TIDAL, Qobuz, SoundCloud, Amazon Music, Bandcamp and Discogs |
-| Asks | MusicBrainz `ws/2`: the URL lookup (`GET /url?resource={link}`), the entity read (`GET /{kind}/{mbid}`), and as needed the ISRC lookup, a barcode search and the recording's official albums |
+| Asks | MusicBrainz `ws/2`: the URL lookup (`GET /url?resource={link}`), the entity read (`GET /{kind}/{mbid}`), and as needed the ISRC lookup, a barcode search, a video recording's recording relations and the recording's official albums |
 | Credentials | None |
 | Rate | 1 request per second on `musicbrainz.org` (MusicBrainz's published limit), shared with every other MusicBrainz read |
 | Rows live | 30 days; rows expire after 60 |
 | Keys | `mb:recording:…`, `mb:release:…`, `mb:release-group:…`, `mb:artist:…`, `isrc:…`, `upc:…` |
 | Links | The entity's current pages on music services at the link's level, exact (keyed by the entity) |
-| Facts | `mbid`, `mbid_was`, `isrc`, `upc`, `artist`, `duration`, `artist_type`, `original_album` |
+| Facts | `mbid`, `mbid_was`, `video_mbid`, `isrc`, `upc`, `artist`, `duration`, `artist_type`, `original_album` |
 | Switch | `[also_on.sources.musicbrainz] enabled`, on by default |
 
 ## What it does
@@ -40,6 +40,25 @@ Playlists on other services are not read.
    group. Releases of different release groups give nothing.
 4. It reads each matched entity (`GET /{kind}/{mbid}`) with its URL relations, ISRCs, barcode and
    artist credit, and records what the entity says (see the next section).
+
+### A music video
+
+MusicBrainz keeps an official music video as a recording of its own, marked as a video, often
+without ISRCs or service pages, and relates it to the song's recording (`music video`). When the
+one recording MusicBrainz relates a link to by its URL is such a video, the source reads its
+recording relations (`GET /recording/{mbid}?inc=recording-rels`). If exactly one recording that is
+no video names it as its current music video, the link counts as that song's recording: step 4
+reads the song instead of the video, so the link gets the song's keys, ISRCs, facts (artist,
+original album) and service pages, as a link to the song has them. The video keeps its own length
+as `duration` and its own MBID as the fact `video_mbid`, so `key=mbid:{video MBID}` still finds
+it. The card keeps its own type (a YouTube video stays a `VideoObject`). The `wikidata` source keys
+a video's recording item the same way, so both sources key one recording. A video MusicBrainz
+names the music video of several songs, or of none, or whose song can't be read, keeps its own
+recording. A relations read over MusicBrainz's size cap counts as no song. No title or length
+is compared. The video's own MusicBrainz page (`musicbrainz.org/recording/{video MBID}`, the
+`musicbrainz_entity` source) keeps the video's key, so it is not in the song's group, but the
+pages it lists (the YouTube video) are keyed by the song's recording there too, so a link never
+carries both recordings' keys.
 
 ### A track MusicBrainz doesn't relate by URL
 
@@ -115,8 +134,9 @@ URL lookup is ambiguous.
 
 | Fact | Meaning |
 | --- | --- |
-| `mbid` | The MusicBrainz ID of the matched entity (the standing recording for duplicates) |
+| `mbid` | The MusicBrainz ID of the matched entity (the standing recording for duplicates, the song for a music video) |
 | `mbid_was` | The MBID of a duplicate recording keyed by another one |
+| `video_mbid` | A music video's own MBID, when the link counts as its song ([A music video](#a-music-video)) |
 | `isrc` | Each ISRC the recording carries, keyed or not |
 | `upc` | The release's barcode, as GTIN-13 |
 | `artist` | The artist credit, as MusicBrainz writes it |
@@ -135,7 +155,9 @@ follow:
 - a track found by its ISRC: one ISRC lookup;
 - an album found by its barcode: up to two barcode searches;
 - a Discogs master: one Wikidata read;
-- a recording's ISRCs: one ISRC lookup each, to see whether the ISRC names this recording alone.
+- a recording's ISRCs: one ISRC lookup each, to see whether the ISRC names this recording alone;
+- a music video: one read of the video's recording relations, then the song's reads in place of
+  the video's.
 
 Checking for duplicate recordings reads at most 8 recordings, 16 ISRC lookups and 32 recording
 records per check. Every MusicBrainz and Wikidata answer is cached for

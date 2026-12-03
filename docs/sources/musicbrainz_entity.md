@@ -8,7 +8,7 @@ keys and its music-service pages as [also on](../api.md#also-on) links, the same
 | --- | --- |
 | Source | `musicbrainz_entity`, also-on source |
 | Runs on | Recording, release, release group and artist pages, and ISRC pages, on `musicbrainz.org` (all their [spellings](../api.md#aliases)) |
-| Asks | MusicBrainz `ws/2`: the entity read (`GET /{kind}/{mbid}`) or the ISRC lookup (`GET /isrc/{ISRC}`); Wikidata for an artist's or release group's own item |
+| Asks | MusicBrainz `ws/2`: the entity read (`GET /{kind}/{mbid}`) or the ISRC lookup (`GET /isrc/{ISRC}`), and for a music video's recording its recording relations and its song's read; Wikidata for an artist's or release group's own item |
 | Credentials | None |
 | Rate | 1 request per second on `musicbrainz.org`; 200 requests a minute on `www.wikidata.org` |
 | Rows live | 30 days; rows expire after 60 |
@@ -35,6 +35,12 @@ albums, an artist page lists artist pages.
 - An MBID that MusicBrainz merged into another entity answers with that entity. The page is then
   keyed by the entity it was merged into, and keeps its own MBID as the fact `mbid_was`, so a
   search with `key=mbid:{old}` still finds it.
+- A recording that is a music video of one song
+  ([a music video](musicbrainz.md#a-music-video): its recording relations name exactly one
+  recording that is no video, and that recording can be read) keeps its own key, but the pages it
+  lists (its YouTube video) are keyed by the song's recording, as `musicbrainz` keys a link to
+  them. No link then carries both recordings' keys. A video of no song, of several, or of a song
+  that can't be read keys its pages by its own recording.
 
 ### An artist's or release group's Wikidata item
 

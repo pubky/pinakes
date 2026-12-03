@@ -66,12 +66,22 @@ impl WikidataSource {
         // A recording item's MBID is keyed as every producer keys a recording (`recording_key`:
         // the one that stands for its duplicates); a replaced MBID stays as `mbid_was`, so
         // `key=mbid:` still finds the track by it.
+        // A video's item that names a music video's recording stands for its song, as the
+        // `musicbrainz` source keys it (`song_of_video`): both sources key one recording.
         let base = cx.config.also_on.musicbrainz_base();
         let mut replaced = vec![];
+        let mut videos = vec![];
         for key in &mut found.keys {
-            let Some(mbid) = key.key.strip_prefix("mb:recording:").map(str::to_owned) else {
+            let Some(mut mbid) = key.key.strip_prefix("mb:recording:").map(str::to_owned) else {
                 continue;
             };
+            if let Some((song, video)) = song_of_video(&cx.egress, base, &mbid).await? {
+                if let Some(song_key) = hubs::key::mb(crate::hubs::MbKind::Recording, &song) {
+                    key.key = song_key;
+                    videos.push(video.mbid);
+                    mbid = song;
+                }
+            }
             let stands = recording_key(&cx.egress, base, &mbid).await?;
             if stands != mbid {
                 if let Some(stands) = hubs::key::mb(crate::hubs::MbKind::Recording, &stands) {
@@ -84,6 +94,11 @@ impl WikidataSource {
             found
                 .facts
                 .push(crate::also_on::Fact::new("mbid_was", mbid));
+        }
+        for mbid in videos {
+            found
+                .facts
+                .push(crate::also_on::Fact::new("video_mbid", mbid));
         }
         Ok(found)
     }

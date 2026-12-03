@@ -89,7 +89,7 @@ past either, the read stops (`disk`).
 | `mb:<entity>:<mbid>` | Always |
 | `isrc:<ISRC>` | A recording's ISRCs, at most eight, each only when no other recording of the dump carries it; none under a `limit` (an ISRC unique in the subset may be shared in the dump) |
 | `wikidata:Q…` | An artist's or release group's `wikidata` relation, when it names exactly one item |
-| `url:<resource id>` | Each current URL relation that is a music service's page at the item's level: a recording's tracks and videos (Spotify, Apple Music, Deezer, TIDAL, YouTube, …), an artist's artist pages (also Bandcamp and Discogs artists), a release group's albums and Discogs master, and its releases' album pages (not their Discogs releases, which are editions) |
+| `url:<resource id>` | Each current URL relation that is a music service's page at the item's level: a recording's tracks and videos (Spotify, Apple Music, Deezer, TIDAL, YouTube, …), an artist's artist pages (also Bandcamp and Discogs artists), a release group's albums and Discogs master, and its releases' album pages (not their Discogs releases, which are editions). A recording that is a music video of exactly one song (a current `music video` relation from one recording that is no video) keys none of its pages: they stand for the song, as the [`musicbrainz`](musicbrainz.md#a-music-video) source keys them |
 
 The keys never cross levels: a recording's album and artists are in its `details`, never in its
 keys, so a song and its album stay apart. A shared link joins a card:

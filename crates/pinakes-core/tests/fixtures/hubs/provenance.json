@@ -159,6 +159,26 @@
     "status": 200,
     "url": "https://musicbrainz.org/ws/2/release?recording=b1a9c0e9-d987-4042-ae91-78d6a3267d69&type=album&status=official&inc=release-groups+media+url-rels&limit=100&offset=300&fmt=json"
   },
+  "mb-recording-031fa5fa": {
+    "bytes": 2835,
+    "content_type": "application/json",
+    "file": "mb-recording-031fa5fa.json",
+    "note": "Boards of Canada, Introit / Prophecy at 1420 Mhz: a video recording of two songs",
+    "recorded_at": "2026-12-03T02:37:57+00:00",
+    "sha256": "da73608257d39f2a29a55bd9154d485764803940ebb72b69f36c8ceefeeb00e7",
+    "status": 200,
+    "url": "https://musicbrainz.org/ws/2/recording/031fa5fa-05a1-4fa8-87e0-ac9978dea987?inc=url-rels+isrcs+artist-credits+genres+ratings&fmt=json"
+  },
+  "mb-recording-3eea5cf7": {
+    "bytes": 3352,
+    "content_type": "application/json",
+    "file": "mb-recording-3eea5cf7.json",
+    "note": "Bohemian Rhapsody, the music video: a video recording without ISRCs",
+    "recorded_at": "2026-12-03T02:37:53+00:00",
+    "sha256": "9aa5ac6abe46c727e38e06a01d24e143b73fbd2c373ae0f3f02cd861ba34c980",
+    "status": 200,
+    "url": "https://musicbrainz.org/ws/2/recording/3eea5cf7-feba-49bc-be94-1b155dbcb165?inc=url-rels+isrcs+artist-credits+genres+ratings&fmt=json"
+  },
   "mb-recording-833f00e1": {
     "bytes": 13444,
     "content_type": "application/json",
@@ -168,6 +188,26 @@
     "sha256": "84bfbadf52f8becab12a64232a0731a8b12e07bf85fc1092e1683dcdc18c4172",
     "status": 200,
     "url": "https://musicbrainz.org/ws/2/recording/833f00e1-781f-4edd-90e4-e52712618862?inc=url-rels+isrcs+artist-credits+genres&fmt=json"
+  },
+  "mb-recording-rels-031fa5fa": {
+    "bytes": 1153,
+    "content_type": "application/json",
+    "file": "mb-recording-rels-031fa5fa.json",
+    "note": "Boards of Canada, Introit / Prophecy at 1420 Mhz: the music video of two recordings",
+    "recorded_at": "2026-12-03T02:37:58+00:00",
+    "sha256": "85a38abae04f1c51ee5269cec10703d6f22d794298cbf84e189c9a877b8c2ad2",
+    "status": 200,
+    "url": "https://musicbrainz.org/ws/2/recording/031fa5fa-05a1-4fa8-87e0-ac9978dea987?inc=recording-rels&fmt=json"
+  },
+  "mb-recording-rels-3eea5cf7": {
+    "bytes": 684,
+    "content_type": "application/json",
+    "file": "mb-recording-rels-3eea5cf7.json",
+    "note": "Bohemian Rhapsody, the music video: its recording relations, the music video of b1a9c0e9",
+    "recorded_at": "2026-12-03T02:37:55+00:00",
+    "sha256": "9802418345071d055dfe6bb62215bcbb851672e87a035e787453b11b58260733",
+    "status": 200,
+    "url": "https://musicbrainz.org/ws/2/recording/3eea5cf7-feba-49bc-be94-1b155dbcb165?inc=recording-rels&fmt=json"
   },
   "mb-release-08db0e51": {
     "bytes": 4576,
@@ -328,6 +368,26 @@
     "sha256": "48b333df42a6b638b515e51474411341368ca61431260353f95276e4cd4a6eaa",
     "status": 200,
     "url": "https://musicbrainz.org/ws/2/url?resource=https%3A%2F%2Fopen.spotify.com%2Falbum%2F4m2880jivSbbyEGAKfITCa&inc=recording-rels%2Brelease-rels%2Brelease-group-rels%2Bartist-rels&fmt=json"
+  },
+  "mb-url-youtube-74NluS3jzTo": {
+    "bytes": 711,
+    "content_type": "application/json",
+    "file": "mb-url-youtube-74NluS3jzTo.json",
+    "note": "Boards of Canada, Introit / Prophecy At 1420 MHz: MusicBrainz's URL lookup, related to the video recording 031fa5fa",
+    "recorded_at": "2026-12-03T02:37:46+00:00",
+    "sha256": "42ec51e566eb5294ad0facc170160defc99fd89960dab867c7ab06bbc21a4baf",
+    "status": 200,
+    "url": "https://musicbrainz.org/ws/2/url?resource=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3D74NluS3jzTo&inc=recording-rels%2Brelease-rels%2Brelease-group-rels%2Bartist-rels&fmt=json"
+  },
+  "mb-url-youtube-fJ9rUzIMcZQ": {
+    "bytes": 706,
+    "content_type": "application/json",
+    "file": "mb-url-youtube-fJ9rUzIMcZQ.json",
+    "note": "Queen, Bohemian Rhapsody (Official Video Remastered): MusicBrainz's URL lookup, related to the video recording 3eea5cf7",
+    "recorded_at": "2026-12-03T02:37:44+00:00",
+    "sha256": "49a890325e77bc2c67c2be1ff6ef648ead884a61119698869aacf3f75e541a06",
+    "status": 200,
+    "url": "https://musicbrainz.org/ws/2/url?resource=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DfJ9rUzIMcZQ&inc=recording-rels%2Brelease-rels%2Brelease-group-rels%2Bartist-rels&fmt=json"
   },
   "spotify-track-69kOkLUCkxIZYexIgSG8rq": {
     "bytes": 352583,

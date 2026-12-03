@@ -1,0 +1,31 @@
+{
+ "id": "3eea5cf7-feba-49bc-be94-1b155dbcb165",
+ "disambiguation": "",
+ "video": true,
+ "length": 363106,
+ "title": "Bohemian Rhapsody",
+ "relations": [
+  {
+   "direction": "backward",
+   "attribute-ids": {},
+   "attributes": [],
+   "end": null,
+   "type-id": "ce3de655-7451-44d1-9224-87eb948c205d",
+   "attribute-values": {},
+   "ended": false,
+   "begin": null,
+   "source-credit": "",
+   "target-type": "recording",
+   "type": "music video",
+   "recording": {
+    "video": false,
+    "id": "b1a9c0e9-d987-4042-ae91-78d6a3267d69",
+    "disambiguation": "",
+    "length": 355106,
+    "title": "Bohemian Rhapsody"
+   },
+   "target-credit": ""
+  }
+ ],
+ "first-release-date": "1993"
+}

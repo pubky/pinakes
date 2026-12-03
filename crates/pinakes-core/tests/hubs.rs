@@ -88,6 +88,21 @@ fn mb_url(resource: &str) -> (u16, Vec<u8>) {
             ]}))
             .unwrap(),
         ),
+        "https://www.youtube.com/watch?v=fJ9rUzIMcZQ" => {
+            (200, fixture("mb-url-youtube-fJ9rUzIMcZQ.json"))
+        }
+        "https://www.youtube.com/watch?v=74NluS3jzTo" => {
+            (200, fixture("mb-url-youtube-74NluS3jzTo.json"))
+        }
+        // A music video whose song MusicBrainz names but can't give (…a2 answers 404).
+        "https://www.youtube.com/watch?v=zzzzzzzzza1" => (
+            200,
+            serde_json::to_vec(&serde_json::json!({"resource": resource, "relations": [
+                {"type": "free streaming", "target-type": "recording", "ended": false,
+                 "recording": {"id": "00000000-0000-4000-8000-0000000000a1", "video": true}}
+            ]}))
+            .unwrap(),
+        ),
         _ => (404, fixture("mb-url-unknown.json")),
     }
 }
@@ -296,6 +311,40 @@ impl Transport for Recorded {
             "/ws/2/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69" => {
                 (200, fixture("mb-recording-b1a9c0e9.json"))
             }
+            // Music videos (recorded 2026-12-03): Bohemian Rhapsody's, the music video of
+            // b1a9c0e9, and Boards of Canada's, the music video of two songs. Each record, and
+            // its recording relations (`inc=recording-rels`).
+            "/ws/2/recording/3eea5cf7-feba-49bc-be94-1b155dbcb165" => match query("inc").as_str() {
+                "recording-rels" => (200, fixture("mb-recording-rels-3eea5cf7.json")),
+                _ => (200, fixture("mb-recording-3eea5cf7.json")),
+            },
+            "/ws/2/recording/00000000-0000-4000-8000-0000000000a1" => (
+                200,
+                serde_json::to_vec(&match query("inc").as_str() {
+                    "recording-rels" => serde_json::json!({
+                        "id": "00000000-0000-4000-8000-0000000000a1", "video": true,
+                        "relations": [{"type": "music video", "direction": "backward",
+                            "target-type": "recording", "ended": false,
+                            "recording": {"id": "00000000-0000-4000-8000-0000000000a2",
+                                          "video": false}}]
+                    }),
+                    _ => serde_json::json!({
+                        "id": "00000000-0000-4000-8000-0000000000a1", "title": "A video",
+                        "video": true, "length": 200000, "isrcs": [],
+                        "relations": [{"type": "free streaming", "target-type": "url",
+                            "ended": false,
+                            "url": {"resource": "https://www.youtube.com/watch?v=zzzzzzzzza1"}}]
+                    }),
+                })
+                .unwrap(),
+            ),
+            "/ws/2/recording/00000000-0000-4000-8000-0000000000a2" => {
+                (404, br#"{"error":"Not Found"}"#.to_vec())
+            }
+            "/ws/2/recording/031fa5fa-05a1-4fa8-87e0-ac9978dea987" => match query("inc").as_str() {
+                "recording-rels" => (200, fixture("mb-recording-rels-031fa5fa.json")),
+                _ => (200, fixture("mb-recording-031fa5fa.json")),
+            },
             // An MBID merged into a recording with 32 ISRCs (the facts cap).
             "/ws/2/recording/00000000-0000-4000-8000-00000000000e" => (
                 200,
@@ -2043,6 +2092,224 @@ async fn a_spotify_track_joins_the_musicbrainz_recording(pool: sqlx::PgPool) {
     let track = group(ids[0].clone()).await;
     assert!(track.is_some(), "{keys:?}");
     assert_eq!(group(ids[1].clone()).await, track);
+}
+
+/// A YouTube video MusicBrainz relates to a music video (a video recording) counts as the one
+/// song MusicBrainz names it the music video of: Queen's video of Bohemian Rhapsody takes the
+/// song's recording key and ISRCs, keeps its own MBID as `video_mbid`, stays a video and joins the
+/// song's group. A music video of two songs (Boards of Canada) keeps its own recording only.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_music_video_counts_as_its_song(pool: sqlx::PgPool) {
+    if !needs_also_on(&["musicbrainz", "musicbrainz_entity"]) {
+        return;
+    }
+    let song = "b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+    let mut ids = vec![];
+    for (uri, ty) in [
+        ("https://www.youtube.com/watch?v=fJ9rUzIMcZQ", "VideoObject"),
+        (
+            "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69",
+            "MusicRecording",
+        ),
+        ("https://www.youtube.com/watch?v=74NluS3jzTo", "VideoObject"),
+        // A track MusicBrainz relates to a song's recording (Paranoid Android): no relations read.
+        (
+            "https://open.spotify.com/track/6LgJvl0Xdtc73RJ1mmpotq",
+            "MusicRecording",
+        ),
+        // The video's own MusicBrainz page: it keeps the video's key, but keys the YouTube
+        // video it names by the song's.
+        (
+            "https://musicbrainz.org/recording/3eea5cf7-feba-49bc-be94-1b155dbcb165",
+            "MusicRecording",
+        ),
+        // A video whose song can't be read keeps its own recording, on its page too.
+        ("https://www.youtube.com/watch?v=zzzzzzzzza1", "VideoObject"),
+        (
+            "https://musicbrainz.org/recording/00000000-0000-4000-8000-0000000000a1",
+            "MusicRecording",
+        ),
+    ] {
+        let id = store::ensure_resource(&pool, uri).await.unwrap();
+        let mut d = ResourceMeta::new(uri, "media", 86400);
+        d.set_type(ty);
+        store::save_document(&pool, &id, 0, &d).await.unwrap();
+        ids.push(id);
+    }
+    let t = Arc::new(Recorded {
+        seen: Mutex::default(),
+    });
+    let cx = also_on::Context {
+        egress: egress(t.clone()),
+        config: Arc::new(Config::default()),
+    };
+    sqlx::query("UPDATE also_on_dirty SET next_attempt_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    also_on::drain(&pool, &cx, &also_on::registry(), 100)
+        .await
+        .unwrap();
+    common::drain_groups(&pool, &Default::default()).await;
+    let keys = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>(
+                "SELECT key FROM resource_key WHERE resource_id=$1 AND source='musicbrainz' ORDER BY key COLLATE \"C\"",
+            )
+            .bind(id)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let video = keys(ids[0].clone()).await;
+    assert!(
+        video.contains(&format!("mb:recording:{song}"))
+            && video.contains(&"isrc:GBUM71029604".to_owned())
+            && !video.iter().any(|k| k.contains("3eea5cf7")),
+        "{video:?}"
+    );
+    let facts = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_as::<_, (String, String)>(
+                "SELECT name, value FROM resource_fact WHERE resource_id=$1 AND source='musicbrainz' AND name IN ('mbid','video_mbid','duration') ORDER BY name",
+            )
+            .bind(id)
+            .fetch_all(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    // The song's MBID; the video's own MBID and length (363 s; the song runs 355 s).
+    let pair = |k: &str, v: &str| (k.to_owned(), v.to_owned());
+    assert_eq!(
+        facts(ids[0].clone()).await,
+        [
+            pair("duration", "363"),
+            pair("mbid", song),
+            pair("video_mbid", "3eea5cf7-feba-49bc-be94-1b155dbcb165")
+        ]
+    );
+    assert!(!facts(ids[2].clone())
+        .await
+        .iter()
+        .any(|(k, _)| k == "video_mbid"));
+    let ty: String = sqlx::query_scalar("SELECT type FROM resource WHERE id=$1")
+        .bind(&ids[0])
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(ty, "VideoObject");
+    let group = |id: String| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, Option<String>>(
+                "SELECT group_id FROM group_unit WHERE resource_id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        }
+    };
+    let joined = group(ids[0].clone()).await;
+    assert!(joined.is_some());
+    assert_eq!(group(ids[1].clone()).await, joined);
+    // The video's page names the YouTube video under the song's key, so the video stays in the
+    // song's group; the page itself (the video's recording) is not in it.
+    let derived: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT uri, key FROM derived_link WHERE resource_id=$1 ORDER BY uri")
+            .bind(&ids[4])
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        derived.iter().any(|(uri, key)| uri.contains("fJ9rUzIMcZQ")
+            && key.as_deref() == Some(&format!("mb:recording:{song}")[..])),
+        "{derived:?}"
+    );
+    assert!(
+        !derived
+            .iter()
+            .any(|(_, key)| key.as_deref().is_some_and(|k| k.contains("3eea5cf7"))),
+        "{derived:?}"
+    );
+    let page_keys: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM resource_key WHERE resource_id=$1 AND key LIKE 'mb:%' ORDER BY key",
+    )
+    .bind(&ids[4])
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        page_keys,
+        ["mb:recording:3eea5cf7-feba-49bc-be94-1b155dbcb165"]
+    );
+    assert_ne!(group(ids[4].clone()).await, joined);
+    // A song that can't be read: the video keeps its own recording, with no `video_mbid`.
+    assert_eq!(
+        keys(ids[5].clone()).await,
+        ["mb:recording:00000000-0000-4000-8000-0000000000a1"]
+    );
+    assert!(!facts(ids[5].clone())
+        .await
+        .iter()
+        .any(|(k, _)| k == "video_mbid"));
+    let derived: Vec<(String, Option<String>)> =
+        sqlx::query_as("SELECT uri, key FROM derived_link WHERE resource_id=$1 ORDER BY uri")
+            .bind(&ids[6])
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(
+        derived.iter().any(|(uri, key)| uri.contains("zzzzzzzzza1")
+            && key.as_deref() == Some("mb:recording:00000000-0000-4000-8000-0000000000a1")),
+        "{derived:?}"
+    );
+    assert_eq!(group(ids[6].clone()).await, group(ids[5].clone()).await);
+    // Two songs: the video keeps its own recording, and no song's.
+    assert_eq!(
+        keys(ids[2].clone()).await,
+        ["mb:recording:031fa5fa-05a1-4fa8-87e0-ac9978dea987"]
+    );
+    // The video is still found by its own MBID (search lists referenced links).
+    sqlx::query("INSERT INTO reference(resource_id,author,kind,object_path,label,created_at) VALUES ($1,repeat('a',52),'tag','/pub/test/tags/video','music',now())")
+        .bind(&ids[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
+    let mut request = axum::http::Request::builder()
+        .uri("/v1/search?key=mbid:3eea5cf7-feba-49bc-be94-1b155dbcb165")
+        .body(axum::body::Body::empty())
+        .unwrap();
+    request.extensions_mut().insert(axum::extract::ConnectInfo(
+        "127.0.0.2:1234".parse::<SocketAddr>().unwrap(),
+    ));
+    let response = tower::ServiceExt::oneshot(app, request).await.unwrap();
+    let bytes = http_body_util::BodyExt::collect(response.into_body())
+        .await
+        .unwrap()
+        .to_bytes();
+    let found: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+    assert!(
+        found["items"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|i| i["id"] == ids[0].as_str())),
+        "{found}"
+    );
+    // Only a video recording's relations are read.
+    let seen = t.seen.lock().unwrap().clone();
+    let mut rels: Vec<&String> = seen
+        .iter()
+        .filter(|s| s.contains("inc=recording-rels&"))
+        .collect();
+    rels.sort();
+    rels.dedup();
+    assert_eq!(rels.len(), 3, "{seen:?}");
+    assert!(!rels.iter().any(|s| s.contains(song)), "{rels:?}");
 }
 
 /// A Spotify track while Spotify answers nothing: MusicBrainz relates its URL to a recording

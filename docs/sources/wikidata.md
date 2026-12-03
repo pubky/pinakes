@@ -9,13 +9,13 @@ keys. It never matches by title or name.
 | --- | --- |
 | Source | `wikidata`, also-on source |
 | Runs on | Music links whose service and level have a Wikidata property (table below) |
-| Asks | Wikidata: a search by the service ID (`GET https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=haswbstatement:{property}={id}`), then the items found (`action=wbgetentities`); MusicBrainz for a recording item's MBID |
+| Asks | Wikidata: a search by the service ID (`GET https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=haswbstatement:{property}={id}`), then the items found (`action=wbgetentities`); MusicBrainz for a recording item's MBID (and, for a music video's recording, its recording relations and its song) |
 | Credentials | None |
 | Rate | 200 requests a minute on `www.wikidata.org`; 1 request per second on `musicbrainz.org` |
 | Rows live | 30 days; rows expire after 60 |
 | Keys | `wikidata:Q…`, `mb:recording:…`, `mb:release-group:…`, `mb:artist:…` |
 | Links | The item's pages on music services at the link's level, exact (keyed by the Q-id) |
-| Facts | `mbid_was` |
+| Facts | `mbid_was`, `video_mbid` |
 | Switch | `[also_on.sources.wikidata] enabled`, on by default |
 
 ## What it does
@@ -82,18 +82,23 @@ A matched item gives:
 A recording's MBID is keyed as every source keys a recording: when it is one of several
 duplicate recordings, by the one that stands for them all
 ([an ISRC on several recordings](README.md#an-isrc-on-several-recordings)). The item's own MBID
-then stays as the fact `mbid_was`, so `key=mbid:{mbid}` still finds the track by it.
+then stays as the fact `mbid_was`, so `key=mbid:{mbid}` still finds the track by it. An item
+that names a music video's recording (of one song that can be read) is keyed by the song's
+recording, as the `musicbrainz`
+source keys it ([a music video](musicbrainz.md#a-music-video)); the video's MBID stays as the fact
+`video_mbid`.
 
 | Fact | Meaning |
 | --- | --- |
 | `mbid_was` | The item's recording MBID, when another recording stands for it |
+| `video_mbid` | The item's recording MBID, when it is a music video keyed by its song |
 
 ## Cost
 
 Each link costs two Wikidata requests: the search and one read of its hits together. The search
 by a service ID can't be batched. When the hits together are larger than `limits.hub_body_bytes`
 (8 MiB by default), each is read alone. A recording item costs MusicBrainz reads to settle its
-duplicates. Every answer is cached for `limits.discovery_cache_secs` (an hour by default).
+duplicates, and one more (its recording relations) when the recording is a music video. Every answer is cached for `limits.discovery_cache_secs` (an hour by default).
 
 An answer larger than the cap gives nothing for that link. A busy Wikidata is retried later, and
 the link keeps its earlier rows meanwhile.
