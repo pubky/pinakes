@@ -330,20 +330,19 @@ fn best<'a>(entity: &'a Value, property: &str, cap: usize) -> Vec<&'a Value> {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let ranked = |rank: &str| -> Vec<&'a Value> {
-        claims
-            .iter()
-            .filter(|c| c["rank"] == rank && c["mainsnak"]["snaktype"] == "value")
-            .map(|c| &c["mainsnak"]["datavalue"]["value"])
-            .take(cap)
-            .collect()
-    };
-    let preferred = ranked("preferred");
-    if preferred.is_empty() {
-        ranked("normal")
+    // The rank is chosen over every statement, as Wikidata's own best rank is: a preferred
+    // "no value" or "unknown value" statement leaves the normal ones out too.
+    let rank = if claims.iter().any(|c| c["rank"] == "preferred") {
+        "preferred"
     } else {
-        preferred
-    }
+        "normal"
+    };
+    claims
+        .iter()
+        .filter(|c| c["rank"] == rank && c["mainsnak"]["snaktype"] == "value")
+        .map(|c| &c["mainsnak"]["datavalue"]["value"])
+        .take(cap)
+        .collect()
 }
 /// The items a property names at its best rank, in order, each once.
 fn best_items(entity: &Value, property: &str) -> Vec<String> {
@@ -763,8 +762,10 @@ fn card(
 
 /// The item's identifiers as the card keeps them ([`crate::catalogue::Ids`]): each property of
 /// datatype `external-id` or `url` with its best-rank values (preferred if any, else normal; never
-/// deprecated; no qualifiers or references), under the property's ID; and each sitelink's title
-/// under its site's name (`enwiki`, `commonswiki`, `specieswiki`). `Card::checked` bounds them.
+/// deprecated; no qualifiers or references), under the property's ID, a `url` value only as a web
+/// link (never a `mailto:` or `tel:` address, as the email address P968 holds); and each
+/// sitelink's title under its site's name (`enwiki`, `commonswiki`, `specieswiki`).
+/// `Card::checked` bounds and sorts them.
 pub fn ids(entity: &Value) -> crate::catalogue::Ids {
     let mut ids = crate::catalogue::Ids::new();
     for (property, claims) in entity["claims"].as_object().into_iter().flatten() {
@@ -778,8 +779,15 @@ pub fn ids(entity: &Value) -> crate::catalogue::Ids {
         if !matches!(datatype, Some("external-id" | "url")) || !valid_property(property) {
             continue;
         }
+        let web = |v: &str| {
+            let v = v.trim_start().to_ascii_lowercase();
+            v.starts_with("https://") || v.starts_with("http://")
+        };
         for value in best(entity, property, crate::catalogue::ID_VALUES_CAP * 2) {
             if let Some(value) = value.as_str() {
+                if datatype == Some("url") && !web(value) {
+                    continue;
+                }
                 crate::catalogue::add_id(&mut ids, property, value);
             }
         }
@@ -1200,7 +1208,8 @@ mod tests {
     }
 
     /// Every identifier and link property is kept at its best rank (all its values, never a
-    /// deprecated one), with every sitelink; other datatypes are not.
+    /// deprecated one, none when the best rank says "no value"), with every sitelink; other
+    /// datatypes are not, nor a link that is no web page (an email address).
     #[test]
     fn ids_keep_every_identifier_link_and_sitelink() {
         let labels = Labels::new();
@@ -1213,6 +1222,9 @@ mod tests {
             "P214": [snak("external-id", "113230702".into(), "normal"), snak("external-id", "1".into(), "preferred"),
                      snak("external-id", "2".into(), "preferred")],
             "P856": [snak("url", "https://example.org/".into(), "normal")],
+            "P968": [snak("url", "mailto:someone@example.org".into(), "normal")],
+            "P227": [snak("external-id", "4".into(), "normal"),
+                     serde_json::json!({"rank": "preferred", "mainsnak": {"snaktype": "novalue", "datatype": "external-id"}})],
             "P31": [snak("wikibase-item", serde_json::json!({"id": "Q5"}), "normal")],
             "P1476": [snak("monolingualtext", serde_json::json!({"text": "x", "language": "en"}), "normal")],
             "P0": [snak("external-id", "bad property".into(), "normal")]
@@ -1237,6 +1249,16 @@ mod tests {
         // Stored as they are, and part of the content hash.
         let row = card.checked(crate::catalogue::Catalogue::Wikidata).unwrap();
         assert_eq!(row.ids, want);
+        // Sorted when stored: a reorder at the source is no change.
+        let mut reordered = card.clone();
+        reordered.ids.get_mut("P214").unwrap().reverse();
+        assert_eq!(
+            reordered
+                .checked(crate::catalogue::Catalogue::Wikidata)
+                .unwrap()
+                .content_hash,
+            row.content_hash
+        );
         let mut less = card.clone();
         less.ids.remove("P846");
         assert_ne!(
@@ -1260,7 +1282,13 @@ mod tests {
         let row = adams
             .checked(crate::catalogue::Catalogue::Wikidata)
             .unwrap();
-        assert_eq!(row.ids, adams.ids, "nothing cut");
+        for (scheme, values) in &adams.ids {
+            let mut sorted = values.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(row.ids[scheme], sorted, "nothing cut: {scheme}");
+        }
+        assert_eq!(row.ids.len(), adams.ids.len(), "no scheme cut");
         let size = crate::catalogue::jsonb_text_len(&serde_json::to_value(&row.ids).unwrap());
         assert!(size < crate::catalogue::IDS_CAP, "{size}");
     }

@@ -401,6 +401,21 @@ figures are estimates from them.
 | `tranco` | About 650,000 (estimate) | 1.65 KB (measured) | About 1.1 GB (estimate), and 0.15 GB for the list's million sites (measured) | The list in seconds; the homepages in about 46 hours (estimate: about 6 a second, 16 at a time), after the large imports | The 22 MB list a day; each homepage and robots.txt once per 90 days (about 140 GB in all at first, estimate) |
 | All | About 126 million (estimate) | | 190-230 GB (estimate) | 15-25 hours of large imports, one at a time (estimate) | |
 
+Every card also keeps its item's identifiers in other databases (`ids`, [what a card holds](operations.md#what-a-card-holds)).
+The figures above leave them out; they add, measured on the same kind of samples (`scripts/catalogue-sample`,
+the column's stored size, compressed where PostgreSQL compresses it; the column has no index):
+
+| Catalogue | Cards with `ids` (sample) | Identifiers a card | `ids` a card | Full size |
+| --- | --- | --- | --- | --- |
+| `wikidata` | All | 11 on a random item, 74 on the best-known (72.8 schemes: its identifier properties and sitelinks) | About 0.7 KB on a random item (649-704 B on 1,120 items); 1.43 KB on the 4,856 best-known | About 15 GB (estimate), +35-40% |
+| `musicbrainz` | 48% (83,845 of 174,955) | 1.3 (ISRCs, ISWCs, URL relations by type) | 62 B | About 3 GB (estimate) |
+| `osm` | 34% (847 of 2,456) | 0.65 (`uic_ref`, `network:wikidata`, `website`, `wikidata`, …) | 32 B | About 1.1 GB for the planet (estimate) |
+| `openalex` | All | 14 (`openalex`, `source`, `doi`, `mag`, `issn`, `ror`, `orcid`, `pmid`, …) | 391 B | About 6 GB (estimate) |
+| `podcastindex` | All | 3.1 (`podcastGuid`, `itunesId`, `link`, `originalUrl`) | 187 B | About 0.9 GB (estimate) |
+| `software` | 88% (crates.io), all (F-Droid, Flathub) | 1.5-4.7 (links and licence) | 102-303 B | About 0.05 GB (estimate) |
+| `tranco` | None | 0 | 0 | 0 |
+| All | | | | About 26 GB (estimate), so 216-256 GB with the cards above |
+
 The text index takes 360-380 B a catalogue card (measured on 1.3 million real cards): about 48 GB
 for all of them (estimate).
 

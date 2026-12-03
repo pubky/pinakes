@@ -357,9 +357,30 @@ pub fn card(kind: &str, id: i64, tags: &Tags<'_>, kept: &Kept, geometry: Geometr
     }
 }
 
-/// `contact:*` tags that are no identifier or page of the place elsewhere (numbers, addresses).
-const CONTACT_NOT_IDS: &[&str] = &[
-    "phone", "mobile", "fax", "email", "sms", "whatsapp", "viber", "pager", "signal",
+/// The `contact:*` tags kept (by the part after `contact:` and before any further `:`): the
+/// place's web and social pages. Every other one (numbers, email and messenger addresses, postal
+/// addresses: `contact:phone:mobile`, `contact:email:booking`, `contact:street`) is left out.
+const CONTACT_IDS: &[&str] = &[
+    "website",
+    "url",
+    "webcam",
+    "facebook",
+    "instagram",
+    "twitter",
+    "youtube",
+    "tiktok",
+    "linkedin",
+    "mastodon",
+    "telegram",
+    "vk",
+    "pinterest",
+    "flickr",
+    "foursquare",
+    "tripadvisor",
+    "yelp",
+    "xing",
+    "bluesky",
+    "threads",
 ];
 /// Social pages tagged without `contact:`.
 const SOCIAL_KEYS: &[&str] = &[
@@ -376,8 +397,8 @@ const SOCIAL_KEYS: &[&str] = &[
 /// `wikipedia` and their prefixed forms (`brand:wikidata`, `operator:wikidata`,
 /// `subject:wikipedia`, `wikipedia:de`), `wikimedia_commons`, national and other registers'
 /// references (`ref:*`: `ref:isil`, `ref:INSEE`, `ref:vatin`; `uic_ref`, `iata`, `icao`, `faa`,
-/// `gnis:*`), and its web, social and other pages (`website`, `url`, `contact:*` but numbers and
-/// addresses, `facebook`, `instagram`, …). Never a `not:` tag (what the object is not).
+/// `gnis:*`), and its web and social pages (`website`, `url`, the `contact:*` of [`CONTACT_IDS`],
+/// `facebook`, `instagram`, …). Never a `not:` tag (what the object is not).
 pub fn id_tag(key: &str) -> bool {
     if key.starts_with("not:") {
         return false;
@@ -401,7 +422,8 @@ pub fn id_tag(key: &str) -> bool {
         || SOCIAL_KEYS.contains(&key)
         || key
             .strip_prefix("contact:")
-            .is_some_and(|c| !c.is_empty() && !CONTACT_NOT_IDS.contains(&c))
+            .and_then(|c| c.split(':').next())
+            .is_some_and(|c| CONTACT_IDS.contains(&c))
 }
 /// The object's identifier tags ([`id_tag`]) as the card keeps them, each under its tag (a link
 /// tag only as a web link, as the details keep it), as data.
@@ -666,6 +688,9 @@ mod tests {
                     "https://instagram.com/landesbibliothek",
                 ),
                 ("contact:phone", "+423 236 63 63"),
+                ("contact:phone:mobile", "+423 777 00 00"),
+                ("contact:email:booking", "booking@landesbibliothek.li"),
+                ("contact:street", "Gerberweg"),
                 ("url", "javascript:alert(1)"),
                 ("opening_hours", "Mo-Fr 09:00-18:00"),
             ]),

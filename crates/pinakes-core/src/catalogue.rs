@@ -477,13 +477,14 @@ pub const ID_SCHEME_CAP: usize = 64;
 /// gives them: scheme -> values. Data only: no join, key, link or field is built from them. The
 /// scheme is the source's own name of the identifier (a Wikidata property, `P846`; a sitelink's
 /// site, `enwiki`; a MusicBrainz relation type, `discogs`; an OSM tag, `ref:isil`); the values are
-/// as the source writes them, in its order, each once.
+/// as the source writes them, sorted and each once (so a reorder at the source is no change).
 pub type Ids = std::collections::BTreeMap<String, Vec<String>>;
 
 /// `ids` as stored: schemes of 1 to [`ID_SCHEME_CAP`] bytes with no control or invisible
 /// character, values trimmed, of 1 to [`ID_VALUE_CAP`] bytes with no control or invisible
-/// character and no credential, each once, at most [`ID_VALUES_CAP`] a scheme, schemes with no
-/// value left out; schemes in order while the whole stays within [`IDS_CAP`] (the rest left out).
+/// character and no credential, sorted and each once, the first [`ID_VALUES_CAP`] of them a
+/// scheme, schemes with no value left out; schemes in order while the whole stays within
+/// [`IDS_CAP`] (the rest left out).
 pub fn stored_ids(ids: &Ids) -> Ids {
     let shown = |t: &str| !t.chars().any(|c| c.is_control() || invisible(c));
     let mut out = Ids::new();
@@ -493,7 +494,6 @@ pub fn stored_ids(ids: &Ids) -> Ids {
         if scheme.is_empty() || scheme.len() > ID_SCHEME_CAP || !shown(scheme) {
             continue;
         }
-        let mut seen = BTreeSet::new();
         let kept: Vec<String> = values
             .iter()
             .map(|v| v.trim())
@@ -502,8 +502,9 @@ pub fn stored_ids(ids: &Ids) -> Ids {
                     && v.len() <= ID_VALUE_CAP
                     && shown(v)
                     && !crate::capability::contains_credential(v)
-                    && seen.insert(*v)
             })
+            .collect::<BTreeSet<&str>>()
+            .into_iter()
             .take(ID_VALUES_CAP)
             .map(str::to_owned)
             .collect();
@@ -522,7 +523,7 @@ pub fn stored_ids(ids: &Ids) -> Ids {
     }
     out
 }
-/// Adds `value` under `scheme` (each value once, in order).
+/// Adds `value` under `scheme` (each value once; [`stored_ids`] sorts them).
 pub fn add_id(ids: &mut Ids, scheme: &str, value: impl Into<String>) {
     let value = value.into();
     let values = ids.entry(scheme.to_owned()).or_default();

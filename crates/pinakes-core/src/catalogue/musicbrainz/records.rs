@@ -505,8 +505,6 @@ fn of_kind(relations: &[Relation], wanted: &str, cap: usize) -> Vec<String> {
     out
 }
 
-/// The most identifiers kept of one record (its URL relations and codes).
-const IDS_PER_RECORD: usize = 96;
 /// The identifiers a line's relations give, kept as data on its card: each current URL
 /// relation's URL under its relation type (`discogs`, `official homepage`, `streaming`,
 /// `free streaming`, `social network`, `VIAF`, …), and the ISWCs of the works a recording
@@ -533,12 +531,42 @@ fn codes<'a>(
     codes
         .into_iter()
         .map(|c| c.trim())
-        .filter(|c| !c.is_empty() && c.len() <= crate::catalogue::ID_VALUE_CAP)
+        // `[none]` is MusicBrainz's way of saying a release has no catalogue number.
+        .filter(|c| !c.is_empty() && *c != "[none]" && c.len() <= crate::catalogue::ID_VALUE_CAP)
         .map(|c| (scheme.to_owned(), c.to_owned()))
         .collect()
 }
+/// A record's identifiers as its spill keeps them: the first [`crate::catalogue::ID_VALUES_CAP`]
+/// values of each scheme (as the card keeps them), while their text stays within the card's
+/// [`crate::catalogue::IDS_CAP`]; so a large artist's many links of one kind never crowd out its
+/// other schemes.
 fn bounded(ids: BTreeSet<(String, String)>) -> Vec<(String, String)> {
-    ids.into_iter().take(IDS_PER_RECORD).collect()
+    let mut out = Vec::new();
+    let (mut scheme_values, mut bytes) = (0, 0);
+    let mut last: Option<String> = None;
+    for (scheme, value) in ids {
+        if last.as_deref() != Some(scheme.as_str()) {
+            last = Some(scheme.clone());
+            scheme_values = 0;
+        }
+        // The value's text and its quotes and separator, and its scheme's once.
+        let size = value.len()
+            + 4
+            + if scheme_values == 0 {
+                scheme.len() + 6
+            } else {
+                0
+            };
+        if scheme_values >= crate::catalogue::ID_VALUES_CAP
+            || bytes + size > crate::catalogue::IDS_CAP
+        {
+            continue;
+        }
+        scheme_values += 1;
+        bytes += size;
+        out.push((scheme, value));
+    }
+    out
 }
 /// A card's [`crate::catalogue::Ids`] from its records' pairs (each scheme's values sorted).
 fn ids(pairs: impl IntoIterator<Item = (String, String)>) -> crate::catalogue::Ids {
@@ -1112,6 +1140,41 @@ fn recording_card(mbid: &str, recs: Vec<Rec>, tracks_seen: u64, shared: &Shared)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A record keeps at most `ID_VALUES_CAP` values of each scheme, so one scheme's many links
+    /// never crowd out the others; MusicBrainz's `[none]` catalogue number is no value.
+    #[test]
+    fn each_scheme_keeps_its_own_values() {
+        let mut pairs: BTreeSet<(String, String)> = (0..100)
+            .map(|n| {
+                (
+                    "free streaming".to_owned(),
+                    format!("https://a.example/{n:03}"),
+                )
+            })
+            .collect();
+        pairs.insert((
+            "youtube".to_owned(),
+            "https://www.youtube.com/@x".to_owned(),
+        ));
+        pairs.insert(("isni".to_owned(), "0000000121032683".to_owned()));
+        let kept = bounded(pairs);
+        let count = |s: &str| kept.iter().filter(|(k, _)| k == s).count();
+        assert_eq!(count("free streaming"), crate::catalogue::ID_VALUES_CAP);
+        assert_eq!((count("youtube"), count("isni")), (1, 1));
+        assert!(kept.contains(&(
+            "free streaming".to_owned(),
+            "https://a.example/000".to_owned()
+        )));
+        let none = "[none]".to_owned();
+        let label = "ARO 05".to_owned();
+        assert_eq!(
+            codes("catalog-number", [&none, &label])
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [("catalog-number".to_owned(), "ARO 05".to_owned())]
+        );
+    }
 
     #[derive(Deserialize)]
     struct Outer {
