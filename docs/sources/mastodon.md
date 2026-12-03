@@ -68,7 +68,7 @@ asking the API. A web card reads ActivityPub where the page offers it.
 
 The card is a `SocialMediaPosting`.
 
-- `site` is the server's host.
+- `site` is the server's host without `www.`.
 - `name` is the first 120 characters of the text on one line, or "Post by {author}" for a post
   without text.
 - `description` is the first 200 characters of the text, with its line breaks and paragraphs.

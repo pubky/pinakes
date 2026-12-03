@@ -402,6 +402,12 @@ pub trait Source: Send + Sync {
     fn service_name(&self, _host: &str, _url: &url::Url) -> Option<&'static str> {
         None
     }
+    /// The name its derived links give the service of `uri`, a link it reads (`Netflix`): what a
+    /// card of that link shows in `site` when its read named no site (`lookups::link_site`).
+    /// Unlike [`service_name`](Source::service_name), it gives the link no service's place.
+    fn link_site(&self, _uri: &str) -> Option<&'static str> {
+        None
+    }
     /// Its page in docs/sources: its own (`<id>.md`), unless it is the also-on half of an official
     /// source of another name. A lookup family's sources share their family's page.
     fn page(&self) -> &'static str {

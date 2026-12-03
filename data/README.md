@@ -183,7 +183,8 @@ These tables have no upstream file and are MIT-licensed like the source code.
 - `event-adapters.json`: one entry per event platform, 58 in all. An entry names the platform's
   domains and paths, its parser, mode and cadence floor, its identity and cancellation signal,
   the fields a card is expected to have, its canary link, and whether it needs a key
-  (`requires_key`) or is `enabled`. [docs/operations.md](../docs/operations.md) describes the
+  (`requires_key`) or is `enabled`. A platform whose reads give no page name of their own (a
+  calendar feed, an API) names itself in `site`, the name its cards show. [docs/operations.md](../docs/operations.md) describes the
   platforms; [docs/api-keys.md](../docs/api-keys.md) lists the one that needs a key.
 - `interstitial-markers.json`: what marks a bot wall or challenge page instead of content
   (`resolver/interstitial.rs`). It has lists of texts, challenge texts and signatures,

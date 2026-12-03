@@ -258,6 +258,9 @@ impl Source for Discogs {
     fn name(&self) -> &'static str {
         "discogs"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("Discogs")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {

@@ -117,6 +117,9 @@ impl Source for UkParliamentBills {
     fn name(&self) -> &'static str {
         "uk_parliament_bills"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("UK Parliament")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {

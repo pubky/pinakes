@@ -182,6 +182,22 @@ pub trait Source: Send + Sync {
     /// The name in `[sources.<name>]`, `details.from`, the stored document's `source`, the
     /// docs file and the fixture directory, e.g. `federal_register`.
     fn name(&self) -> &'static str;
+    /// The service's own name, as cards show it in `site` (`"X"`, `"EUR-Lex"`), for `uri`, a
+    /// link this source reads: every card of the service is named so, whatever its read stored
+    /// (`lookups::site`). `None` for a source of many sites (forum software, a forge, a
+    /// mailing-list archive, a network of instances or of sites with names of their own): each
+    /// card then keeps the name its read gave, else its host. A page hook reads no link and names
+    /// none.
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        None
+    }
+    /// Whether every page on the hosts of its examples is its service's, so that `site` names
+    /// a page it does not read there too (`x.com/home` is on X; `lookups::host_source_site`).
+    /// `false` for a service under one path of a host that serves others (Google Maps on
+    /// `www.google.com`).
+    fn site_is_the_host(&self) -> bool {
+        true
+    }
     /// Whether this source reads `uri`, from the link alone (no I/O).
     fn reads(&self, uri: &str) -> bool;
     /// The one URI every other spelling of the same object is an alias of, from the link alone,

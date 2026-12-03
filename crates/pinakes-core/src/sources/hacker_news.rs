@@ -220,6 +220,9 @@ impl Source for HackerNews {
     fn name(&self) -> &'static str {
         "hacker_news"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("Hacker News")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {

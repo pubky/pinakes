@@ -109,6 +109,9 @@ impl Source for Gleif {
     fn name(&self) -> &'static str {
         "gleif"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("GLEIF")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {
