@@ -215,6 +215,9 @@ impl Source for Github {
     fn name(&self) -> &'static str {
         "github"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("GitHub")
+    }
     fn reads(&self, uri: &str) -> bool {
         repository(uri).is_some()
     }

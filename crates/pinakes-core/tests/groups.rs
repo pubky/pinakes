@@ -1893,7 +1893,7 @@ async fn registry_landing_pages_need_the_page_to_cite_the_identifier(pool: PgPoo
     assert_eq!(card["group"]["id"], group.as_str());
     assert_eq!(
         card["also_on"],
-        json!([{"id": publisher, "uri": landing, "site": "www.nature.com", "embed": null}]),
+        json!([{"id": publisher, "uri": landing, "site": "nature.com", "embed": null}]),
         "{card}"
     );
 }

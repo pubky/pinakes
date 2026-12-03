@@ -137,6 +137,9 @@ impl Source for PodcastIndex {
     fn name(&self) -> &'static str {
         "podcast_index"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some(SITE)
+    }
     fn configure(&self, config: &crate::config::Config) {
         configure(&config.podcast_index);
     }

@@ -230,6 +230,9 @@ impl Source for Telegram {
     fn name(&self) -> &'static str {
         "telegram"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("Telegram")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {

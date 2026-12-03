@@ -209,6 +209,9 @@ impl Source for LinkedIn {
     fn name(&self) -> &'static str {
         "linkedin"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("LinkedIn")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {

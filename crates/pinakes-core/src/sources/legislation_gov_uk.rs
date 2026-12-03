@@ -259,6 +259,9 @@ impl Source for LegislationGovUk {
     fn name(&self) -> &'static str {
         "legislation_gov_uk"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("Legislation.gov.uk")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {
