@@ -854,6 +854,9 @@ enum Phase {
 /// file).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Done {
+    /// The records' layout the runs hold ([`RECORDS_FORMAT`]): runs of another are read again.
+    #[serde(default)]
+    pub format: u32,
     pub runs: Vec<PathBuf>,
     /// The dump's time (the earliest `TIMESTAMP` of its files).
     pub as_of: Option<chrono::DateTime<chrono::Utc>>,
@@ -879,6 +882,9 @@ pub struct Done {
 /// One file read whole: its runs and what the read found (its `<file>.done` manifest).
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 struct FileDone {
+    /// The records' layout its runs hold ([`RECORDS_FORMAT`]): a manifest of another is not used.
+    #[serde(default)]
+    format: u32,
     /// The source it was read from: a manifest of another is not used.
     #[serde(default)]
     source: String,
@@ -943,8 +949,16 @@ fn resolved(dir: &Path, runs: &[PathBuf]) -> Option<Vec<PathBuf>> {
         })
         .collect()
 }
+/// The layout of the records the sorted runs hold (`records::Rec`, written with postcard, which
+/// names no field): a run written by a build with another layout can't be read back, so a
+/// manifest or `done` file of another layout is not used and its files are read again. Raise it
+/// with every change to the records. 0: before identifiers were kept; 1: identifiers.
+pub const RECORDS_FORMAT: u32 = 1;
 fn read_done(dir: &Path) -> Option<Done> {
     let mut done: Done = read_json(&dir.join("done"))?;
+    if done.format != RECORDS_FORMAT {
+        return None;
+    }
     done.runs = resolved(dir, &done.runs)?;
     Some(done)
 }
@@ -955,6 +969,9 @@ fn write_done(dir: &Path, done: &Done) -> Result<()> {
 }
 fn read_file_done(dir: &Path, file: &str) -> Option<FileDone> {
     let mut done: FileDone = read_json(&dir.join(format!("{file}.done")))?;
+    if done.format != RECORDS_FORMAT {
+        return None;
+    }
     done.runs = resolved(dir, &done.runs)?;
     Some(done)
 }
@@ -1542,7 +1559,10 @@ impl InFlight {
 /// Read the dump's files into sorted runs under `plan.dir`: each file not kept into a directory
 /// of its own (`<file>-<nonce>`), its manifest written once it is read whole and checked.
 fn read_dump(plan: ReadPlan) -> Result<Done> {
-    let mut done = Done::default();
+    let mut done = Done {
+        format: RECORDS_FORMAT,
+        ..Done::default()
+    };
     let mut subset = plan.limit.map(|cap| Subset {
         cap,
         ..Subset::default()
@@ -1604,6 +1624,7 @@ fn read_file(
         .collect::<Result<_>>()?;
     let mut hashed = bulk::Hashed::new(plan.open(&name)?);
     let mut out = FileDone {
+        format: RECORDS_FORMAT,
         source: plan.source_id.clone(),
         ..FileDone::default()
     };
@@ -2398,6 +2419,7 @@ mod tests {
             }
         }
         let done = FileDone {
+            format: RECORDS_FORMAT,
             runs: vec![run],
             ..FileDone::default()
         };
@@ -2405,6 +2427,38 @@ mod tests {
         let text = std::fs::read_to_string(dir.join("release.done")).unwrap();
         assert!(!text.contains(root.path().to_str().unwrap()), "{text}");
         assert_eq!(read_file_done(&dir, "release").unwrap().runs, done.runs);
+    }
+
+    /// A manifest or `done` file written with another layout of the records is not used: its
+    /// runs can't be read back, so its files are read again.
+    #[test]
+    fn runs_of_another_records_layout_are_read_again() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path();
+        let run = dir.join("run-000000.lz4");
+        std::fs::write(&run, b"x").unwrap();
+        for format in [0, RECORDS_FORMAT] {
+            let done = FileDone {
+                format,
+                runs: vec![run.clone()],
+                ..FileDone::default()
+            };
+            write_file_done(dir, "artist", &done).unwrap();
+            assert_eq!(
+                read_file_done(dir, "artist").is_some(),
+                format == RECORDS_FORMAT
+            );
+            let all = Done {
+                format,
+                runs: vec![run.clone()],
+                ..Done::default()
+            };
+            write_done(dir, &all).unwrap();
+            assert_eq!(read_done(dir).is_some(), format == RECORDS_FORMAT);
+        }
+        // One written before the field existed reads as layout 0.
+        std::fs::write(dir.join("done"), br#"{"runs":["run-000000.lz4"],"as_of":null,"lines":0,"bad_lines":0,"too_long":0,"records":0}"#).unwrap();
+        assert!(read_done(dir).is_none());
     }
 
     /// A resumed read's room counts the runs it keeps from the start.
@@ -2438,6 +2492,7 @@ mod tests {
                 Rec::Release {
                     release: "r".into(),
                     links: vec![],
+                    ids: vec![],
                 },
                 tag::RELEASE,
             ),

@@ -776,6 +776,29 @@ fn web_link(link: &str) -> Option<String> {
         && !crate::capability::is_capability(link))
     .then(|| link.to_owned())
 }
+/// A package's identifiers, kept as data under the registry's own field names: each web link
+/// ([`web_link`]) and each other value (a licence) as given.
+fn link_ids<'a>(
+    fields: impl IntoIterator<Item = (&'a str, Option<&'a str>)>,
+) -> crate::catalogue::Ids {
+    let mut ids = crate::catalogue::Ids::new();
+    for (scheme, value) in fields {
+        let Some(value) = value.map(str::trim).filter(|v| !v.is_empty()) else {
+            continue;
+        };
+        let link = scheme_is_link(scheme);
+        match (link, web_link(value)) {
+            (true, Some(link)) => crate::catalogue::add_id(&mut ids, scheme, link),
+            (true, None) => {}
+            (false, _) => crate::catalogue::add_id(&mut ids, scheme, value),
+        }
+    }
+    ids
+}
+/// Whether a registry field holds a link (every one but the licence).
+fn scheme_is_link(scheme: &str) -> bool {
+    !matches!(scheme, "license" | "project_license")
+}
 fn crate_card(row: &CrateRow, downloads: u64, labels: Vec<String>) -> Option<Card> {
     let name = row.name.trim();
     if !crate_name(name) {
@@ -813,6 +836,11 @@ fn crate_card(row: &CrateRow, downloads: u64, labels: Vec<String>) -> Option<Car
             .collect(),
         fame: downloads_fame(downloads),
         details,
+        ids: link_ids([
+            ("repository", Some(row.repository.as_str())),
+            ("homepage", Some(row.homepage.as_str())),
+            ("documentation", Some(row.documentation.as_str())),
+        ]),
         uri,
         ..Card::default()
     })
@@ -890,6 +918,14 @@ struct FdroidMetadata {
     web_site: Option<String>,
     license: Option<String>,
     author_name: Option<String>,
+    issue_tracker: Option<String>,
+    changelog: Option<String>,
+    translation: Option<String>,
+    /// A link, or a list of links.
+    #[serde(default)]
+    donate: serde_json::Value,
+    liberapay: Option<String>,
+    open_collective: Option<String>,
     added: Option<i64>,
     last_updated: Option<i64>,
 }
@@ -1002,6 +1038,46 @@ pub fn android_id(id: &str) -> bool {
                 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
 }
+/// An F-Droid app's identifiers under F-Droid's field names: its source code, website, issue
+/// tracker, changelog, translation and donation pages (Liberapay and Open Collective as their
+/// names) and its licence.
+fn fdroid_ids(m: &FdroidMetadata) -> crate::catalogue::Ids {
+    let donate: Vec<&str> = match &m.donate {
+        serde_json::Value::String(link) => vec![link.as_str()],
+        serde_json::Value::Array(links) => {
+            links.iter().filter_map(|l| l.as_str()).take(8).collect()
+        }
+        _ => vec![],
+    };
+    let mut ids = link_ids(
+        [
+            ("sourceCode", m.source_code.as_deref()),
+            ("webSite", m.web_site.as_deref()),
+            ("issueTracker", m.issue_tracker.as_deref()),
+            ("changelog", m.changelog.as_deref()),
+            ("translation", m.translation.as_deref()),
+        ]
+        .into_iter()
+        .chain(donate.into_iter().map(|d| ("donate", Some(d)))),
+    );
+    for (scheme, name) in [
+        ("liberapay", &m.liberapay),
+        ("openCollective", &m.open_collective),
+    ] {
+        if let Some(name) = name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            crate::catalogue::add_id(&mut ids, scheme, name);
+        }
+    }
+    if let Some(license) = m
+        .license
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+    {
+        crate::catalogue::add_id(&mut ids, "license", license);
+    }
+    ids
+}
 fn fdroid_card(id: &str, m: &FdroidMetadata) -> Option<Card> {
     if !android_id(id) {
         return None;
@@ -1041,6 +1117,7 @@ fn fdroid_card(id: &str, m: &FdroidMetadata) -> Option<Card> {
             .filter_map(|l| l.as_deref().and_then(web_link))
             .collect(),
         details,
+        ids: fdroid_ids(m),
         uri,
         ..Card::default()
     })
@@ -1072,6 +1149,8 @@ struct Component {
     vcs: Option<String>,
     license: Option<String>,
     developer: Option<String>,
+    /// Every `<url>` by its type (`homepage`, `bugtracker`, `vcs-browser`, `donation`, …).
+    urls: Vec<(String, String)>,
 }
 /// The cards of Flathub's AppStream catalogue, read as a stream of XML events: each
 /// application component's ID, name, summary, categories, keywords, homepage and source links,
@@ -1175,11 +1254,18 @@ fn flathub<R: Read>(xml: R, at: &str, sink: &mut dyn FnMut(Vec<Card>) -> bool) -
                         (b"keyword", Some(b"keywords")) if c.keywords.len() < 32 => {
                             c.keywords.push(value)
                         }
-                        (b"url", Some(b"component")) => match url_type.as_deref() {
-                            Some("homepage") => c.homepage = Some(value),
-                            Some("vcs-browser") => c.vcs = Some(value),
-                            _ => {}
-                        },
+                        (b"url", Some(b"component")) => {
+                            if let Some(kind) = url_type.as_deref() {
+                                if c.urls.len() < 16 && kind.len() <= 32 {
+                                    c.urls.push((kind.to_owned(), value.clone()));
+                                }
+                            }
+                            match url_type.as_deref() {
+                                Some("homepage") => c.homepage = Some(value),
+                                Some("vcs-browser") => c.vcs = Some(value),
+                                _ => {}
+                            }
+                        }
                         _ => {}
                     }
                 }
@@ -1266,6 +1352,13 @@ fn flathub_card(c: &Component) -> Option<Card> {
             .filter_map(|l| l.as_deref().and_then(web_link))
             .collect(),
         details,
+        // Its links by their AppStream type and its licence, as data.
+        ids: link_ids(
+            c.urls
+                .iter()
+                .map(|(kind, link)| (kind.as_str(), Some(link.as_str())))
+                .chain([("project_license", c.license.as_deref())]),
+        ),
         uri,
         ..Card::default()
     })
@@ -1275,6 +1368,54 @@ fn flathub_card(c: &Component) -> Option<Card> {
 pub(crate) mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// Each registry's package keeps its links and licence as data, under the registry's own
+    /// field names; a field that is no web link is left out.
+    #[test]
+    fn packages_keep_their_links_and_licence_as_ids() {
+        let row = CrateRow {
+            id: 1,
+            name: "serde".into(),
+            repository: "https://github.com/serde-rs/serde".into(),
+            homepage: "javascript:alert(1)".into(),
+            documentation: "https://docs.rs/serde".into(),
+            ..CrateRow::default()
+        };
+        let card = crate_card(&row, 10, vec![]).unwrap();
+        assert_eq!(
+            card.ids.keys().collect::<Vec<_>>(),
+            ["documentation", "repository"]
+        );
+        let m: FdroidMetadata = serde_json::from_value(serde_json::json!({
+            "sourceCode": "https://code.videolan.org/videolan/vlc-android",
+            "issueTracker": "https://code.videolan.org/videolan/vlc-android/-/issues",
+            "donate": ["https://www.videolan.org/contribute.html"],
+            "liberapay": "VideoLAN",
+            "license": "GPL-3.0-or-later"
+        }))
+        .unwrap();
+        let card = fdroid_card("org.videolan.vlc", &m).unwrap();
+        assert_eq!(
+            card.ids["donate"],
+            ["https://www.videolan.org/contribute.html"]
+        );
+        assert_eq!(card.ids["liberapay"], ["VideoLAN"]);
+        assert_eq!(card.ids["license"], ["GPL-3.0-or-later"]);
+        assert!(card.ids.contains_key("issueTracker") && card.ids.contains_key("sourceCode"));
+        let xml = r#"<components><component type="desktop-application"><id>org.gimp.GIMP</id><name>GIMP</name>
+            <project_license>GPL-3.0+</project_license>
+            <url type="homepage">https://www.gimp.org/</url><url type="bugtracker">https://gitlab.gnome.org/GNOME/gimp/issues</url>
+            <url type="donation">https://www.gimp.org/donating/</url></component></components>"#;
+        let cards = cards_of(|sink| flathub(xml.as_bytes(), "t", sink)).unwrap();
+        let ids = &cards[0].ids;
+        assert_eq!(
+            ids["bugtracker"],
+            ["https://gitlab.gnome.org/GNOME/gimp/issues"]
+        );
+        assert_eq!(ids["donation"], ["https://www.gimp.org/donating/"]);
+        assert_eq!(ids["project_license"], ["GPL-3.0+"]);
+        assert_eq!(ids["homepage"], ["https://www.gimp.org/"]);
+    }
 
     fn cards_of(
         read: impl FnOnce(&mut dyn FnMut(Vec<Card>) -> bool) -> Result<()>,
