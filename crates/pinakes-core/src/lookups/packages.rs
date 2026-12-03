@@ -287,24 +287,19 @@ impl Repo {
         let scheme_ok = matches!(url.scheme(), "https" | "http" | "git" | "ssh" | "git+https");
         Some(Self::new(host, url.path()).filter(|_| scheme_ok))
     }
-    /// The one repository a Wikidata item's best-rank P1324 values name on GitHub or GitLab
-    /// ([`Repo::of_value`]): spellings of one address are one value, values on other hosts are
-    /// left aside, and a forge address that is another repository or no repository at all (an
-    /// organization's page) means the item is not one repository's.
+    /// The one repository a Wikidata item's best-rank P1324 values name on GitHub or GitLab, by
+    /// the rule of `hubs::wikidata::single`: a value that is no forge address (another host's
+    /// copy, no URL) is left out first, and of the forge addresses ([`Repo::of_value`]), each
+    /// repository counted once whatever its spelling, there must be exactly one. A forge address
+    /// that reads as no repository (an organization's page) is one of them, another thing the
+    /// item names: beside a repository it ties, and the item is not one repository's.
     pub fn of_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Option<Self> {
-        let mut one: Option<Self> = None;
-        for value in values {
-            match Self::of_value(value) {
-                None => {}
-                Some(None) => return None,
-                Some(Some(repo)) => match &one {
-                    Some(seen) if seen.key() != repo.key() => return None,
-                    Some(_) => {}
-                    None => one = Some(repo),
-                },
-            }
-        }
-        one
+        let forge: Vec<Option<Self>> = values.into_iter().filter_map(Self::of_value).collect();
+        let key = crate::hubs::wikidata::single(
+            forge.iter().map(|repo| repo.as_ref().map(Self::key)),
+            |_| true,
+        )??;
+        forge.into_iter().flatten().find(|repo| repo.key() == key)
     }
     /// How Wikidata's editors write the repository's URL (P1324), all asked for in one search:
     /// over `https:` and `http:`, with and without `www.`, as the forge shows it, with `.git`, a

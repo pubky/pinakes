@@ -57,7 +57,12 @@ pub fn objects(item: &Value) -> std::collections::BTreeSet<String> {
 /// this object back and no other OSM object (Berlin's item names a node and a relation, so
 /// neither is the item's one object).
 pub fn mutual(osm: &OsmId, tag: &str, item: &Value) -> bool {
-    names(osm, tag, item) && objects(item).into_iter().eq([osm.key()])
+    // A malformed statement names no object (`kind/` and digits).
+    let valid = |o: &str| {
+        o.split_once('/')
+            .is_some_and(|(_, id)| crate::lookups::digits(id))
+    };
+    names(osm, tag, item) && crate::hubs::wikidata::only(objects(item), &osm.key(), valid)
 }
 
 /// What a place card takes from its item: the item's place links when the item names the
@@ -609,20 +614,19 @@ pub mod also_on {
                 .map(str::to_owned)
                 .collect()
         };
+        // Each the one value (`hubs::wikidata::single`): its valid values, each counted once.
         let relations = ids("P402");
-        if relations.len() == 1 {
-            return Some(("relation", relations[0].clone()));
+        if let Some(id) = crate::hubs::wikidata::single(relations.clone(), |_| true) {
+            return Some(("relation", id));
         }
-        let all: Vec<(&'static str, String)> = relations
-            .into_iter()
-            .map(|id| ("relation", id))
-            .chain(ids("P11693").into_iter().map(|id| ("node", id)))
-            .chain(ids("P10689").into_iter().map(|id| ("way", id)))
-            .collect();
-        match all.as_slice() {
-            [one] => Some(one.clone()),
-            _ => None,
-        }
+        crate::hubs::wikidata::single(
+            relations
+                .into_iter()
+                .map(|id| ("relation", id))
+                .chain(ids("P11693").into_iter().map(|id| ("node", id)))
+                .chain(ids("P10689").into_iter().map(|id| ("way", id))),
+            |_| true,
+        )
     }
 
     /// A Wikidata item, or a Wikipedia article about one, that names one OSM object: the object on
@@ -726,7 +730,9 @@ pub mod also_on {
             };
             let mut found = crate::lookups::Found::default();
             // An item naming several pages on this site is not this one page's.
-            if crate::hubs::wikidata::only_value(&hub, pid, &value) {
+            if crate::hubs::wikidata::only_value(&hub, pid, &value, |v| {
+                items::accepts(items::PLACE, pid, v)
+            }) {
                 found.push_key(items::key(&hub.qid));
             }
             // The item's OSM objects with a valid id (a malformed statement names none): its one
@@ -1370,6 +1376,18 @@ pub mod also_on {
             assert_eq!(
                 osm_object(&item(serde_json::json!({"P11693": [claim("05")]}))),
                 None
+            );
+            // The same relation twice is one (`hubs::wikidata::single`), and a value that is no
+            // ID beside a valid one is left out first.
+            assert_eq!(
+                osm_object(&item(serde_json::json!({"P402": [claim("7"), claim("7")]}))),
+                Some(("relation", "7".into()))
+            );
+            assert_eq!(
+                osm_object(&item(
+                    serde_json::json!({"P11693": [claim("5"), claim("05")]})
+                )),
+                Some(("node", "5".into()))
             );
             assert_eq!(
                 wikidata_item("https://www.wikidata.org/wiki/Q90").as_deref(),

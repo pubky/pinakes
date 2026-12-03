@@ -16,6 +16,7 @@ without a fetch.
 | Card type | `WebSite` |
 | Keys | `homepage:<site>`, `url:…` |
 | Credit | `from: "tranco"`; the card's link is `https://<site>/` |
+| Licence | No licence notice is shown: the card names `tranco` and links the homepage, whose title and description it holds |
 | Switch | `[catalogues.tranco] enabled`, on by default |
 
 ## What it reads

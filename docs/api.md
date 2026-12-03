@@ -353,9 +353,9 @@ A Wikidata item that is a creative work is that work (`TVSeries`, `Movie`, `Book
 work when it is an instance of (P31) a series, a film, a book, an album, a song, a game, a
 podcast or a periodical; else when it has a publication date, an author, a director, a composer,
 a publisher or an episode count. Its claims count at their best rank (preferred if any, else
-normal; never deprecated). A claim the card links by (the official website) gives nothing when it
-has several values; a claim it shows or is typed by (a date, a place, the image) takes the first
-of them. A page that is a podcast episode by its feed
+normal; never deprecated). A claim the card links by (the official website) takes its one value
+that is an `http` or `https` link with a host, and gives nothing when it has several such
+values; a claim it shows or is typed by (a date, a place, the image) takes the first of them. A page that is a podcast episode by its feed
 ([Also on](#also-on)) is a `PodcastEpisode` from its next refresh.
 
 Such a card is named after its object, not its page. Where a TMDB, Trakt, Netflix, Goodreads,
@@ -3419,7 +3419,9 @@ cards of its whole cell of totals, and the referenced links inside the view only
 cells than `limits.map_cluster_cells` (4,096) at its zoom is a 400. The answer is a 503 when four
 cluster requests are under way, when its client (an IPv4 address or an IPv6 /64) already runs two
 of them, or when the view is too large for its filter to count in
-`limits.map_cluster_timeout_ms` (3 seconds; zoom in).
+`limits.map_cluster_timeout_ms` (3 seconds; zoom in). With `reach`, a count costs as much as a
+search with `reach` and reads the viewer's set from Nexus only once it has its turn, which it holds
+while Nexus answers ([Rate budget](#rate-budget)).
 
 Any other URL on an OSM host (user pages, map views, changesets, notes) is refused before any
 fetch: status `error`, a link-only card, stored once as final.
@@ -3515,6 +3517,7 @@ entry that is not one of them; an IPv6 address counts by its /64
 | --- | --- |
 | A search with `reach` | `limits.reach_cost` (6) |
 | A search with `boost` | `limits.reach_cost` (6) |
+| A map clusters count with `reach` | `limits.reach_cost` (6) |
 | A search with `related` | `limits.related_cost` (6) |
 | A search with `facet` | `limits.facet_cost` (2) for each facet asked |
 | A search with `sort=trending` | `limits.trending_cost` (1) for each started week of its window (90 days: 13) |
@@ -3522,7 +3525,9 @@ entry that is not one of them; an IPv6 address counts by its /64
 | Any other request | 1 |
 
 The reach and boost costs are charged before any Nexus call, because each reads a set from Nexus.
-A search that costs more than the whole budget (an operator's high costs over a low
+A map clusters count takes its turn before its reach read: one answered 503 for want of a turn
+read nothing from Nexus and costs one unit.
+A search or map count that costs more than the whole budget (an operator's high costs over a low
 `api.requests_per_minute`) always answers 429.
 Over budget, the answer is 429 with `Retry-After: 60`.
 

@@ -16,6 +16,7 @@ Podcasts, Podcast Index or site link of a podcast joins the card's group.
 | Card type | `PodcastSeries` |
 | Keys | `podcast:guid:…`, `podcast:apple:…`, `url:…` |
 | Credit | `from: "podcastindex"`; the card's link is the feed |
+| Licence | No licence notice is shown: the card names `podcastindex` and links the feed |
 | Switch | `[catalogues.podcastindex] enabled`, on by default |
 
 ## What it reads

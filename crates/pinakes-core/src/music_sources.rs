@@ -1268,7 +1268,8 @@ pub fn service_links(item: &wikidata::Item) -> Vec<Link> {
 /// it, neither its Q-id nor its tracks.
 pub(crate) fn recording_item(item: &wikidata::Item) -> bool {
     use crate::music_enrichment::ItemKind;
-    ItemKind::of(item) == ItemKind::Recording && item.id("P4404").len() == 1
+    ItemKind::of(item) == ItemKind::Recording
+        && wikidata::single(item.id("P4404"), |v| crate::links::is_mbid(v)).is_some()
 }
 /// Whether an item is one album: a release group's item by the same classifier (one that is its
 /// single's song's too counts). Such an item is never a recording's ([`recording_item`]), so no
@@ -1323,9 +1324,10 @@ pub(crate) fn item_found(item: &wikidata::Item, level: Level) -> Found {
             via: "wikidata".into(),
         });
     }
-    // One MusicBrainz ID at this level is a key; several mean the item spans entities.
+    // One MusicBrainz ID at this level is a key (`wikidata::single`); several mean the item spans
+    // entities.
     let (property, kind) = mb_property(level);
-    if let [mbid] = item.id(property) {
+    if let Some(mbid) = wikidata::single(item.id(property), |v| crate::links::is_mbid(v)) {
         if let Some(key) = hubs::key::mb(kind, mbid) {
             found.keys.push(Key {
                 key,
@@ -1951,6 +1953,21 @@ mod tests {
         assert_eq!(
             keys_of(&super::found(&groups, Level::Album)),
             ["wikidata:Q1"]
+        );
+        // A recording ID beside a value that is no MBID: the one valid ID is the key
+        // (`wikidata::single`), at the track level and in the item's own keys alike.
+        let mut malformed = item(&[spotify, recording]);
+        malformed
+            .ids
+            .get_mut("P4404")
+            .unwrap()
+            .push("not an mbid".into());
+        assert_eq!(
+            keys_of(&super::found(&malformed, Level::Track)),
+            [
+                "wikidata:Q1",
+                "mb:recording:b1a9c0e9-d987-4042-ae91-78d6a3267d69"
+            ]
         );
         // Property values become valid URLs.
         assert_eq!(

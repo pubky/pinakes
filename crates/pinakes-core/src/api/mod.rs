@@ -151,12 +151,12 @@ async fn public_budget(
             client
         }
     };
-    let SearchCost { cost, heavy } = if request.method() != axum::http::Method::OPTIONS
-        && request.uri().path() == "/v1/search"
-    {
-        search_cost(request.uri().query().unwrap_or_default(), &state.config.api)
-    } else {
-        SearchCost { cost: 1, heavy: 0 }
+    let query = request.uri().query().unwrap_or_default();
+    let SearchCost { cost, heavy } = match request.uri().path() {
+        _ if request.method() == axum::http::Method::OPTIONS => SearchCost { cost: 1, heavy: 0 },
+        "/v1/search" => search_cost(query, &state.config.api),
+        "/v1/map/clusters" => map_cost(query, &state.config.api),
+        _ => SearchCost { cost: 1, heavy: 0 },
     };
     let key = state::api_key(client);
     let minute = match state
@@ -176,7 +176,8 @@ async fn public_budget(
     // facets, trending window or relation: those units come back, so a client that asks again
     // after its `Retry-After`, as told, keeps its budget for card reads. Its reach and boost
     // units stay paid (their Nexus reads ran before the turn was looked for), and so does a
-    // 503 after its reads began (a read past its time).
+    // 503 after its reads began (a read past its time). A map count takes its turn before its
+    // reach read: with none, its reach units come back too.
     let refund = heavy.min(cost - 1);
     if refund > 0 && response.extensions().get::<NotRun>().is_some() {
         state.refund(&key, minute, refund).await;
@@ -226,8 +227,22 @@ pub(crate) fn search_cost(query: &str, api: &crate::config::ApiConfig) -> Search
         heavy,
     }
 }
-/// What a search costs ([`search_cost`]): all its units, and those of its heavy part (facets, a
-/// trending window, a relation), which come back when it finds no turn.
+/// The budget units of a map clusters count with this query string: `reach` reads a set from
+/// Nexus as a search's does and costs as much (`limits.reach_cost`), any other count one. The
+/// count takes its turn before that read, so those units come back when it finds none.
+pub(crate) fn map_cost(query: &str, api: &crate::config::ApiConfig) -> SearchCost {
+    if url::form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "reach") {
+        SearchCost {
+            cost: api.reach_cost,
+            heavy: api.reach_cost,
+        }
+    } else {
+        SearchCost { cost: 1, heavy: 0 }
+    }
+}
+/// What a request costs ([`search_cost`], [`map_cost`]): all its units, and those of the part
+/// that comes back when it finds no turn (a search's facets, trending window or relation; a map
+/// count's reach).
 pub(crate) struct SearchCost {
     pub(crate) cost: usize,
     pub(crate) heavy: usize,
@@ -1951,8 +1966,10 @@ struct CardUnits {
 /// (two recordings of one ISRC are two things, and a Wikidata item holding that ISRC stands for
 /// neither). Their unit IDs are their IDs. Whether one stands for the card on a page is decided
 /// there: only a resource listed on it (a unit of its own, with a reference that counts, through
-/// every filter) leaves the card out ([`not_hidden`]).
-const REPLACERS: &str = "SELECT c.id,x.id FROM catalogue_card c JOIN resource x ON x.catalogue_card=c.id WHERE c.id=ANY($1) UNION SELECT c.id,x.id FROM catalogue_card c JOIN resource_key k ON k.source='catalogue' AND k.key=ANY(c.keys) JOIN resource x ON x.id=k.resource_id JOIN catalogue_card y ON y.id=x.catalogue_card WHERE c.id=ANY($1) AND y.catalogue<>c.catalogue AND y.catalogue=ANY($2) AND y.keys@>ARRAY[k.key] AND NOT EXISTS(SELECT 1 FROM catalogue_card o WHERE o.keys@>ARRAY[k.key] AND o.catalogue IN (c.catalogue,y.catalogue) AND o.id NOT IN (c.id,y.id))";
+/// every filter) leaves the card out ([`not_hidden`]). The other holders of the key are read
+/// through the key index alone: their catalogue is compared so that no index serves it (`||''`),
+/// else a generic plan may read every card of both catalogues to find them.
+const REPLACERS: &str = "SELECT c.id,x.id FROM catalogue_card c JOIN resource x ON x.catalogue_card=c.id WHERE c.id=ANY($1) UNION SELECT c.id,x.id FROM catalogue_card c JOIN resource_key k ON k.source='catalogue' AND k.key=ANY(c.keys) JOIN resource x ON x.id=k.resource_id JOIN catalogue_card y ON y.id=x.catalogue_card WHERE c.id=ANY($1) AND y.catalogue<>c.catalogue AND y.catalogue=ANY($2) AND y.keys@>ARRAY[k.key] AND NOT EXISTS(SELECT 1 FROM catalogue_card o WHERE o.keys@>ARRAY[k.key] AND o.catalogue||'' IN (c.catalogue,y.catalogue) AND o.id NOT IN (c.id,y.id))";
 /// `units` with the resources that stand for each card ([`REPLACERS`]) added to its `hidden_by`.
 async fn with_replacers(
     pool: &PgPool,
@@ -2026,13 +2043,16 @@ async fn ambiguous_keys(
     // Through the key index (the bitmap of a key's cards), at most two cards of the catalogue per
     // key: a key held once is one index entry however many cards the catalogue holds, and a key
     // many cards of the catalogue hold costs two of them. Another catalogue's check of that key
-    // goes once through its holders (the key index does not tell catalogues apart).
+    // goes once through its holders (the key index does not tell catalogues apart). The
+    // catalogue is tested outside the key's subquery (`OFFSET 0` keeps it there), so no index
+    // of the catalogue's cards is read beside the key's: that would be every card of the
+    // catalogue, for each key.
     let ambiguous: Vec<(String, String)> = read_cards(pool, Plan::KeyIndex, deadline, |sql| {
         sql.push("SELECT p.k,p.catalogue FROM unnest(")
             .push_bind(keys.clone())
             .push("::text[],")
             .push_bind(catalogues.clone())
-            .push("::text[]) AS p(k,catalogue) CROSS JOIN LATERAL (SELECT count(*) AS n FROM (SELECT 1 FROM catalogue_card c WHERE c.keys@>ARRAY[p.k] AND c.catalogue=p.catalogue LIMIT 2) two) m WHERE m.n>1");
+            .push("::text[]) AS p(k,catalogue) CROSS JOIN LATERAL (SELECT count(*) AS n FROM (SELECT 1 FROM (SELECT c.catalogue FROM catalogue_card c WHERE c.keys@>ARRAY[p.k] OFFSET 0) h WHERE h.catalogue=p.catalogue LIMIT 2) two) m WHERE m.n>1");
     })
     .await?;
     Ok(ambiguous.into_iter().collect())
@@ -3020,14 +3040,15 @@ fn busy_search(message: &str) -> Response {
         .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
     response
 }
-/// `response`, marked for the budget layer as a search that read nothing for want of a turn
-/// (`public_budget` gives its heavy units back).
+/// `response`, marked for the budget layer as a search or a map count that read nothing for want
+/// of a turn (`public_budget` gives its heavy units back, a map count's reach units).
 fn not_run(mut response: Response) -> Response {
     response.extensions_mut().insert(NotRun);
     response
 }
 /// On a response: a search that found no turn (heavy, or of the text searches) and read
-/// nothing past its reach and boost sets ([`not_run`]).
+/// nothing past its reach and boost sets, or a map count that found no turn and read nothing
+/// ([`not_run`]).
 #[derive(Clone, Copy)]
 struct NotRun;
 /// The answer to a text search the text index could not serve in time: `503` with
@@ -5161,7 +5182,7 @@ pub async fn map_clusters(
     State(state): State<AppState>,
     client: Option<axum::Extension<ClientAddr>>,
     Query(c): Query<ClusterQuery>,
-) -> Result<Json<MapClusters>, ApiError> {
+) -> Result<Response, ApiError> {
     if c.zoom > 20 {
         return Err(ApiError::bad("zoom is 0–20"));
     }
@@ -5197,16 +5218,35 @@ pub async fn map_clusters(
             "the view spans more than {most} cells at this zoom: zoom in or narrow bbox"
         )));
     }
+    if !state.config.nexus_reach_set && q.viewer.is_some() && q.reach.as_deref() == Some("wot_2") {
+        return Err(ApiError(
+            StatusCode::NOT_IMPLEMENTED,
+            "wot_2 is not supported: the Nexus this instance reads serves no reach set".into(),
+        ));
+    }
+    // One at a time per few: a cheap request must not hold every connection; and bounded in
+    // time, the view too broad for its filter is a 503. The turn comes before the reach read: a
+    // count with none reads nothing from Nexus either, and gets its reach units back
+    // ([`map_cost`]).
+    let Some(_turn) = map_turn(client.map(|axum::Extension(ClientAddr(ip))| ip)) else {
+        // Why: every turn taken, or this client holding its share.
+        let reason = if MAP_TURNS.available_permits() == 0 {
+            "turns"
+        } else {
+            "share"
+        };
+        crate::telemetry::map_clusters_busy(reason);
+        return Ok(not_run(
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "map clusters are busy; retry in a moment".into(),
+            )
+            .into_response(),
+        ));
+    };
     let reach =
         match (&q.viewer, &q.reach) {
             (Some(viewer), Some(kind)) => {
-                if !state.config.nexus_reach_set && kind == "wot_2" {
-                    return Err(ApiError(
-                        StatusCode::NOT_IMPLEMENTED,
-                        "wot_2 is not supported: the Nexus this instance reads serves no reach set"
-                            .into(),
-                    ));
-                }
                 let deadline = state.nexus.reach_deadline();
                 Some(state.nexus.reach_by(viewer, kind, deadline).await.map_err(|e| {
                 tracing::warn!(error=%crate::resolver::log_error(&e),"reach unavailable");
@@ -5372,21 +5412,6 @@ pub async fn map_clusters(
     }
     sql.push(") p GROUP BY 1,2 ORDER BY n DESC,cx,cy LIMIT ")
         .push_bind(cells_in_view as i64 + 1024);
-    // One at a time per few: a cheap request must not hold every connection; and bounded in
-    // time, the view too broad for its filter is a 503.
-    let _turn = map_turn(client.map(|axum::Extension(ClientAddr(ip))| ip)).ok_or_else(|| {
-        // Why: every turn taken, or this client holding its share.
-        let reason = if MAP_TURNS.available_permits() == 0 {
-            "turns"
-        } else {
-            "share"
-        };
-        crate::telemetry::map_clusters_busy(reason);
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "map clusters are busy; retry in a moment".into(),
-        )
-    })?;
     let mut tx = state.pool.begin().await?;
     sqlx::query(&format!(
         "SET LOCAL statement_timeout = {}",
@@ -5464,7 +5489,8 @@ pub async fn map_clusters(
         cell_degrees: cell,
         total,
         clusters,
-    }))
+    })
+    .into_response())
 }
 /// The place rules on a read, with the OSM catalogue on (`catalogue::osm::rules`): a map link
 /// and the one imported place of its name within 50 m list each other as maybe the same (in
@@ -6838,6 +6864,127 @@ pub async fn uncurate_group(
 mod tests {
     use super::state::{PreviewSlot, Previews};
     use super::*;
+
+    /// The other holders of a shared key ([`REPLACERS`]' `NOT EXISTS`) are read through the key
+    /// index alone, in a custom plan and in the generic plan a prepared statement turns to after
+    /// five runs, while the key index holds entries it has not merged yet (as after an import,
+    /// before a vacuum) and the resource tables are analyzed: never through an index of the
+    /// catalogues' cards, which reads every card of both. The index entries read stay the same as MusicBrainz grows from 3,000 to 23,000.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn replacers_read_a_keys_holders_through_the_key_index(pool: PgPool) {
+        let cards = |catalogue: &'static str, from: i32, count: i32| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,keys,fame,content_hash,seen_generation) SELECT $1,$1,'x/'||n,'https://'||$1||'.example/'||n,'Thing','Thing '||n,ARRAY[$1||':'||n],0,sha256(($1||n)::bytea),1 FROM generate_series($2::int,$2+$3-1) n")
+                    .bind(catalogue)
+                    .bind(from)
+                    .bind(count)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query("ANALYZE catalogue_card,resource,resource_key")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        };
+        // No vacuum merges the key index's pending entries while the test reads.
+        sqlx::query("ALTER TABLE catalogue_card SET (autovacuum_enabled=false)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A Wikidata item and a MusicBrainz artist sharing a key, and the resource built from the
+        // artist holding it.
+        let ids: Vec<i64> = sqlx::query_scalar("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,keys,fame,content_hash,seen_generation) VALUES ('wikidata','wikidata','Q1','https://en.wikipedia.org/wiki/Item_1','MusicGroup','Shared Band',ARRAY['wikidata:Q1','mb:artist:m'],1,sha256('w'),1),('musicbrainz','musicbrainz','artist/m','https://musicbrainz.org/artist/m','MusicGroup','Shared Band',ARRAY['mb:artist:m'],1,sha256('a'),1) RETURNING id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO resource(id,uri,catalogue_card,status) VALUES (md5('x'),'https://musicbrainz.org/artist/m',$1,'ok')")
+            .bind(ids[1])
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) VALUES (md5('x'),'mb:artist:m','catalogue','catalogue',now()+interval '30 days')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for catalogue in [
+            "osm",
+            "openalex",
+            "podcastindex",
+            "tranco",
+            "software",
+            "gleif",
+            "openfoodfacts",
+        ] {
+            cards(catalogue, 0, 300).await;
+        }
+        cards("musicbrainz", 0, 3000).await;
+        let catalogues: Vec<String> = crate::catalogue::Catalogue::ALL
+            .iter()
+            .map(|c| c.name().to_owned())
+            .collect();
+        // The catalogue_card indexes each plan reads, and the entries read from them.
+        let reads = || async {
+            let mut found = vec![];
+            for mode in ["force_custom_plan", "force_generic_plan"] {
+                // A statement prepared in SQL, as the pool's are: values bound to an `EXPLAIN`
+                // are planned as constants, a custom plan whatever `plan_cache_mode` says.
+                let mut tx = pool.begin().await.unwrap();
+                for statement in [
+                    format!("SET LOCAL plan_cache_mode = {mode}"),
+                    format!("PREPARE replacers(bigint[],text[]) AS {REPLACERS}"),
+                ] {
+                    sqlx::raw_sql(&statement).execute(&mut *tx).await.unwrap();
+                }
+                let plan: Value = sqlx::query_scalar(&format!(
+                    "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE replacers('{{{}}}','{{{}}}')",
+                    ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
+                    catalogues.join(",")
+                ))
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                sqlx::raw_sql("DEALLOCATE replacers")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                tx.rollback().await.unwrap();
+                fn walk(node: &Value, out: &mut BTreeMap<String, u64>) {
+                    if node["Relation Name"] == "catalogue_card" && node["Node Type"] == "Seq Scan"
+                    {
+                        *out.entry("seq scan".into()).or_default() += 1;
+                    }
+                    if let Some(index) = node["Index Name"]
+                        .as_str()
+                        .filter(|i| i.starts_with("catalogue_card"))
+                    {
+                        let rows = |k: &str| node[k].as_f64().unwrap_or(0.0);
+                        *out.entry(index.to_owned()).or_default() +=
+                            (rows("Actual Rows") * rows("Actual Loops").max(1.0)) as u64;
+                    }
+                    for child in node["Plans"].as_array().into_iter().flatten() {
+                        walk(child, out);
+                    }
+                }
+                let mut out = BTreeMap::new();
+                walk(&plan[0]["Plan"], &mut out);
+                found.push((mode, out));
+            }
+            found
+        };
+        let small = reads().await;
+        for (mode, read) in &small {
+            assert_eq!(
+                read.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["catalogue_card_keys_idx", "catalogue_card_pkey"],
+                "{mode}: {read:?}"
+            );
+        }
+        cards("musicbrainz", 3000, 20_000).await;
+        let grown = reads().await;
+        assert_eq!(grown, small, "index entries read");
+    }
 
     /// A refund goes into the minute it was charged in: once that minute's entry has ended and a
     /// new one began, the units stay spent; within it, they come back.
