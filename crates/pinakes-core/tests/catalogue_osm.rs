@@ -6,7 +6,7 @@
 //! the catalogue off nothing of this shows.
 use pinakes_core::{
     api::{self, AppState},
-    catalogue::{osm::place, store, Card, Catalogue},
+    catalogue::{osm, osm::place, store, Card, Catalogue},
     config::Config,
     model::{Point, ResourceMeta},
 };
@@ -1454,4 +1454,52 @@ async fn the_website_sweep_spares_keys_a_card_holds(pool: PgPool) {
         .unwrap();
     assert_eq!(keys().await, [(item.clone(), "osm:node/42".to_owned())]);
     assert_eq!(again().await, std::slice::from_ref(&site));
+}
+
+/// The shared links of changed OSM cards are marked due with their rows locked in ID order, as
+/// every multi-row lock of resources is, whatever order the objects come in: no deadlock with a
+/// writer that locks them in ID order (`also_on::prune`).
+#[sqlx::test(migrations = "../../migrations")]
+async fn shared_links_are_marked_due_in_id_order(pool: PgPool) {
+    // Two objects whose links' IDs run the other way to their numbers, and to the order their
+    // rows are written in: every order the update may meet them in but the IDs' takes the
+    // higher ID first.
+    let mut made: Vec<(i64, String)> = vec![];
+    let ((high, high_object), (low, low_object)) = 'found: loop {
+        let n = made.len() as i64 + 1;
+        assert!(n < 64, "no two links in that order");
+        let id = pinakes_core::store::ensure_resource(
+            &pool,
+            &format!("https://www.openstreetmap.org/node/{n}"),
+        )
+        .await
+        .unwrap();
+        if let Some((m, first)) = made.iter().find(|(_, first)| *first > id) {
+            break 'found (
+                (first.clone(), format!("node/{m}")),
+                (id, format!("node/{n}")),
+            );
+        }
+        made.push((n, id));
+    };
+    sqlx::query("UPDATE resource SET next_attempt_at=now()+interval '30 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The lower ID's row written last.
+    sqlx::query("UPDATE resource SET priority_at=NULL WHERE id=$1")
+        .bind(&low)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let touching = {
+        let pool = pool.clone();
+        async move { osm::touch_shared(&pool, &[high_object, low_object]).await }
+    };
+    common::beside_a_writer_in_id_order(&pool, &low, &high, touching).await;
+    let due: i64 = sqlx::query_scalar("SELECT count(*) FROM resource WHERE next_attempt_at<=now()")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(due, 2);
 }

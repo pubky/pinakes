@@ -797,11 +797,19 @@ pub async fn touch_shared(pool: &PgPool, source_ids: &[String]) -> Result<()> {
             .bind(&ids)
             .execute(pool)
             .await?;
-        sqlx::query("UPDATE resource r SET next_attempt_at=now(),priority_at=coalesce(priority_at,now()) FROM unnest($1::text[],$2::bigint[]) v(t,i) WHERE r.osm_type=v.t AND r.osm_id=v.i AND r.resolver='osm' AND NOT r.dead_letter")
+        // The links' rows locked in ID order first, as every multi-row lock of resources is
+        // (`also_on::prune`), then marked due.
+        let mut tx = pool.begin().await?;
+        let due: Vec<String> = sqlx::query_scalar("SELECT r.id FROM resource r JOIN unnest($1::text[],$2::bigint[]) v(t,i) ON r.osm_type=v.t AND r.osm_id=v.i WHERE r.resolver='osm' AND NOT r.dead_letter ORDER BY r.id FOR NO KEY UPDATE OF r")
             .bind(&kinds)
             .bind(&ids)
-            .execute(pool)
+            .fetch_all(&mut *tx)
             .await?;
+        sqlx::query("UPDATE resource SET next_attempt_at=now(),priority_at=coalesce(priority_at,now()) WHERE id=ANY($1) AND resolver='osm' AND NOT dead_letter")
+            .bind(&due)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
     }
     Ok(())
 }

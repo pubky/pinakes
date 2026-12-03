@@ -647,6 +647,42 @@ pub async fn deadlock_check_after(pool: &sqlx::PgPool, after: &str) -> sqlx::PgP
         .await
         .unwrap()
 }
+/// Runs `run` beside a writer that locks two resources' rows in ID order (`low`, then `high`),
+/// as every multi-row lock of resources does (`also_on::prune`): the writer holds `low`, `run`
+/// starts and waits for a lock, then the writer takes `high`. A `run` that took `high` before it
+/// waits for `low` deadlocks with the writer, and the writer, which checks for a deadlock first
+/// (after 100 ms), fails. What `run` gave.
+pub async fn beside_a_writer_in_id_order<T, F>(
+    pool: &sqlx::PgPool,
+    low: &str,
+    high: &str,
+    run: F,
+) -> T
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = anyhow::Result<T>> + Send + 'static,
+{
+    assert!(low < high, "{low} {high}");
+    let writer = deadlock_check_after(pool, "100ms").await;
+    let mut tx = writer.begin().await.unwrap();
+    sqlx::query("SELECT 1 FROM resource WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(low)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let running = tokio::spawn(run);
+    lock_waiters_reach(pool, 1, "the run").await;
+    sqlx::query("SELECT 1 FROM resource WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(high)
+        .execute(&mut *tx)
+        .await
+        .expect("the writer takes its second row: no deadlock");
+    tx.commit().await.unwrap();
+    running
+        .await
+        .unwrap()
+        .expect("the run goes on after the writer")
+}
 /// A pool of one connection to `pool`'s database named `name` (`application_name`), for a test
 /// that pauses that connection alone (`pause_deletes`).
 pub async fn named_connection(pool: &sqlx::PgPool, name: &str) -> sqlx::PgPool {
