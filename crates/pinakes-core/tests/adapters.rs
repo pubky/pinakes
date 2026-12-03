@@ -2079,6 +2079,84 @@ async fn a_nostr_calendar_listing_a_member_twice_with_a_long_text_is_saved(pool:
         .await
         .unwrap();
 }
+
+/// A NIP-33 address is `kind:pubkey:d` and `d` is free text: an identifier that holds `:` (a
+/// URL, a URN) stays whole through the coordinate, the `naddr` built from it, its decoding and
+/// the relay filter, and two identifiers that differ after their first `:` are two addresses.
+#[test]
+fn a_nostr_address_keeps_every_colon_of_its_identifier() {
+    use pinakes_core::event::adapters::nostr::Target;
+    let author = signed(31923, 100, &[]).pubkey.to_hex();
+    let mut uris = std::collections::HashSet::new();
+    for d in [
+        "https://calendar.example.org/e/42",
+        "https://calendar.example.org/e/43",
+        "urn:uuid:1234",
+    ] {
+        let target = Target::coordinate(&format!("31923:{author}:{d}")).unwrap();
+        assert_eq!(target.identifier.as_deref(), Some(d));
+        let uri = target.uri().unwrap();
+        let decoded = Target::decode(&uri).unwrap();
+        assert_eq!(decoded.identifier.as_deref(), Some(d), "{uri}");
+        assert_eq!(decoded.filter()["#d"], json!([d]), "{uri}");
+        assert!(
+            uris.insert(uri),
+            "{d}: the same naddr as another identifier"
+        );
+    }
+}
+
+/// Two calendar members whose identifiers differ only after their first `:` (two URLs on one
+/// site) are two members, each with its own card.
+#[sqlx::test(migrations = "../../migrations")]
+async fn nostr_calendar_members_with_url_identifiers_stay_apart(pool: PgPool) {
+    use pinakes_core::event::adapters::nostr::{self as nip52, Target};
+    let at = (Utc::now() + Duration::days(1)).timestamp().to_string();
+    let members = [
+        "https://calendar.example.org/e/1",
+        "https://calendar.example.org/e/2",
+    ]
+    .map(|d| {
+        let child = signed(31923, 100, &[&["d", d], &["title", d], &["start", &at]]);
+        (format!("31923:{}:{d}", child.pubkey.to_hex()), child)
+    });
+    let parent = signed(
+        31924,
+        101,
+        &[
+            &["d", "url-calendar"],
+            &["title", "Calendar"],
+            &["a", &members[0].0],
+            &["a", &members[1].0],
+        ],
+    );
+    let parent_uri = Target::coordinate(&format!("31924:{}:url-calendar", parent.pubkey.to_hex()))
+        .unwrap()
+        .uri()
+        .unwrap();
+    store::ensure_resource(&pool, &parent_uri).await.unwrap();
+    let (egress, _) = mock_egress(vec![(200, json!([parent]))]);
+    // The first read queues the members; once both have their cards, the calendar reads.
+    let pending = nip52::resolve(&parent_uri, &egress, &EventConfig::default(), &pool, false)
+        .await
+        .unwrap_err();
+    assert!(pending.is::<pinakes_core::resolver::RetryLater>());
+    let mut child_ids = std::collections::HashSet::new();
+    for (reference, child) in &members {
+        let child_uri = Target::coordinate(reference).unwrap().uri().unwrap();
+        let child_id = pinakes_core::model::identity(&child_uri).unwrap().0;
+        let member = nip52::parse(&child_uri, child).unwrap();
+        store::save_document(&pool, &child_id, 0, &member)
+            .await
+            .unwrap();
+        child_ids.insert(child_id);
+    }
+    assert_eq!(child_ids.len(), 2, "two members, two cards");
+    let doc = nip52::resolve(&parent_uri, &egress, &EventConfig::default(), &pool, false)
+        .await
+        .unwrap();
+    assert_eq!(doc.container.as_ref().unwrap().occurrences.len(), 2);
+}
 /// Of an event's several `g` tags the finest that reads places it; one that does not read
 /// changes nothing.
 #[test]
