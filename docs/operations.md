@@ -1726,7 +1726,8 @@ relevance, never what is shown.
 The index is derived data, rebuilt from the database when it is missing.
 
 - **Referenced links.** Triggers on the resource, reference, score, occurrence, alias and OSM
-  place tables queue each changed resource (`search_index_queue`). Every
+  place tables queue each changed resource (`search_index_queue`); a refresh that finds the same
+  document (a 304, or only a new read time, TTL or parser warning) queues nothing. Every
   `limits.search_index_commit_secs` (2 s) the daemon reads the queue in order, 20,000 rows at a
   time, reads those resources' units again, replaces their documents, commits, and deletes the
   rows it read; a row of a transaction still running is read by a later pass. A card that is

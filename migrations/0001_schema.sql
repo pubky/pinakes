@@ -590,12 +590,22 @@ CREATE FUNCTION bump_search_revision() RETURNS trigger
 END $$;
 
 CREATE TRIGGER resource_revision_insert BEFORE INSERT OR DELETE ON resource FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
-CREATE TRIGGER resource_revision_update BEFORE UPDATE OF uri, host, resolver, doc, status, name, type, type_path, category, point, start_at, end_at, osm_version, resolved_at, refresh_at ON resource FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
+-- An update moves it only when a row changes what search reads, its document compared as the text
+-- index's queue compares it below (`resource_search_index_update`): a refresh that changes only when the
+-- row was read (`fetched_at`, `ttl_secs`, `resolved_at`, `refresh_at`) or its parser warnings
+-- moves nothing. The same for a place (`osm_place`).
+CREATE TRIGGER resource_revision_update AFTER UPDATE OF uri, host, resolver, doc, status, name, type, type_path, category, point, start_at, end_at, venue_id, osm_type, osm_id, osm_version ON resource FOR EACH ROW
+    WHEN ((OLD.uri, OLD.host, OLD.resolver, OLD.doc-'fetched_at'-'ttl_secs'-'warnings', OLD.status, OLD.name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.start_at, OLD.end_at, OLD.venue_id, OLD.osm_type, OLD.osm_id, OLD.osm_version)
+        IS DISTINCT FROM (NEW.uri, NEW.host, NEW.resolver, NEW.doc-'fetched_at'-'ttl_secs'-'warnings', NEW.status, NEW.name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.start_at, NEW.end_at, NEW.venue_id, NEW.osm_type, NEW.osm_id, NEW.osm_version))
+    EXECUTE FUNCTION bump_search_revision();
 CREATE TRIGGER reference_revision BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON reference FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
 CREATE TRIGGER score_revision BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON resource_score FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
 CREATE TRIGGER occurrence_revision BEFORE INSERT OR DELETE OR UPDATE ON occurrence FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
 CREATE TRIGGER osm_revision_insert BEFORE INSERT OR DELETE ON osm_place FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
-CREATE TRIGGER osm_revision_update BEFORE UPDATE OF doc, status, name, type, type_path, category, point, bbox ON osm_place FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
+CREATE TRIGGER osm_revision_update AFTER UPDATE OF doc, status, name, display_name, type, type_path, category, point, bbox, versions ON osm_place FOR EACH ROW
+    WHEN ((OLD.doc-'fetched_at'-'ttl_secs'-'warnings', OLD.status, OLD.name, OLD.display_name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.bbox, OLD.versions)
+        IS DISTINCT FROM (NEW.doc-'fetched_at'-'ttl_secs'-'warnings', NEW.status, NEW.name, NEW.display_name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.bbox, NEW.versions))
+    EXECUTE FUNCTION bump_search_revision();
 
 
 -- ── The text index's queue ───────────────────────────────────────────────────────────────────
@@ -674,10 +684,13 @@ END $$;
 
 CREATE TRIGGER resource_search_index_insert AFTER INSERT OR DELETE ON resource FOR EACH ROW EXECUTE FUNCTION queue_search_index();
 -- `point` is compared as bytes here and below: a geometry's `=` does not resolve under the empty
--- search path `pg_restore` sets, so with it a dump of these two triggers would not restore.
+-- search path `pg_restore` sets, so with it a dump of these two triggers would not restore. The
+-- document is compared without what only says when and how it was read (`fetched_at`, `ttl_secs`,
+-- `warnings`), which no unit reads: a refresh that finds the same document (a 304) queues
+-- nothing. Its `catalogue` and `labels` are compared: a card's change rewrites the document.
 CREATE TRIGGER resource_search_index_update AFTER UPDATE OF uri, host, resolver, doc, status, name, type, type_path, category, point, start_at, end_at, venue_id, osm_type, osm_id, osm_version ON resource FOR EACH ROW
-    WHEN ((OLD.uri, OLD.host, OLD.resolver, OLD.doc, OLD.status, OLD.name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.start_at, OLD.end_at, OLD.venue_id, OLD.osm_type, OLD.osm_id, OLD.osm_version)
-        IS DISTINCT FROM (NEW.uri, NEW.host, NEW.resolver, NEW.doc, NEW.status, NEW.name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.start_at, NEW.end_at, NEW.venue_id, NEW.osm_type, NEW.osm_id, NEW.osm_version))
+    WHEN ((OLD.uri, OLD.host, OLD.resolver, OLD.doc-'fetched_at'-'ttl_secs'-'warnings', OLD.status, OLD.name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.start_at, OLD.end_at, OLD.venue_id, OLD.osm_type, OLD.osm_id, OLD.osm_version)
+        IS DISTINCT FROM (NEW.uri, NEW.host, NEW.resolver, NEW.doc-'fetched_at'-'ttl_secs'-'warnings', NEW.status, NEW.name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.start_at, NEW.end_at, NEW.venue_id, NEW.osm_type, NEW.osm_id, NEW.osm_version))
     EXECUTE FUNCTION queue_search_index();
 CREATE TRIGGER reference_search_index AFTER INSERT OR DELETE OR UPDATE ON reference FOR EACH ROW EXECUTE FUNCTION queue_search_index();
 CREATE TRIGGER score_search_index AFTER INSERT OR DELETE OR UPDATE ON resource_score FOR EACH ROW EXECUTE FUNCTION queue_search_index();
@@ -685,8 +698,8 @@ CREATE TRIGGER occurrence_search_index AFTER INSERT OR UPDATE ON occurrence FOR 
 CREATE TRIGGER alias_search_index AFTER INSERT OR DELETE OR UPDATE ON resource_alias FOR EACH ROW EXECUTE FUNCTION queue_search_index_alias();
 CREATE TRIGGER osm_search_index_insert AFTER INSERT OR DELETE ON osm_place FOR EACH ROW EXECUTE FUNCTION queue_search_index_osm();
 CREATE TRIGGER osm_search_index_update AFTER UPDATE OF doc, status, name, display_name, type, type_path, category, point, versions ON osm_place FOR EACH ROW
-    WHEN ((OLD.doc, OLD.status, OLD.name, OLD.display_name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.versions)
-        IS DISTINCT FROM (NEW.doc, NEW.status, NEW.name, NEW.display_name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.versions))
+    WHEN ((OLD.doc-'fetched_at'-'ttl_secs'-'warnings', OLD.status, OLD.name, OLD.display_name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.versions)
+        IS DISTINCT FROM (NEW.doc-'fetched_at'-'ttl_secs'-'warnings', NEW.status, NEW.name, NEW.display_name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.versions))
     EXECUTE FUNCTION queue_search_index_osm();
 CREATE TRIGGER reference_search_index_truncate AFTER TRUNCATE ON reference FOR EACH STATEMENT EXECUTE FUNCTION queue_search_index_all();
 CREATE TRIGGER score_search_index_truncate AFTER TRUNCATE ON resource_score FOR EACH STATEMENT EXECUTE FUNCTION queue_search_index_all();
