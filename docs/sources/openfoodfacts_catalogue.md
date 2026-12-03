@@ -1,7 +1,7 @@
 # `openfoodfacts` catalogue: every food product on Open Food Facts
 
 This catalogue imports Open Food Facts' daily export: one [catalogue card](../operations.md#catalogues)
-for each food product with a name or a brand (about OFFCARDS), with the identifiers the database
+for each food product with a name or a brand (about 3.8 million), with the identifiers the database
 gives it. The cards are searchable whether or not anyone shared them. A shared Open Food Facts
 product link is built from its card, and the card's barcode key joins the product's links on other
 services that key it.
@@ -13,11 +13,11 @@ services that key it.
 | Credentials | None |
 | Rate | The delta list every 12 hours and each new delta file once; the export once a month |
 | Refresh | A delta file a day, as the database publishes them |
-| Size | About OFFCARDS cards and OFFGB GB of database (OFFKB KB a card with its indexes); a full import about OFFMIN minutes at OFFRATE records a second, with OFFMEM of memory (measured on OFFSHARE of the export) |
+| Size | About 3.8 million cards and 8.5 GB of database (2.3 KB a card with its indexes); a full import about 30 minutes at 2,100 records a second, with 0.13 GB of memory (measured on the first tenth of the export) |
 | Needs | `http.contact`; nothing under `catalogues.dir` (the files stream; the taxonomies are read into memory) |
 | Card type | `Product` |
 | Keys | `gtin:…`, `url:…` |
-| Credit | `from: "openfoodfacts"`; a link built from a card carries the database's credit (ODbL) |
+| Credit | `from: "openfoodfacts"`; a link built from a card and a search row of a card carry the database's credit (ODbL) |
 | Switch | `[catalogues.openfoodfacts] enabled`, on by default |
 
 ## What it reads
@@ -28,15 +28,17 @@ header's columns. A product whose barcode is no number (at most 24 digits), of a
 food, or with neither a usable name nor a brand makes no card. The export may hold 8 GiB (80 GiB
 of text), a line 4 MiB (a longer one is skipped) and a field 1,024 bytes; a taxonomy 64 MiB. A
 file that is no gzip stream or breaks inside, one over its caps, and an export without the columns
-`code`, `product_name` and `brands` are refused (`archive`, `size`, `schema`). A file URL on
-another host than `static.openfoodfacts.org` is not read (`url`).
+`code`, `product_name` and `brands` are refused (`archive`, `size`, `schema`). A delta file named `.gz` that is no gzip stream, and one with
+lines but no product document, are refused too. A file URL on another host than
+`static.openfoodfacts.org` (and the S3 bucket its export redirects to,
+`openfoodfacts-ds.s3.eu-west-3.amazonaws.com`) is not read (`url`).
 
 ## Cards
 
 | Field | Holds |
 | --- | --- |
 | `uri` | The product's page, `https://world.openfoodfacts.org/product/<barcode>` (the barcode as the database spells it) |
-| `name` | Its name, else its brand |
+| `name` | Its English name, else its name, else its brand (as the English export names it) |
 | `description` | `<brands> · <quantity> · barcode <barcode>` |
 | `fame` | 0.05, plus 0.05 with a picture, plus 0.15 × log10(1 + scans) up to 0.6 |
 | `details.card` | What a link built from the card shows: the site name, the facts the `open_food_facts` source shows (`gtin`, `brand`, `quantity`, `nutriscore`) and the front picture (200 pixels, on `images.openfoodfacts.org`) |
@@ -57,12 +59,14 @@ the `open_food_facts` source fetches.
 
 ## Updates
 
-Every 12 hours the importer reads the delta list. It reads each delta file newer than what the
-cards hold, oldest first: each product document in it is written when its card changed, and a
+Every 12 hours the importer reads the delta list. It reads each delta file (and, when there is
+one, the taxonomies first) newer than what the cards hold, oldest first (after a full import, from a day before the export's
+time, since the export takes a while to write): each product document in it is written when its card changed, and a
 product that is no card now (another type, no name nor brand) has its card removed. A delta holds
 no deleted product, so a month after the last full import an update asks for a full import, which
 removes the cards of products gone since. When the oldest delta listed starts after what the cards
-hold, an update also asks for a full import. A file that can't be read as it is is refused once
+hold, or a file is missing between two listed ones after the export's time, an update also
+asks for a full import. A file of the day before the export's time that was refused is skipped. A file that can't be read as it is is refused once
 ([a refused dump or file](../operations.md#a-refused-dump-or-file)). The allowed lag is 2 days.
 
 ## Sample run

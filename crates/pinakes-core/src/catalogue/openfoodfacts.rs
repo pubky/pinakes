@@ -47,7 +47,11 @@ pub fn page(code: &str) -> String {
     format!("https://world.openfoodfacts.org/product/{code}")
 }
 /// The host the files come from.
-pub const HOSTS: &[&str] = &["static.openfoodfacts.org"];
+/// The export redirects to the database's S3 bucket.
+pub const HOSTS: &[&str] = &[
+    "static.openfoodfacts.org",
+    "openfoodfacts-ds.s3.eu-west-3.amazonaws.com",
+];
 /// The most bytes read of the export as it downloads (1.6 GB today), and of the text in it.
 const EXPORT_MAX: u64 = 8 << 30;
 const TEXT_MAX: u64 = 80 << 30;
@@ -69,6 +73,9 @@ pub const VALUES_CAP: usize = 20;
 /// After this long since the last full import, an update asks for one (deltas hold no deleted
 /// product).
 const FULL_EVERY: i64 = 30 * 86_400;
+/// How long before the export's time (when it finished writing) its data may have been taken:
+/// the deltas of that time are read after a full import.
+const EXPORT_MARGIN: i64 = 86_400;
 /// How much a delta may start after the time the cards hold and still cover it.
 const SLACK: i64 = 3600;
 /// The taxonomies read, by the name of their file.
@@ -163,7 +170,11 @@ impl OpenFoodFacts {
     }
     /// The delta files newer than `to` (all for `None`), oldest first, and whether they cover
     /// the time since `to`.
-    async fn delta_files(&self, to: Option<i64>) -> Result<(Vec<DeltaFile>, bool)> {
+    async fn delta_files(
+        &self,
+        to: Option<i64>,
+        export_at: Option<i64>,
+    ) -> Result<(Vec<DeltaFile>, bool)> {
         let names: Vec<(String, Input)> = match &self.source {
             Source::Official => {
                 let index = self.url(&self.deltas)?;
@@ -210,10 +221,18 @@ impl OpenFoodFacts {
             .collect();
         files.sort_by_key(|f| (f.from, f.until));
         files.dedup_by(|a, b| a.name == b.name);
-        let covered = match (to, files.first()) {
-            (Some(to), Some(first)) => first.from <= to + SLACK,
-            _ => true,
-        };
+        // Each file starts where the files before it end: a file missing from the list is a gap,
+        // unless the export the cards hold covers it (the margin a full import reads again).
+        let mut reached = to;
+        let mut covered = true;
+        for file in &files {
+            if reached.is_some_and(|r| file.from > r + SLACK)
+                && export_at.is_none_or(|at| file.from > at)
+            {
+                covered = false;
+            }
+            reached = Some(reached.map_or(file.until, |r| r.max(file.until)));
+        }
         Ok((files, covered))
     }
     /// The end of a run whose file can't be read as it is (a broken gzip stream, one over a
@@ -259,7 +278,7 @@ impl OpenFoodFacts {
             position["at"] = json!(at.to_rfc3339_opts(chrono::SecondsFormat::Secs, true));
             // The export of a directory says nothing of the deltas: they all follow it.
             if self.source == Source::Official {
-                position["to"] = json!(at.timestamp());
+                position["to"] = json!(at.timestamp() - EXPORT_MARGIN);
             }
         } else {
             job.upstream_version(&version).await?;
@@ -368,12 +387,20 @@ fn io_failure(error: io::Error, at: &str) -> anyhow::Error {
     }
 }
 /// A file's text, through gzip when it is a gzip file, at most `text_max` bytes of text.
-fn text_of(body: Box<dyn Read + Send>, text_max: u64, at: &str) -> Result<Box<dyn BufRead + Send>> {
+fn text_of(
+    body: Box<dyn Read + Send>,
+    text_max: u64,
+    at: &str,
+    need_gzip: bool,
+) -> Result<Box<dyn BufRead + Send>> {
     let mut buffered = BufReader::with_capacity(1 << 16, body);
     let gzipped = buffered
         .fill_buf()
         .map_err(|e| io_failure(e, at))?
         .starts_with(&[0x1f, 0x8b]);
+    if need_gzip && !gzipped {
+        anyhow::bail!(Failure::new("archive").at(at.to_owned()));
+    }
     Ok(if gzipped {
         Box::new(BufReader::with_capacity(
             1 << 16,
@@ -434,13 +461,15 @@ fn bulk_stopped() -> bool {
     super::bulk::thread_stop().is_some_and(|f| f.load(std::sync::atomic::Ordering::Relaxed))
 }
 
+/// A category's Wikidata item, CIQUAL food code and AGRIBALYSE food code.
+type CategoryIds = (Option<String>, Option<String>, Option<String>);
 /// The identifiers the taxonomies give a tag: a brand's, a category's and a label's Wikidata
 /// item, and a category's food codes in the French food composition table (CIQUAL) and the
 /// AGRIBALYSE environmental database.
 #[derive(Debug, Default)]
 pub struct Taxonomies {
     brands: HashMap<String, String>,
-    categories: HashMap<String, (Option<String>, Option<String>, Option<String>)>,
+    categories: HashMap<String, CategoryIds>,
     labels: HashMap<String, String>,
 }
 impl Taxonomies {
@@ -539,6 +568,14 @@ fn field(text: &str) -> String {
     crate::model::truncate(&mut text, FIELD_MAX);
     text
 }
+/// An export field as written: one in quotes has them taken off and its doubled quotes made
+/// single.
+fn unquoted(text: &str) -> String {
+    match text.strip_prefix('"').and_then(|t| t.strip_suffix('"')) {
+        Some(inner) => inner.replace("\"\"", "\""),
+        None => text.to_owned(),
+    }
+}
 /// Tags of a comma-separated export field.
 fn tags(text: &str) -> Vec<String> {
     text.split(',')
@@ -554,7 +591,7 @@ impl Product {
             columns
                 .get(name)
                 .and_then(|i| fields.get(*i))
-                .map(|b| field(&String::from_utf8_lossy(b)))
+                .map(|b| field(&unquoted(&String::from_utf8_lossy(b))))
                 .unwrap_or_default()
         };
         Product {
@@ -603,7 +640,11 @@ impl Product {
         };
         let code = text("code");
         let lc = text("lc");
-        let mut name = text("product_name");
+        // The English export names a product by its English name where it has one.
+        let mut name = text("product_name_en");
+        if name.is_empty() {
+            name = text("product_name");
+        }
         if name.is_empty() && !lc.is_empty() {
             name = text(&format!("product_name_{lc}"));
         }
@@ -611,7 +652,9 @@ impl Product {
         let image = front
             .as_object()
             .and_then(|langs| {
-                let lang = if langs.contains_key(&lc) {
+                let lang = if langs.contains_key("en") {
+                    Some("en")
+                } else if langs.contains_key(&lc) {
                     Some(lc.as_str())
                 } else {
                     langs.keys().next().map(String::as_str)
@@ -653,19 +696,19 @@ impl Product {
     }
 }
 /// The URL of a product's front image at 200 pixels: its barcode cut into folders as the
-/// database stores it (`000/010/120/9159` for 13 digits and more, else the code whole).
+/// database stores it (padded to 13 digits, then `000/010/120/9159`).
 pub fn image_url(code: &str, lang: &str, rev: u64) -> Option<String> {
     if !valid_code(code) {
         return None;
     }
-    let folder = if code.len() >= 13 {
-        let (head, rest) = code.split_at(code.len() - 4);
-        let (a, b) = head.split_at(head.len() - 6);
-        let (b, c) = b.split_at(3);
-        format!("{a}/{b}/{c}/{rest}")
-    } else {
-        code.to_owned()
-    };
+    let code = format!("{code:0>13}");
+    let folder = format!(
+        "{}/{}/{}/{}",
+        &code[..3],
+        &code[3..6],
+        &code[6..9],
+        &code[9..]
+    );
     Some(format!(
         "https://images.openfoodfacts.org/images/products/{folder}/front_{lang}.{rev}.200.jpg"
     ))
@@ -681,7 +724,7 @@ pub fn barcode_forms(code: &str) -> Vec<(&'static str, String)> {
     let mut forms = vec![("barcode", code.to_owned())];
     if let Some(gtin) = crate::barcode::gtin13(code) {
         forms.push(("gtin14", format!("0{gtin}")));
-        if let Some(upc) = gtin.strip_prefix('0') {
+        if let Some(upc) = gtin.strip_prefix('0').filter(|_| code.len() != 8) {
             forms.push(("upc_a", upc.to_owned()));
         }
         forms.push(("gtin13", gtin));
@@ -847,6 +890,9 @@ pub fn card(product: &Product, tax: &Taxonomies) -> Option<Card> {
 fn fit(details: &mut Map<String, Value>) {
     let len = |d: &Map<String, Value>| super::jsonb_text_len(&Value::Object(d.clone()));
     let cap = super::DETAILS_CAP - 64;
+    if len(details) <= cap {
+        return;
+    }
     for k in ["categories", "labels", "countries"] {
         while len(details) > cap {
             let Some(values) = details.get_mut(k).and_then(Value::as_array_mut) else {
@@ -903,7 +949,7 @@ fn read_export(
         Input::File(_) => TEXT_MAX,
         Input::Url(_) => EXPORT_MAX,
     };
-    let mut reader = text_of(input.open(client, handle, max)?, TEXT_MAX, &at)?;
+    let mut reader = text_of(input.open(client, handle, max)?, TEXT_MAX, &at, false)?;
     let mut line = Vec::new();
     match next_line(&mut reader, &mut line).map_err(|e| io_failure(e, &at))? {
         Some(true) => {}
@@ -965,7 +1011,12 @@ fn read_delta(
         Input::File(_) => DELTA_TEXT_MAX,
         Input::Url(_) => DELTA_MAX,
     };
-    let mut reader = text_of(input.open(client, handle, max)?, DELTA_TEXT_MAX, &at)?;
+    let gz = match input {
+        Input::Url(url) => url.path().ends_with(".gz"),
+        Input::File(path) => path.extension().is_some_and(|e| e == "gz"),
+    };
+    let mut reader = text_of(input.open(client, handle, max)?, DELTA_TEXT_MAX, &at, gz)?;
+    let mut documents = 0u64;
     let mut line = Vec::new();
     let mut part = Vec::with_capacity(fetch::PART);
     let mut read = 0u64;
@@ -983,6 +1034,7 @@ fn read_delta(
         let Ok(doc) = serde_json::from_slice::<Value>(&line) else {
             continue;
         };
+        documents += 1;
         let product = Product::of_json(&doc);
         if !valid_code(&product.code) {
             continue;
@@ -1003,6 +1055,9 @@ fn read_delta(
         if part.len() >= fetch::PART && !sink(std::mem::take(&mut part)) {
             return Ok(());
         }
+    }
+    if read > 0 && documents == 0 {
+        anyhow::bail!(Failure::new("schema").at(at));
     }
     if !part.is_empty() {
         sink(part);
@@ -1047,10 +1102,22 @@ impl Importer for OpenFoodFacts {
             ));
         }
         let to = job.position().and_then(|p| p["to"].as_i64());
-        let (files, covered) = self.delta_files(to).await?;
+        // The official export's time: what a full import holds whatever the deltas before it say
+        // (a directory's export says nothing of its deltas).
+        let export_at = job
+            .position()
+            .and_then(|p| p["at"].as_str())
+            .and_then(|t| chrono::DateTime::parse_from_rfc3339(t).ok())
+            .map(|t| t.timestamp())
+            .filter(|_| self.source == Source::Official);
+        let (mut files, covered) = self.delta_files(to, export_at).await?;
+        // A file of the margin before the export refused before is skipped, not imported over.
+        files.retain(|f| {
+            !(export_at.is_some_and(|at| f.until <= at) && job.refused_before(&json!(f.name)))
+        });
         if !covered {
             return Ok(UpdateEnd::NeedsImport(
-                "the delta files listed start after what the cards hold",
+                "the delta files listed leave a gap after what the cards hold",
             ));
         }
         if files.iter().any(|f| job.refused_before(&json!(f.name))) {
@@ -1106,12 +1173,24 @@ mod tests {
     }
 
     #[test]
+    fn a_quoted_export_field_is_read_unquoted() {
+        assert_eq!(
+            unquoted("\"Vegetarian \"\"Bo Kho\"\" Seasoning\""),
+            "Vegetarian \"Bo Kho\" Seasoning"
+        );
+        assert_eq!(unquoted("plain"), "plain");
+    }
+
+    #[test]
     fn a_barcode_has_its_forms() {
         let forms: BTreeMap<_, _> = barcode_forms("0041196910759").into_iter().collect();
         assert_eq!(forms["gtin13"], "0041196910759");
         assert_eq!(forms["gtin14"], "00041196910759");
         assert_eq!(forms["upc_a"], "041196910759");
         assert!(!forms.contains_key("ean8"));
+        // An EAN-8 is no UPC-A.
+        let ean8: BTreeMap<_, _> = barcode_forms("40170725").into_iter().collect();
+        assert!(!ean8.contains_key("upc_a"));
         let forms: BTreeMap<_, _> = barcode_forms("40170725").into_iter().collect();
         assert_eq!(forms["ean8"], "40170725");
         assert_eq!(forms["barcode"], "40170725");
@@ -1127,7 +1206,7 @@ mod tests {
         );
         assert_eq!(
             image_url("40170725", "de", 2).as_deref(),
-            Some("https://images.openfoodfacts.org/images/products/40170725/front_de.2.200.jpg")
+            Some("https://images.openfoodfacts.org/images/products/000/004/017/0725/front_de.2.200.jpg")
         );
         assert_eq!(image_url("12a", "de", 2), None);
     }

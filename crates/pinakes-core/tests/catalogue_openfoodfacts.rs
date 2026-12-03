@@ -243,11 +243,12 @@ impl Files {
             let files = files.clone();
             async move {
                 match files.0.lock().unwrap().get(uri.path()).cloned() {
-                    // The export's version is its time: the start of the delta file's span.
+                    // The export's version is its time: a day after the start of the delta file's span
+                    // (the importer reads the deltas from a day before it).
                     Some(body) => (
                         [(
                             axum::http::header::LAST_MODIFIED,
-                            "Sun, 06 Dec 2026 00:00:00 GMT",
+                            "Mon, 07 Dec 2026 00:00:00 GMT",
                         )],
                         body,
                     )

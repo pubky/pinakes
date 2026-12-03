@@ -1449,7 +1449,7 @@ CREATE FUNCTION is_catalogue(name text) RETURNS boolean
     AS $$ SELECT name IN ('wikidata', 'musicbrainz', 'osm', 'openalex', 'podcastindex', 'tranco', 'software', 'gleif', 'openfoodfacts') $$;
 
 -- One item a catalogue import holds (`catalogue`): Wikidata, MusicBrainz, OpenStreetMap, OpenAlex,
--- Podcast Index, Tranco, software packages or GLEIF. The catalogue's importer is its only writer; the
+-- Podcast Index, Tranco, software packages, GLEIF or Open Food Facts. The catalogue's importer is its only writer; the
 -- fetch queue, the refresh times and the change journal never touch these rows. `source` is the
 -- sub-source (`crates.io`, `f-droid`, `flathub` for software; the catalogue's name otherwise).
 -- `uri` is the item's canonical link, normalized as a referenced link is (`model::identity`);

@@ -108,6 +108,6 @@ enabled = true
 enabled = true
 
 [catalogues.openfoodfacts]
-# Whole: every food product with a name or a brand, about OFFCARDS cards and OFFGB GB of database;
-# 1.6 GB of files a month and about 40 MB a day (estimates from OFFSHARE of the file).
+# Whole: every food product with a name or a brand, about 3.8 million cards and 8.5 GB of database;
+# 1.6 GB of files a month and about 40 MB a day (estimates from the first tenth of the file).
 enabled = true

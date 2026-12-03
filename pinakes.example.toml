@@ -379,9 +379,9 @@ enabled = true
 enabled = true
 [catalogues.openfoodfacts]
 # Every food product with a name or a brand on Open Food Facts (docs/sources/openfoodfacts_catalogue.md).
-# Settings: enabled (always whole). About OFFCARDS cards, about OFFGB GB of database, nothing under
-# catalogues.dir, 1.6 GB of files a month and about 40 MB a day, about OFFMIN minutes and OFFMEM of
-# memory for a full import (measured on OFFSHARE of the file).
+# Settings: enabled (always whole). About 3.8 million cards, about 8.5 GB of database, nothing under
+# catalogues.dir, 1.6 GB of files a month and about 40 MB a day, about 30 minutes and 0.13 GB of
+# memory for a full import (measured on the first tenth of the file).
 enabled = true
 
 [api]
