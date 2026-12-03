@@ -1792,10 +1792,20 @@ CREATE FUNCTION catalogue_key_links(key text) RETURNS text[]
   WHEN 'homepage' THEN ARRAY['https://'||substr(key,10)||'/','https://www.'||substr(key,10)||'/','http://'||substr(key,10)||'/','http://www.'||substr(key,10)||'/']
  END
 $$;
--- The resources new or changed cards name: the row of each card's link, of each `url:` key, of
--- the canonical links its keys name, and of each related link; and the rows built from a changed
--- or removed card. Each statement marks its rows in ID order, so two importers rarely wait on each
--- other. The generic plan is kept (a plan made for each row would cost more than the work).
+-- A card's group key as `catalogue::join::card_key` spells it (`catalogue:<catalogue>:<source
+-- id>`, a `%` or `:` in the ID percent-encoded; a test holds the two equal): the key every row
+-- built from the card or related to it holds (`resource_key`, source `catalogue`).
+CREATE FUNCTION catalogue_card_key(catalogue text, source_id text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$ SELECT 'catalogue:' || catalogue || ':' || replace(replace(source_id, '%', '%25'), ':', '%3A') $$;
+-- The resources new, changed or removed cards name: the row of each card's link, of each `url:`
+-- key, of the canonical links its keys name, and of each related link (a changed card's old and
+-- new ones); and the rows built from a changed or removed card or holding its group key, whatever
+-- spelling of a link gave it to them (an Apple Podcasts link with a show's name or a country in
+-- it). So a fetched card's group key (Podcast Index's) leaves every row it was given to when the
+-- card goes or drops the key, and a link two cards named, which joined neither, joins the one
+-- left. Each statement marks its rows in ID order, so two importers rarely wait on each other. The
+-- generic plan is kept (a plan made for each row would cost more than the work).
 CREATE FUNCTION catalogue_cards_inserted() RETURNS trigger
     LANGUAGE plpgsql
     SET plan_cache_mode TO 'force_generic_plan'
@@ -1818,9 +1828,10 @@ CREATE FUNCTION catalogue_card_changed() RETURNS trigger
  INSERT INTO catalogue_join_due(resource_id)
   SELECT id FROM (
    SELECT r.id FROM resource r WHERE r.catalogue_card=NEW.id
+   UNION SELECT k.resource_id FROM resource_key k WHERE k.source='catalogue' AND k.key COLLATE "C"=catalogue_card_key(OLD.catalogue,OLD.source_id)
    UNION SELECT r.id FROM resource r WHERE r.uri IN (NEW.uri,OLD.uri)
    UNION SELECT r.id FROM unnest(NEW.keys||OLD.keys) k JOIN resource r ON k LIKE 'url:%' AND r.id=substr(k,5)
-   UNION SELECT r.id FROM unnest(NEW.keys) k CROSS JOIN LATERAL unnest(catalogue_key_links(k)) l JOIN resource r ON r.uri=l
+   UNION SELECT r.id FROM unnest(NEW.keys||OLD.keys) k CROSS JOIN LATERAL unnest(catalogue_key_links(k)) l JOIN resource r ON r.uri=l
    UNION SELECT r.id FROM unnest(NEW.related_uris||OLD.related_uris) u JOIN resource r ON r.uri=u) x
   ORDER BY id
   ON CONFLICT (resource_id) DO UPDATE SET marked_at=clock_timestamp(),due_at=least(catalogue_join_due.due_at,now()),attempts=0;
@@ -1833,6 +1844,10 @@ CREATE FUNCTION catalogue_cards_deleted() RETURNS trigger
  INSERT INTO catalogue_join_due(resource_id)
   SELECT id FROM (
    SELECT r.id FROM old_cards o JOIN resource r ON r.catalogue_card=o.id
+   UNION SELECT k.resource_id FROM old_cards o JOIN resource_key k ON k.source='catalogue' AND k.key COLLATE "C"=catalogue_card_key(o.catalogue,o.source_id)
+   UNION SELECT r.id FROM old_cards o JOIN resource r ON r.uri=o.uri
+   UNION SELECT r.id FROM old_cards o CROSS JOIN LATERAL unnest(o.keys) k JOIN resource r ON k LIKE 'url:%' AND r.id=substr(k,5)
+   UNION SELECT r.id FROM old_cards o CROSS JOIN LATERAL unnest(o.keys) k CROSS JOIN LATERAL unnest(catalogue_key_links(k)) l JOIN resource r ON r.uri=l WHERE k NOT LIKE 'url:%'
    UNION SELECT r.id FROM old_cards o CROSS JOIN LATERAL unnest(o.related_uris) u JOIN resource r ON r.uri=u) x
   ORDER BY id
   ON CONFLICT (resource_id) DO UPDATE SET marked_at=clock_timestamp(),due_at=least(catalogue_join_due.due_at,now()),attempts=0;
