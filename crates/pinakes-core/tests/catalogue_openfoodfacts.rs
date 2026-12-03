@@ -326,3 +326,53 @@ async fn openfoodfacts_reads_the_official_files(pool: PgPool) {
     assert!(failed.is_err());
     assert_eq!(versions(&pool).await, before);
 }
+
+/// A full import cut off on one export and taken up when a newer export is out starts over in a
+/// generation of its own: the card of a product the first export held and the newer one does not
+/// goes at its end.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_cut_off_openfoodfacts_import_taken_up_on_a_new_export_removes_the_gone_product(
+    pool: PgPool,
+) {
+    const GONE: &str = "0000101209159";
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, root.path());
+    let mut files = vec![("products.csv", "products.csv")];
+    files.extend(TAXONOMIES);
+    let full = dir_of(root.path(), "full", &files);
+    let importer = Arc::new(
+        openfoodfacts::OpenFoodFacts::new(openfoodfacts::Source::Dir(full), "test@example.org")
+            .unwrap(),
+    );
+    let (state, _) = run::run_once(importer, &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(versions(&pool).await.len(), 6);
+    // Cut off on that export; then a newer export without one product.
+    let read = state.position.unwrap()["version"].clone();
+    sqlx::query("UPDATE catalogue_state SET run='import',phase='import',cursor=$1 WHERE catalogue='openfoodfacts'")
+        .bind(json!({"version": read}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let newer = dir_of(root.path(), "newer", &TAXONOMIES);
+    let products: String = String::from_utf8(fixture("products.csv"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with(&format!("{GONE}\t")))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(newer.join("products.csv"), products).unwrap();
+    let importer = Arc::new(
+        openfoodfacts::OpenFoodFacts::new(openfoodfacts::Source::Dir(newer), "test@example.org")
+            .unwrap(),
+    );
+    let (after, _) = run::run_once(importer, &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(after.generation, state.generation + 1, "started over");
+    assert_eq!(after.run, None);
+    let all = versions(&pool).await;
+    assert!(!all.contains_key(GONE), "{all:?}");
+    assert_eq!(all.len(), 5);
+}

@@ -255,6 +255,10 @@ impl OpenFoodFacts {
             let shown = super::run::shown_version(&json!(version));
             return Err(job.still_refused(format!("export {shown}")));
         }
+        // A full import cut off on another export starts over, in a generation of its own.
+        let attempted = job.cursor().and_then(|c| c.get("version")).cloned();
+        job.start_over_on_new_version(attempted.as_ref(), &json!(version))
+            .await?;
         let tax = Arc::new(self.taxonomies().await?);
         let mut sink = Sink::new(job, None);
         let (client, handle) = (self.client.clone(), tokio::runtime::Handle::current());

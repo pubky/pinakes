@@ -31,7 +31,9 @@ categories to 64). The archive may hold 8 GiB and the database 12 GiB; each of
 the read's two passes over the table at most 50 million rows (`size`), and the reading at most
 six hours. Podcast Index's server does not answer ranged requests, so a broken download starts
 again; each attempt writes a part file of its own, and a run that is cut off stops its download
-within a megabyte. A full import that finds no live feed is refused (`empty`) and removes nothing.
+within a megabyte. A full import cut off goes on after the last feed it wrote; one taken up when a
+newer database is out starts over on it, in a generation of its own, so the cards of feeds the
+newer database no longer holds go at its end. A full import that finds no live feed is refused (`empty`) and removes nothing.
 Podcast Index publishes no checksum of the archive: its integrity rests on TLS, the archive's
 length and the gzip stream's own CRC.
 

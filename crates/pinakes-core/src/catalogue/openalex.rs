@@ -1278,6 +1278,10 @@ impl Importer for OpenAlex {
                 super::run::shown_version(&json!(manifest.date))
             )));
         }
+        // A full import cut off on another snapshot starts over, in a generation of its own.
+        let attempted = job.cursor().and_then(|c| c.get("snapshot")).cloned();
+        job.start_over_on_new_version(attempted.as_ref(), &json!(manifest.date))
+            .await?;
         let all: Vec<usize> = (0..manifest.works.len()).collect();
         let done = cursor_done(job, &manifest.date);
         self.read(job, &manifest, &all, done).await?;

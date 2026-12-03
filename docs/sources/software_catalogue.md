@@ -89,7 +89,12 @@ removes nothing; one that reads under half the cards a registry holds fails `shr
 none of them (each registry has its own floor, besides the catalogue's), until `pinakesd
 catalogue allow-shrink software` lets the next try through; a full import of the importer's own ends at once while a refused file is still
 its registry's newest. A registry whose file can't be read (a download error)
-leaves the others to be read too; the run then fails and is tried again. The cards are as
+leaves the others to be read too; the run then fails and is tried again, without reading again
+the registries it read. A full import taken up after a registry it read (or began to read) has a
+newer file starts over, in a generation of its own: every registry is read again, and the
+cards of packages the newer file no longer lists go at its end. A registry of the run whose
+version can't be read then is not read (its file could be newer), and the others are; the run
+fails, and is taken up again. The cards are as
 current as the newest of the three files (`upstream_at`; F-Droid publishes every few days);
 the allowed lag is 2 days.
 

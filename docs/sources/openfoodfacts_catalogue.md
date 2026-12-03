@@ -31,7 +31,9 @@ file that is no gzip stream or breaks inside, one over its caps, and an export w
 `code`, `product_name` and `brands` are refused (`archive`, `size`, `schema`). A delta file named `.gz` that is no gzip stream, and one with
 lines but no product document, are refused too. A file URL on another host than
 `static.openfoodfacts.org` (and the S3 bucket its export redirects to,
-`openfoodfacts-ds.s3.eu-west-3.amazonaws.com`) is not read (`url`).
+`openfoodfacts-ds.s3.eu-west-3.amazonaws.com`) is not read (`url`). A full import cut off reads
+its export again from the start; one taken up when a newer export is out starts over on it, in a
+generation of its own, so the cards of products the newer export no longer holds go at its end.
 
 ## Cards
 

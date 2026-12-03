@@ -159,18 +159,22 @@ impl PodcastIndex {
         version: String,
         at: Option<chrono::DateTime<chrono::Utc>>,
     ) -> Result<()> {
-        let resumed_at = job
-            .cursor()
-            .filter(|c| c.get("version").and_then(Value::as_str) == Some(version.as_str()))
-            .and_then(|c| c.get("after"))
-            .and_then(Value::as_i64)
-            .unwrap_or(0);
         // A database refused before is not downloaded again (a full import asked for reads it).
         job.reading(json!(version));
         if job.refused_before(&json!(version)) {
             let shown = super::run::shown_version(&json!(version));
             return Err(job.still_refused(format!("database {shown}")));
         }
+        // A full import cut off on another database starts over, in a generation of its own.
+        let attempted = job.cursor().and_then(|c| c.get("version")).cloned();
+        job.start_over_on_new_version(attempted.as_ref(), &json!(version))
+            .await?;
+        let resumed_at = job
+            .cursor()
+            .filter(|c| c.get("version").and_then(Value::as_str) == Some(version.as_str()))
+            .and_then(|c| c.get("after"))
+            .and_then(Value::as_i64)
+            .unwrap_or(0);
         // The download's and the read's threads stop when this run is over, however it ends.
         let stop = Stop::default();
         let _stop = StopOnDrop(stop.clone());

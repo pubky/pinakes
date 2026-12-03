@@ -41,6 +41,13 @@ impl Files {
     fn gets(&self, path: &str) -> usize {
         *self.gets.lock().unwrap().get(path).unwrap_or(&0)
     }
+    /// Stop serving `path` (it answers 404): what it served, for [`Files::put_back`].
+    fn take(&self, path: &str) -> (Vec<u8>, String) {
+        self.files.lock().unwrap().remove(path).unwrap()
+    }
+    fn put_back(&self, path: &str, served: (Vec<u8>, String)) {
+        self.files.lock().unwrap().insert(path.to_owned(), served);
+    }
     fn heads(&self, path: &str) -> usize {
         *self.heads.lock().unwrap().get(path).unwrap_or(&0)
     }
@@ -368,9 +375,202 @@ async fn software_imports_and_updates_only_what_changed(pool: PgPool) {
     assert!(found.card.is_none());
 }
 
+/// A full import cut off after it read one registry's file (or while it read one) and taken up
+/// when that registry has a newer file starts over in a generation of its own: the cards of the
+/// crates the older file held and the newer one does not go at its end.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_cut_off_software_import_taken_up_on_a_new_file_removes_the_gone_cards(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), |_| {});
+    let files = Files::default();
+    let sources = software_server(&files, 2).await;
+    let importer = Arc::new(software::Software::new(sources, "test@example.org").unwrap());
+    let (state, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "software", Some("crates.io")).await, 8);
+    let position = state.position.unwrap();
+    let crates_version = |position: &serde_json::Value| position["crates.io"].clone();
+    let extra = |n: usize| {
+        let pool = pool.clone();
+        async move {
+            versions(&pool, "software")
+                .await
+                .contains_key(&format!("crates.io/extra-{n}"))
+        }
+    };
+
+    // Cut off after crates.io, while F-Droid was read; then a crates.io dump without extra-1.
+    cut_off_import(
+        &pool,
+        Catalogue::Software,
+        serde_json::json!({"done": {"crates.io": crates_version(&position)}, "refused": {}, "empty": [], "reading": "f-droid", "started": {"f-droid": position["f-droid"]["version"]}}),
+    )
+    .await;
+    files.put(
+        "/db-dump.tar.gz",
+        crates_dump(1, "A generic serialization/deserialization framework"),
+        "c2",
+    );
+    let (state, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(state.generation, 2, "started over");
+    assert_eq!(state.run, None);
+    assert!(extra(0).await && !extra(1).await);
+    assert_eq!(count(&pool, "software", Some("crates.io")).await, 7);
+    assert_eq!(count(&pool, "software", Some("f-droid")).await, 3);
+
+    // Cut off while crates.io was read; then a dump without extra-0.
+    let position = state.position.unwrap();
+    cut_off_import(
+        &pool,
+        Catalogue::Software,
+        serde_json::json!({"done": {}, "refused": {}, "empty": [], "reading": "crates.io", "started": {"crates.io": crates_version(&position)["version"]}}),
+    )
+    .await;
+    files.put(
+        "/db-dump.tar.gz",
+        crates_dump(0, "A generic serialization/deserialization framework"),
+        "c3",
+    );
+    let (state, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(state.generation, 3, "started over");
+    assert!(!extra(0).await);
+    assert_eq!(count(&pool, "software", Some("crates.io")).await, 6);
+
+    // Cut off on files that are still the newest: taken up in the same generation.
+    let position = state.position.unwrap();
+    cut_off_import(
+        &pool,
+        Catalogue::Software,
+        serde_json::json!({"done": {"crates.io": crates_version(&position)}, "refused": {}, "empty": [], "reading": "f-droid", "started": {"f-droid": position["f-droid"]["version"]}}),
+    )
+    .await;
+    let gets = files.gets("/db-dump.tar.gz");
+    let (state, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(state.generation, 3, "taken up, not begun anew");
+    assert_eq!(
+        files.gets("/db-dump.tar.gz"),
+        gets,
+        "crates.io is not read again"
+    );
+    assert_eq!(state.cards, 12);
+}
+
+/// A full import whose read of one registry's file failed on the way, after which the others were
+/// read, keeps that registry's version in its cursor: taken up when the registry has a newer
+/// file, it starts over in a generation of its own.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_software_import_taken_up_after_a_failed_read_compares_that_registry(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), |_| {});
+    let files = Files::default();
+    let sources = software_server(&files, 0).await;
+    let importer = Arc::new(software::Software::new(sources, "test@example.org").unwrap());
+    run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    // A new full import whose crates.io dump breaks off half way; F-Droid and Flathub are read.
+    let whole = crates_dump(1, "A generic serialization/deserialization framework");
+    files.put("/db-dump.tar.gz", whole[..whole.len() / 2].to_vec(), "c2");
+    let flathub = files.gets("/appstream.xml.gz");
+    assert!(run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .is_err());
+    assert!(
+        files.gets("/appstream.xml.gz") > flathub,
+        "the others are read"
+    );
+    let state = state_of(&pool, Catalogue::Software).await;
+    assert_eq!(state.run.as_deref(), Some("import"));
+    let cursor = state.cursor.unwrap();
+    assert!(cursor["started"]["crates.io"].is_string(), "{cursor}");
+    assert!(cursor["done"]["flathub"].is_object(), "{cursor}");
+    // Taken up on a newer, whole dump: crates.io's file changed since its read began.
+    files.put(
+        "/db-dump.tar.gz",
+        crates_dump(0, "A generic serialization/deserialization framework"),
+        "c3",
+    );
+    let (after, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(after.generation, state.generation + 1, "started over");
+    assert_eq!(after.run, None);
+    assert_eq!(after.cards, 12);
+}
+
+/// A full import cut off after it read a registry, taken up while that registry's version can't
+/// be read: that registry fails (it is not read, its file could be newer), and the others are
+/// still read; the run, taken up again once it answers, finishes in the same generation.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_cut_off_software_import_goes_on_while_a_registry_does_not_answer(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), |_| {});
+    let files = Files::default();
+    let sources = software_server(&files, 0).await;
+    let importer = Arc::new(software::Software::new(sources, "test@example.org").unwrap());
+    let (state, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    let position = state.position.unwrap();
+    // Cut off after F-Droid; then F-Droid's entry does not answer.
+    cut_off_import(
+        &pool,
+        Catalogue::Software,
+        serde_json::json!({"done": {"f-droid": position["f-droid"]}, "refused": {}, "empty": []}),
+    )
+    .await;
+    let entry = files.take("/repo/entry.json");
+    let (index, flathub, crates) = (
+        files.gets("/repo/index-v2.json"),
+        files.gets("/appstream.xml.gz"),
+        files.gets("/db-dump.tar.gz"),
+    );
+    assert!(run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .is_err());
+    assert_eq!(
+        files.gets("/repo/index-v2.json"),
+        index,
+        "F-Droid is not read"
+    );
+    assert!(
+        files.gets("/appstream.xml.gz") > flathub && files.gets("/db-dump.tar.gz") > crates,
+        "the others are"
+    );
+    files.put_back("/repo/entry.json", entry);
+    let (after, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        after.generation, state.generation,
+        "taken up, not begun anew"
+    );
+    assert_eq!(after.run, None);
+    assert_eq!(after.cards, 12);
+}
+
 /// The state row of `catalogue`.
 async fn state_of(pool: &PgPool, catalogue: Catalogue) -> store::State {
     store::state(pool, catalogue).await.unwrap().unwrap()
+}
+/// The state a full import of `catalogue` cut off at `cursor` leaves (the cards it wrote are
+/// those of the import before, in the same generation).
+async fn cut_off_import(pool: &PgPool, catalogue: Catalogue, cursor: serde_json::Value) {
+    sqlx::query(
+        "UPDATE catalogue_state SET run='import',phase='import',cursor=$2 WHERE catalogue=$1",
+    )
+    .bind(catalogue.name())
+    .bind(cursor)
+    .execute(pool)
+    .await
+    .unwrap();
 }
 /// The last full import and update a day and more ago, so the task's plan runs an update now.
 async fn age(pool: &PgPool, catalogue: Catalogue) {
@@ -629,6 +829,50 @@ async fn podcast_index_imports_and_updates(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!(found.related, ["catalogue:podcastindex:1"]);
+}
+
+/// A full import cut off on one database and taken up when a newer one is out starts over in a
+/// generation of its own: the card of a feed the first database held and the newer one does not
+/// goes at its end.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_cut_off_podcast_index_import_taken_up_on_a_new_database_removes_the_gone_feed(
+    pool: PgPool,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), |_| {});
+    let files = Files::default();
+    let db = fixture("podcastindex", "podcastindex_feeds.db");
+    files.put("/podcastindex_feeds.db.tgz", podcast_archive(&db), "p1");
+    let base = files.serve().await;
+    let input = Input::Url(url::Url::parse(&format!("{base}/podcastindex_feeds.db.tgz")).unwrap());
+    let importer = Arc::new(podcastindex::PodcastIndex::new(input, "test@example.org").unwrap());
+    let (state, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "podcastindex", None).await, 11);
+    let generation = state.generation;
+    // Cut off after feed 4; then a database without it.
+    let read = state.position.unwrap()["version"].clone();
+    cut_off_import(
+        &pool,
+        Catalogue::Podcastindex,
+        serde_json::json!({"version": read, "after": 4}),
+    )
+    .await;
+    let fewer = edited_db(dir.path(), "fewer.db", "DELETE FROM podcasts WHERE id=4");
+    files.put("/podcastindex_feeds.db.tgz", podcast_archive(&fewer), "p2");
+    let (state, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(state.generation, generation + 1, "started over");
+    assert_eq!(state.run, None);
+    assert_eq!(
+        state.position.unwrap(),
+        serde_json::json!({"version": "\"p2\""})
+    );
+    assert!(!versions(&pool, "podcastindex").await.contains_key("4"));
+    assert_eq!(count(&pool, "podcastindex", None).await, 10);
+    assert_eq!(state.cards, 10);
 }
 
 /// A copy of the fixture database with `sql` run on it.
@@ -1103,6 +1347,49 @@ async fn a_cut_off_openalex_import_resumes_across_dates(pool: PgPool) {
     assert_eq!(count(&pool, "openalex", None).await, 5);
     let (_, name, _, _, _, _) = row(&pool, "openalex", "W4225145323").await;
     assert_eq!(name, "A newer title");
+}
+
+/// A full import cut off on one snapshot and taken up when a newer one is out starts over in a
+/// generation of its own: the card of a work the first snapshot held and the newer one does not
+/// goes at its end.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_cut_off_openalex_import_taken_up_on_a_new_snapshot_removes_the_gone_work(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), |_| {});
+    let w = works();
+    snapshot(snap.path(), "2026-10-14", &[("2026-05-21", w.clone())]);
+    let importer = Arc::new(
+        openalex::OpenAlex::new(Input::File(snap.path().to_owned()), "test@example.org").unwrap(),
+    );
+    let (state, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    let before = count(&pool, "openalex", None).await;
+    assert!(versions(&pool, "openalex")
+        .await
+        .contains_key("W4225145323"));
+    // Cut off after the snapshot's only file; then a newer snapshot without that work.
+    cut_off_import(
+        &pool,
+        Catalogue::Openalex,
+        serde_json::json!({"snapshot": "2026-10-14", "done": [0]}),
+    )
+    .await;
+    snapshot(
+        snap.path(),
+        "2026-11-14",
+        &[("2026-11-01", w[1..].to_vec())],
+    );
+    let (after, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(after.generation, state.generation + 1, "started over");
+    assert_eq!(after.run, None);
+    assert!(!versions(&pool, "openalex")
+        .await
+        .contains_key("W4225145323"));
+    assert_eq!(count(&pool, "openalex", None).await, before - 1);
 }
 
 /// Two works that share a DOI: the more cited one holds the DOI link and keys, so a shared DOI
