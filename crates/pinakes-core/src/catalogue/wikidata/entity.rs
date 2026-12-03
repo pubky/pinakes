@@ -174,8 +174,10 @@ pub const TYPES: &[(&str, &str)] = &[
     ("Q1656682", "Event"),
     ("Q178561", "Event"),
     ("Q40231", "Event"),
+    // A recurring event (a race, a festival, a conference held each year) is a series of events.
+    ("Q15275719", "EventSeries"),
+    ("Q18608583", "EventSeries"),
     ("Q27020041", "SportsEvent"),
-    ("Q18608583", "SportsEvent"),
     ("Q13406554", "SportsEvent"),
     ("Q132241", "Festival"),
     ("Q6256", "Country"),
@@ -812,7 +814,7 @@ fn valid_property(p: &str) -> bool {
 }
 
 /// The item's coordinate on Earth (P625 with globe Q2), the first at the best rank.
-fn point(entity: &Value) -> Option<crate::model::Point> {
+pub(crate) fn point(entity: &Value) -> Option<crate::model::Point> {
     best(entity, "P625", 8).into_iter().find_map(|v| {
         let globe = v["globe"]
             .as_str()

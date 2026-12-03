@@ -747,7 +747,7 @@ async fn guarded_finish_job(
     };
     // An enrichment a transient failure left unread keeps what the stored card has of it.
     let result = match result {
-        Ok(mut doc) if !doc.unread_enriched.is_empty() => {
+        Ok(mut doc) if !doc.unread_enriched.is_empty() || doc.unread_item => {
             let stored: Option<serde_json::Value> =
                 sqlx::query_scalar("SELECT doc FROM resource_document WHERE id=$1")
                     .bind(&job.id)
@@ -756,7 +756,10 @@ async fn guarded_finish_job(
             match stored.and_then(|v| serde_json::from_value::<crate::model::ResourceMeta>(v).ok())
             {
                 Some(stored) => doc.keep_enriched(&stored),
-                None => doc.unread_enriched.clear(),
+                None => {
+                    doc.unread_enriched.clear();
+                    doc.unread_item = false;
+                }
             }
             Ok(doc)
         }

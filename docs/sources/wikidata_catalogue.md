@@ -91,8 +91,8 @@ The item's first class (`P31`) found in a fixed table gives the type: `Person` (
 (films, also animated, short, silent and television films), `TVSeries` (also miniseries, animated
 and web series, television programs), `TVSeason`, `TVEpisode` (also television specials), `MusicAlbum`, `MusicRecording`, `MusicComposition`, `MusicGroup`, `Book`,
 `BookSeries`, `VideoGame`, `Game`, `Taxon`, `ScholarlyArticle`, organisations, schools and
-universities, newspapers and periodicals, `WebSite`, `SoftwareApplication`, languages, events and
-festivals, countries, states, cities and administrative areas, mountains, waters, museums,
+universities, newspapers and periodicals, `WebSite`, `SoftwareApplication`, languages, events,
+`EventSeries` (a recurring event or sporting event) and festivals, countries, states, cities and administrative areas, mountains, waters, museums,
 churches and other buildings, parks, stations and airports, and a few more (`entity.rs`, `TYPES`).
 An item of no class in the table is a music artist, album or recording by its MusicBrainz and
 Discogs identifiers (as Pinakes reads Wikidata items everywhere, `music_enrichment::ItemKind`),

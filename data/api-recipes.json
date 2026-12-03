@@ -527,7 +527,7 @@
         "uri": "https://en.wikipedia.org/wiki/Lugano"
       },
       "expect": "card",
-      "card_type": "Article"
+      "card_type": "AdministrativeArea"
     },
     {
       "name": "resolve-en-wikipedia-org-wiki-immanuel-kant",
@@ -538,7 +538,7 @@
         "uri": "https://en.wikipedia.org/wiki/Immanuel_Kant"
       },
       "expect": "card",
-      "card_type": "Article"
+      "card_type": "Person"
     },
     {
       "name": "resolve-de-wikipedia-org-wiki-immanuel-kant",
@@ -549,7 +549,7 @@
         "uri": "https://de.wikipedia.org/wiki/Immanuel_Kant"
       },
       "expect": "card",
-      "card_type": "Article"
+      "card_type": "Person"
     },
     {
       "name": "resolve-www-wikidata-org-wiki-q90",
