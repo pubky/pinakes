@@ -287,9 +287,11 @@ CREATE FUNCTION osm_versions_fit(versions jsonb) RETURNS boolean
     AS $$ SELECT CASE WHEN jsonb_typeof(versions) = 'object' THEN NOT EXISTS (SELECT 1 FROM jsonb_each(versions) v WHERE octet_length(v.value::text) > 8192) ELSE false END $$;
 
 -- An OpenStreetMap object as Pinakes read it, with each version a resource or event refers to
--- (`versions`). OSM-derived values live only here, in the OSM catalogue's cards
--- (`catalogue_card` rows of catalogue `osm`), `osm_rename`, `osm_removed` and `osm_successor`:
--- the ODbL dump holds them all.
+-- (`versions`). OSM-derived values are stored here, in the OSM catalogue's cards
+-- (`catalogue_card` rows of catalogue `osm`), `osm_rename`, `osm_removed` and `osm_successor`,
+-- which the ODbL dump holds; and derived from those, in the per-cell counts and coordinate sums
+-- of the map (`catalogue_map_cell` rows of catalogue `osm`) and in the text index (rebuilt from
+-- the database).
 CREATE TABLE osm_place (
     osm_type text NOT NULL CONSTRAINT osm_place_osm_type_check CHECK (osm_type IN ('node', 'way', 'relation')),
     osm_id bigint NOT NULL CONSTRAINT osm_place_osm_id_check CHECK (osm_id > 0),
@@ -1632,10 +1634,10 @@ CREATE INDEX catalogue_card_host_idx ON catalogue_card USING btree (catalogue, c
 -- Catalogue cards with a point, counted per map cell and type at five levels (cells of
 -- 360/2^(level+2) degrees: zooms 4, 6, 8, 10 and 12 of `GET /v1/map/clusters`), with the sums of their
 -- coordinates: a map view at zoom 12 or less adds up the cells of the coarsest level that fits
--- its own cells instead of reading each card. Kept by the card table's triggers: a statement
--- whose cards have points takes one transaction-wide lock first, so two importers' transactions
--- touch the cells one after the other and never deadlock on them (and each touches them in key
--- order).
+-- its own cells instead of reading each card. Kept by the card table's triggers, and only cells
+-- that hold a card are kept. A write whose cards have points takes one transaction-wide lock first
+-- (`locks::MAP_CELLS`), so two importers' transactions touch the cells one after the other and never
+-- deadlock on them.
 CREATE TABLE catalogue_map_cell (
     level smallint NOT NULL CONSTRAINT catalogue_map_cell_level_check CHECK (level IN (4, 6, 8, 10, 12)),
     cx integer NOT NULL,
@@ -1648,57 +1650,75 @@ CREATE TABLE catalogue_map_cell (
     PRIMARY KEY (level, cx, cy, catalogue, type)
 );
 
--- The cells' counts follow the cards: a statement's removed and moved cards leave their old cells,
--- its new and moved cards join theirs. A point is compared as bytes (a dump restores the trigger
--- under an empty search path, where `geometry = geometry` does not resolve).
+-- The cells' counts follow the cards: a statement's new cards join their cells and its removed
+-- cards leave theirs; a cell left with no card is deleted. A card whose point, type or catalogue
+-- changes moves when its transaction commits (`move_catalogue_cells`, a deferred row trigger): a
+-- full import's stamp (`seen_generation`) names none of these columns, so it fires nothing, copies
+-- no row and takes no lock, and a transaction that takes the lock for a move has made all its
+-- other writes (its marks for the catalogue join among them), so it never waits for another
+-- importer while holding it (each statement's own triggers mark before they take it; nothing sets
+-- the trigger immediate). The counts add up in any order (within a transaction a cell may hold a
+-- negative count), and a cell is deleted as soon as its count is zero: what its sums hold then is
+-- rounding (only a card moved and removed in one transaction, which no writer does, moves a
+-- coarse cell's sums by the distance it moved). Every writer holds the lock, so no other
+-- transaction writes a cell meanwhile. `pinakesd catalogue drop` deletes the catalogue's cells
+-- after its cards (`catalogue::store::drop_catalogue`).
 CREATE FUNCTION count_catalogue_cells() RETURNS trigger
     LANGUAGE plpgsql
     AS $$ BEGIN
     IF TG_OP = 'INSERT' THEN
-        IF EXISTS (SELECT 1 FROM new_cards WHERE point IS NOT NULL) THEN
-            PERFORM pg_advisory_xact_lock(1415, 1);
-        END IF;
-        INSERT INTO catalogue_map_cell AS m (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat)
-            SELECT l.level, floor((public.ST_X(n.point) + 180) / (360.0 / (4 << l.level)))::integer, floor((public.ST_Y(n.point) + 90) / (360.0 / (4 << l.level)))::integer,
-                n.catalogue, n.type, count(*), sum(public.ST_X(n.point)), sum(public.ST_Y(n.point))
-            FROM new_cards n CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
-            WHERE n.point IS NOT NULL
-            GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2, 3, 4, 5
-        ON CONFLICT (level, cx, cy, catalogue, type) DO UPDATE SET cards = m.cards + excluded.cards, sum_lon = m.sum_lon + excluded.sum_lon, sum_lat = m.sum_lat + excluded.sum_lat;
-    ELSIF TG_OP = 'DELETE' THEN
-        IF EXISTS (SELECT 1 FROM old_cards WHERE point IS NOT NULL) THEN
-            PERFORM pg_advisory_xact_lock(1415, 1);
-        END IF;
-        INSERT INTO catalogue_map_cell AS m (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat)
-            SELECT l.level, floor((public.ST_X(o.point) + 180) / (360.0 / (4 << l.level)))::integer, floor((public.ST_Y(o.point) + 90) / (360.0 / (4 << l.level)))::integer,
-                o.catalogue, o.type, -count(*), -sum(public.ST_X(o.point)), -sum(public.ST_Y(o.point))
-            FROM old_cards o CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
-            WHERE o.point IS NOT NULL
-            GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2, 3, 4, 5
-        ON CONFLICT (level, cx, cy, catalogue, type) DO UPDATE SET cards = m.cards + excluded.cards, sum_lon = m.sum_lon + excluded.sum_lon, sum_lat = m.sum_lat + excluded.sum_lat;
+        IF NOT EXISTS (SELECT 1 FROM new_cards WHERE point IS NOT NULL) THEN RETURN NULL; END IF;
+        PERFORM pg_advisory_xact_lock(73822924);
+        MERGE INTO catalogue_map_cell m
+            USING (SELECT l.level, floor((public.ST_X(n.point) + 180) / (360.0 / (4 << l.level)))::integer AS cx, floor((public.ST_Y(n.point) + 90) / (360.0 / (4 << l.level)))::integer AS cy,
+                    n.catalogue, n.type, count(*) AS cards, sum(public.ST_X(n.point)) AS sum_lon, sum(public.ST_Y(n.point)) AS sum_lat
+                FROM new_cards n CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
+                WHERE n.point IS NOT NULL
+                GROUP BY 1, 2, 3, 4, 5) d
+            ON m.level = d.level AND m.cx = d.cx AND m.cy = d.cy AND m.catalogue = d.catalogue AND m.type = d.type
+        WHEN MATCHED AND m.cards + d.cards = 0 THEN DELETE
+        WHEN MATCHED THEN UPDATE SET cards = m.cards + d.cards, sum_lon = m.sum_lon + d.sum_lon, sum_lat = m.sum_lat + d.sum_lat
+        WHEN NOT MATCHED AND d.cards <> 0 THEN INSERT (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat) VALUES (d.level, d.cx, d.cy, d.catalogue, d.type, d.cards, d.sum_lon, d.sum_lat);
     ELSE
-        IF EXISTS (SELECT 1 FROM old_cards WHERE point IS NOT NULL) OR EXISTS (SELECT 1 FROM new_cards WHERE point IS NOT NULL) THEN
-            PERFORM pg_advisory_xact_lock(1415, 1);
-        END IF;
-        INSERT INTO catalogue_map_cell AS m (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat)
-            SELECT l.level, floor((public.ST_X(o.point) + 180) / (360.0 / (4 << l.level)))::integer, floor((public.ST_Y(o.point) + 90) / (360.0 / (4 << l.level)))::integer,
-                o.catalogue, o.type, -count(*), -sum(public.ST_X(o.point)), -sum(public.ST_Y(o.point))
-            FROM old_cards o JOIN new_cards n ON n.id = o.id CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
-            WHERE o.point IS NOT NULL AND (public.ST_AsBinary(n.point) IS DISTINCT FROM public.ST_AsBinary(o.point) OR n.type <> o.type OR n.catalogue <> o.catalogue)
-            GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2, 3, 4, 5
-        ON CONFLICT (level, cx, cy, catalogue, type) DO UPDATE SET cards = m.cards + excluded.cards, sum_lon = m.sum_lon + excluded.sum_lon, sum_lat = m.sum_lat + excluded.sum_lat;
-        INSERT INTO catalogue_map_cell AS m (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat)
-            SELECT l.level, floor((public.ST_X(n.point) + 180) / (360.0 / (4 << l.level)))::integer, floor((public.ST_Y(n.point) + 90) / (360.0 / (4 << l.level)))::integer,
-                n.catalogue, n.type, count(*), sum(public.ST_X(n.point)), sum(public.ST_Y(n.point))
-            FROM new_cards n JOIN old_cards o ON o.id = n.id CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
-            WHERE n.point IS NOT NULL AND (public.ST_AsBinary(n.point) IS DISTINCT FROM public.ST_AsBinary(o.point) OR n.type <> o.type OR n.catalogue <> o.catalogue)
-            GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2, 3, 4, 5
-        ON CONFLICT (level, cx, cy, catalogue, type) DO UPDATE SET cards = m.cards + excluded.cards, sum_lon = m.sum_lon + excluded.sum_lon, sum_lat = m.sum_lat + excluded.sum_lat;
+        IF NOT EXISTS (SELECT 1 FROM old_cards WHERE point IS NOT NULL) THEN RETURN NULL; END IF;
+        PERFORM pg_advisory_xact_lock(73822924);
+        MERGE INTO catalogue_map_cell m
+            USING (SELECT l.level, floor((public.ST_X(o.point) + 180) / (360.0 / (4 << l.level)))::integer AS cx, floor((public.ST_Y(o.point) + 90) / (360.0 / (4 << l.level)))::integer AS cy,
+                    o.catalogue, o.type, -count(*) AS cards, -sum(public.ST_X(o.point)) AS sum_lon, -sum(public.ST_Y(o.point)) AS sum_lat
+                FROM old_cards o CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
+                WHERE o.point IS NOT NULL
+                GROUP BY 1, 2, 3, 4, 5) d
+            ON m.level = d.level AND m.cx = d.cx AND m.cy = d.cy AND m.catalogue = d.catalogue AND m.type = d.type
+        WHEN MATCHED AND m.cards + d.cards = 0 THEN DELETE
+        WHEN MATCHED THEN UPDATE SET cards = m.cards + d.cards, sum_lon = m.sum_lon + d.sum_lon, sum_lat = m.sum_lat + d.sum_lat
+        WHEN NOT MATCHED AND d.cards <> 0 THEN INSERT (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat) VALUES (d.level, d.cx, d.cy, d.catalogue, d.type, d.cards, d.sum_lon, d.sum_lat);
     END IF;
     RETURN NULL;
 END $$;
+-- One card that moved: it leaves its old cells and joins its new ones (a cell both hold, at a
+-- coarse level, only has its sums moved).
+CREATE FUNCTION move_catalogue_cells() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$ BEGIN
+    PERFORM pg_advisory_xact_lock(73822924);
+    MERGE INTO catalogue_map_cell m
+        USING (SELECT level, cx, cy, catalogue, type, sum(cards) AS cards, sum(lon) AS sum_lon, sum(lat) AS sum_lat FROM (
+                SELECT l.level, floor((public.ST_X(c.point) + 180) / (360.0 / (4 << l.level)))::integer AS cx, floor((public.ST_Y(c.point) + 90) / (360.0 / (4 << l.level)))::integer AS cy,
+                    c.catalogue, c.type, c.cards, c.cards * public.ST_X(c.point) AS lon, c.cards * public.ST_Y(c.point) AS lat
+                FROM (VALUES (OLD.point, OLD.catalogue, OLD.type, -1), (NEW.point, NEW.catalogue, NEW.type, 1)) c(point, catalogue, type, cards)
+                    CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
+                WHERE c.point IS NOT NULL) x
+            GROUP BY 1, 2, 3, 4, 5) d
+        ON m.level = d.level AND m.cx = d.cx AND m.cy = d.cy AND m.catalogue = d.catalogue AND m.type = d.type
+        WHEN MATCHED AND m.cards + d.cards = 0 THEN DELETE
+        WHEN MATCHED THEN UPDATE SET cards = m.cards + d.cards, sum_lon = m.sum_lon + d.sum_lon, sum_lat = m.sum_lat + d.sum_lat
+        WHEN NOT MATCHED AND d.cards <> 0 THEN INSERT (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat) VALUES (d.level, d.cx, d.cy, d.catalogue, d.type, d.cards, d.sum_lon, d.sum_lat);
+    RETURN NULL;
+END $$;
 CREATE TRIGGER catalogue_cells_inserted AFTER INSERT ON catalogue_card REFERENCING NEW TABLE AS new_cards FOR EACH STATEMENT EXECUTE FUNCTION count_catalogue_cells();
-CREATE TRIGGER catalogue_cells_updated AFTER UPDATE ON catalogue_card REFERENCING OLD TABLE AS old_cards NEW TABLE AS new_cards FOR EACH STATEMENT EXECUTE FUNCTION count_catalogue_cells();
+CREATE CONSTRAINT TRIGGER catalogue_cells_moved AFTER UPDATE OF point, type, catalogue ON catalogue_card DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN ((OLD.point IS NOT NULL OR NEW.point IS NOT NULL) AND (OLD.point::bytea IS DISTINCT FROM NEW.point::bytea OR OLD.type IS DISTINCT FROM NEW.type OR OLD.catalogue IS DISTINCT FROM NEW.catalogue))
+    EXECUTE FUNCTION move_catalogue_cells();
 CREATE TRIGGER catalogue_cells_deleted AFTER DELETE ON catalogue_card REFERENCING OLD TABLE AS old_cards FOR EACH STATEMENT EXECUTE FUNCTION count_catalogue_cells();
 CREATE FUNCTION clear_catalogue_cells() RETURNS trigger
     LANGUAGE plpgsql

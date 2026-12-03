@@ -563,6 +563,18 @@ pub async fn drop_catalogue(
     progress: impl FnMut(u64),
 ) -> Result<u64> {
     let dropped = sweep(pool, catalogue, None, progress).await?;
+    // Its map cells: the sweep's removals leave none, and this deletes any a count that drifted
+    // left behind; under the cells' lock, as every cell writer.
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(crate::locks::MAP_CELLS)
+        .execute(&mut *tx)
+        .await?;
+    sqlx::query("DELETE FROM catalogue_map_cell WHERE catalogue=$1")
+        .bind(catalogue.name())
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
     if catalogue == Catalogue::Osm {
         // What the OSM catalogue's updates recorded goes with it, the aliases its successors
         // made released first (their links answer for themselves again).

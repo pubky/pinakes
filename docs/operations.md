@@ -2009,7 +2009,10 @@ under way, or at its next step (MusicBrainz: within the hour when idle); a full 
 is the one asked for, and its end, or its abandonment, clears the request. The command says when no process holds the
 catalogue.
 
-`scripts/lock-waits` names these locks `catalogue <name>` and `large catalogue import`.
+`scripts/lock-waits` names these locks `catalogue <name>` and `large catalogue import`. A write of
+cards with points (an insert, a removal, a moved point) also takes `map cells` until it commits, so
+importers update the map's per-cell counts (`catalogue_map_cell`) one after the other; a full
+import's stamp of unchanged cards takes no lock, and a cell left with no card is deleted.
 `catalogue drop tranco` also deletes Tranco's site list (`catalogue_site`).
 
 ### Run an import
