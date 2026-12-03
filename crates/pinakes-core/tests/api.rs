@@ -4345,16 +4345,17 @@ async fn host_and_category_facets_count_what_their_filters_take(pool: PgPool) {
 /// the same name.
 #[sqlx::test(migrations = "../../migrations")]
 async fn host_facet_names_each_host_once(pool: PgPool) {
-    let links: [(&str, &str); 9] = [
+    let links: [(&str, &str); 10] = [
         ("https://x.com/jack/status/20", "x.com"),
         ("https://www.netflix.com/title/80057281", "www.netflix.com"),
         ("https://www.privacyguides.org/en/", "www.privacyguides.org"),
         ("https://www.tie.example.org/a", "Zeta"),
         ("https://www.tie.example.org/b", "Alpha"),
         ("https://www.tie.example.org/c", "www.tie.example.org"),
-        ("https://www.tie.example.org/d", "TIE.example.org"),
+        ("https://www.tie.example.org/d", "tie.example.org"),
         ("https://most.example.net/a", "Most"),
         ("https://most.example.net/b", "Most"),
+        ("https://cased.example.com/a", "Cased.Example.com"),
     ];
     let more = [("https://most.example.net/c", "Less")];
     for (i, (uri, site)) in links.iter().chain(&more).enumerate() {
@@ -4379,6 +4380,7 @@ async fn host_facet_names_each_host_once(pool: PgPool) {
         json!([
             {"host":"www.tie.example.org","site":"Alpha","count":4},
             {"host":"most.example.net","site":"Most","count":3},
+            {"host":"cased.example.com","site":"Cased.Example.com","count":1},
             {"host":"www.netflix.com","site":"Netflix","count":1},
             {"host":"www.privacyguides.org","site":"privacyguides.org","count":1},
             {"host":"x.com","site":"X","count":1}
