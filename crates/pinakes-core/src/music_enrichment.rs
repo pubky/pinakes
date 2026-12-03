@@ -56,7 +56,7 @@ use crate::{
 use serde_json::Value;
 
 /// The licence of Wikipedia's text.
-const WIKIPEDIA_LICENSE: (&str, &str) = (
+pub(crate) const WIKIPEDIA_LICENSE: (&str, &str) = (
     "CC-BY-SA-4.0",
     "https://creativecommons.org/licenses/by-sa/4.0/",
 );
