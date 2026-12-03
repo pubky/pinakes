@@ -11,9 +11,12 @@ updates:
       # Exact on purpose (crates/pinakes-core/Cargo.toml says why): moved by hand.
       - dependency-name: tzf-rs
       - dependency-name: pubky-social-specs
-      # Links sqlite3 through the libsqlite3-sys sqlx also locks: no newer minor release resolves
-      # while sqlx is 0.8 (crates/pinakes-core/Cargo.toml).
+      # rusqlite links sqlite3 through the libsqlite3-sys sqlx also locks: no newer minor release
+      # resolves while sqlx is 0.8. sqlx 0.9 needs code changes across pinakes-core, so neither
+      # arrives in the weekly group (crates/pinakes-core/Cargo.toml).
       - dependency-name: rusqlite
+        update-types: [version-update:semver-minor]
+      - dependency-name: sqlx
         update-types: [version-update:semver-minor]
     groups:
       # scraper and the parser and tree it is built on (resolver/html.rs feeds html5ever's parser

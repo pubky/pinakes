@@ -520,7 +520,9 @@ class SupplyChain(unittest.TestCase):
         ignored = {i['dependency-name']: i.get('update-types') for i in cargo['ignore']}
         self.assertEqual(ignored, {'pubky-social-specs': None, 'tzf-rs': None,
                                    # One sqlite3 link: rusqlite's minor releases wait for sqlx 0.9.
-                                   'rusqlite': ['version-update:semver-minor']})
+                                   'rusqlite': ['version-update:semver-minor'],
+                                   # sqlx 0.9 needs code changes: moved by hand, rusqlite after it.
+                                   'sqlx': ['version-update:semver-minor']})
         # scraper and its parser and tree move together, in a group of their own (the first group
         # a crate matches is its group), for every kind of release.
         groups = list(cargo['groups'].items())
@@ -552,30 +554,47 @@ class SupplyChain(unittest.TestCase):
         self.assertEqual(sorted(exact), ['pubky-social-specs', 'tzf-rs'])
 
     def test_dependencies_are_checked_against_advisories_licences_and_sources(self):
-        # The required job runs scripts/ci/check, which runs cargo-deny over the whole locked graph.
-        self.assertIn('scripts/ci/check', steps(workflow()['jobs']['quality']).splitlines())
-        s = (ROOT / 'scripts/ci/check').read_text()
-        self.assertRegex(s, r'(?m)^fetch https://github\.com/EmbarkStudios/cargo-deny/releases/download/'
-                            r'(\d+\.\d+\.\d+)/cargo-deny-\1-x86_64-unknown-linux-musl\.tar\.gz \\\n'
-                            r'  [0-9a-f]{64} cargo-deny\.tar\.gz$')
+        # The required job runs scripts/ci/deny as its own step after the tests and the mock e2e, so
+        # a newly published advisory cannot hide their results.
+        quality = workflow()['jobs']['quality']
+        deny_step = step_index(quality, lambda st: st.get('run') == 'scripts/ci/deny', 'running scripts/ci/deny')
+        e2e_step = step_index(quality, lambda st: st.get('run') == 'scripts/e2e --mock', 'running the mock e2e')
+        test_step = step_index(quality, lambda st: st.get('run') == 'scripts/test', 'running scripts/test')
+        self.assertEqual(deny_step, len(quality['steps']) - 1)
+        self.assertLess(max(test_step, e2e_step), deny_step)
+        self.assertEqual(set(quality['steps'][deny_step]), {'name', 'run'})
+        self.assertNotIn('cargo-deny', (ROOT / 'scripts/ci/check').read_text())
+        self.assertIn('scripts/ci/deny', re.search(r'(?ms)^shell_scripts=\(.*?\)$', (ROOT / 'scripts/ci/check').read_text()).group(0))
+        s = (ROOT / 'scripts/ci/deny').read_text()
+        self.assertTrue(os.access(ROOT / 'scripts/ci/deny', os.X_OK))
+        self.assertIn('set -euo pipefail', s)
+        url = (r'(?m)^  https://github\.com/EmbarkStudios/cargo-deny/releases/download/(\d+\.\d+\.\d+)/'
+               r'cargo-deny-\1-x86_64-unknown-linux-musl\.tar\.gz \\$')
+        self.assertRegex(s, url)
+        version = re.search(url, s).group(1)
+        self.assertRegex(s, r"(?m)^printf '%s  %s\\n' [0-9a-f]{64} \"\$ci_tools/cargo-deny\.tar\.gz\" \| sha256sum --check$")
+        self.assertIn(f'cargo-deny-{version}-x86_64-unknown-linux-musl/cargo-deny', s)
         # Every check, on the lock file as committed, as the script's last command; nothing turned
-        # down to a warning.
-        self.assertEqual(re.findall(r'(?m)^.*cargo-deny .*$', s), ['cargo-deny --locked check'])
-        self.assertEqual(s.rstrip().splitlines()[-1], 'cargo-deny --locked check')
-        self.assertNotRegex(s, r'(?m)^\s*exit\b')
+        # down to a warning, and no inclusion graphs around the findings.
+        run = '"$ci_tools/cargo-deny" --locked check --hide-inclusion-graph'
+        self.assertEqual(re.findall(r'(?m)^.*cargo-deny" .*$', s), [run])
+        self.assertEqual(s.rstrip().splitlines()[-1], run)
+        self.assertNotRegex(s, r'(?m)^\s*exit\b|\|\|')
         deny = tomllib.loads((ROOT / 'deny.toml').read_text())
-        # The whole graph, against the RustSec database.
-        self.assertNotIn('graph', deny)
+        # The whole graph (no [graph] filter), against the RustSec database, with no setting beyond
+        # these: no other advisory database, unmaintained and unsound at their default (refused), no
+        # licence clarified or private crate skipped, no git source or organisation allowed.
+        self.assertEqual(set(deny), {'advisories', 'licenses', 'bans', 'sources'})
+        self.assertEqual(set(deny['advisories']), {'yanked', 'ignore'})
         self.assertEqual(deny['advisories']['yanked'], 'deny')
-        for key in ['unmaintained', 'unsound', 'db-urls']:
-            self.assertNotIn(key, deny['advisories'])
         for ignored in deny['advisories']['ignore']:
+            self.assertEqual(set(ignored), {'id', 'reason'})
             self.assertRegex(ignored['id'], r'^RUSTSEC-\d{4}-\d{4}$')
             self.assertTrue(ignored['reason'].strip(), ignored['id'])
-        self.assertEqual(deny['bans']['multiple-versions'], 'warn')
-        self.assertEqual((deny['sources']['unknown-registry'], deny['sources']['unknown-git']), ('deny', 'deny'))
-        self.assertEqual(deny['sources']['allow-registry'], ['https://github.com/rust-lang/crates.io-index'])
-        self.assertNotIn('allow-git', deny['sources'])
+        self.assertEqual(deny['bans'], {'multiple-versions': 'warn'})
+        self.assertEqual(deny['sources'], {'unknown-registry': 'deny', 'unknown-git': 'deny',
+                                           'allow-registry': ['https://github.com/rust-lang/crates.io-index']})
+        self.assertEqual(set(deny['licenses']), {'allow', 'exceptions'})
         # The licences today's crates need; any other only for a named crate, with its comment.
         self.assertEqual(deny['licenses']['allow'],
                          ['Apache-2.0', 'BSD-3-Clause', 'CC0-1.0', 'ISC', 'MIT', 'Unicode-3.0', 'Zlib'])

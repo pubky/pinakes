@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# The locked crate graph against deny.toml with cargo-deny: RustSec advisories (read from the live
+# database), yanked versions, licences and sources. A pinned upstream release binary, downloaded
+# into a task/runner-local directory.
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+ci_tools="${PINAKES_CI_TOOLS:-${RUNNER_TEMP:?set RUNNER_TEMP or PINAKES_CI_TOOLS}/pinakes-ci-tools}"
+mkdir -p "$ci_tools"
+ci_tools=$(cd "$ci_tools" && pwd)
+curl --fail --silent --show-error --location \
+  https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz \
+  -o "$ci_tools/cargo-deny.tar.gz"
+printf '%s  %s\n' f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c "$ci_tools/cargo-deny.tar.gz" | sha256sum --check
+tar -xzf "$ci_tools/cargo-deny.tar.gz" -C "$ci_tools" --strip-components=1 cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny
+# Without each crate's inclusion graph: the duplicate-version warnings would bury a failure.
+"$ci_tools/cargo-deny" --locked check --hide-inclusion-graph
