@@ -135,7 +135,7 @@ A second workflow, [PostgreSQL versions](../.github/workflows/postgres-versions.
 on PostgreSQL 17` and `... 18`; `setup-postgres` takes the major from `PINAKES_POSTGRES`). It runs
 every Monday, by hand (`workflow_dispatch`), and on pull requests that change `migrations/`, its
 own file or `scripts/ci/setup-postgres`. It is not a required check: a change that breaks 17 or 18
-outside `migrations/` shows up in the weekly run.
+outside `migrations/` shows up in the weekly run, so check its latest run before tagging a release.
 
 `scripts/ci/container-smoke` starts the release daemon and checks that `/v1/info` and
 `/v1/search?limit=1` answer, the ODbL dump downloads, the process runs as UID 10001, the health

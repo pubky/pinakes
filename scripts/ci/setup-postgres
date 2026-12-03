@@ -77,7 +77,10 @@ END $$;
 SELECT version(), postgis_lib_version();
 SQL
 # The server that answers is the major version asked for.
-[[ "$("/usr/lib/postgresql/$major/bin/psql" -XAt -p 55432 -U pinakes_ci -d postgres \
-  -c 'SHOW server_version_num')" == "$major"[0-9][0-9][0-9][0-9] ]]
+server=$("/usr/lib/postgresql/$major/bin/psql" -XAt -p 55432 -U pinakes_ci -d postgres -c 'SHOW server_version_num')
+if [[ "$server" != "$major"[0-9][0-9][0-9][0-9] ]]; then
+  echo "::error::PostgreSQL $major was asked for; server_version_num is $server"
+  exit 1
+fi
 # Use the matching client tools, even when the runner has other PG majors installed.
 printf '%s\n' "/usr/lib/postgresql/$major/bin" >> "$GITHUB_PATH"

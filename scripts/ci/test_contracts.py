@@ -158,7 +158,8 @@ class Quality(unittest.TestCase):
 
     def test_real_extension_provisioning(self):
         s = (ROOT / 'scripts/ci/setup-postgres').read_text()
-        for required in ['"postgresql-$major-postgis-3"', '"postgresql-$major"', 'pg_trgm', 'ON_ERROR_STOP=1',
+        for required in ['"postgresql-$major-postgis-3"', '"postgresql-$major"', '"postgresql-client-$major"',
+                         '"postgresql-contrib-$major"', 'pg_trgm', 'ON_ERROR_STOP=1',
                          'SHOW server_version_num', '"/usr/lib/postgresql/$major/bin"']:
             self.assertIn(required, s)
         # Every server and client path follows the one major: none is written out.
@@ -287,7 +288,8 @@ class PostgresVersions(unittest.TestCase):
         ci = workflow()
         self.assertEqual(set(w['on']), {'schedule', 'workflow_dispatch', 'pull_request'})
         self.assertEqual(len(w['on']['schedule']), 1)
-        self.assertIn('migrations/**', w['on']['pull_request']['paths'])
+        self.assertEqual(w['on']['pull_request']['paths'], [
+            'migrations/**', '.github/workflows/postgres-versions.yml', 'scripts/ci/setup-postgres'])
         self.assertEqual(w['permissions'], {'contents': 'read'})
         self.assertNotIn('pull_request_target', w['on'])
         self.assertNotIn('continue-on-error', str(w))
@@ -305,6 +307,12 @@ class PostgresVersions(unittest.TestCase):
         setup = job['steps'][step_index(job, lambda st: st.get('run') == 'scripts/ci/setup-postgres',
                                         'provisioning PostgreSQL')]
         self.assertEqual(setup['env'], {'PINAKES_POSTGRES': '${{ matrix.postgres }}'})
+        # ci.yml keeps the default (16) in every job that provisions a database.
+        self.assertNotIn('PINAKES_POSTGRES', (ROOT / '.github/workflows/ci.yml').read_text())
+        # Reads the required gate's build cache, never writes one from a pull request.
+        cache = next(st for st in job['steps'] if st.get('uses', '').startswith('Swatinem/rust-cache@'))
+        self.assertEqual(cache['with'], {'shared-key': 'quality', 'save-if': 'false'})
+        self.assertNotIn('shared-key', str(ci['jobs']['quality']))
         quality = ci['jobs']['quality']
         for command in ['scripts/test', 'scripts/e2e --mock']:
             self.assertIn(command, steps(job).splitlines())
