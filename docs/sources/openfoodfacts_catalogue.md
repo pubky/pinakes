@@ -18,6 +18,7 @@ services that key it.
 | Card type | `Product` |
 | Keys | `gtin:…`, `url:…` |
 | Credit | `from: "openfoodfacts"`; a link built from a card and a search row of a card carry the database's credit (ODbL) |
+| Licence | The database is ODbL 1.0: a link built from a card and a search row of a card carry `© Open Food Facts contributors, ODbL 1.0` |
 | Switch | `[catalogues.openfoodfacts] enabled`, on by default |
 
 ## What it reads

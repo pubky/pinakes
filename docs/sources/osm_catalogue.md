@@ -17,6 +17,7 @@ link is read from its card instead of Nominatim.
 | Card types | The category's type (`data/type-mappings.json`, `osm`: `amenity/restaurant` is `Restaurant`), else `Place` |
 | Keys | `osm:<type>/<id>` and the card's own link's `url:` key |
 | Credit | `© OpenStreetMap contributors (ODbL)` (`attribution`) on every card; the card's link is `https://www.openstreetmap.org/<type>/<id>`; the places are in the [ODbL dump](../operations.md#odbl-dump) |
+| Licence | ODbL 1.0: every card carries `© OpenStreetMap contributors (ODbL)`, and the places are offered in the [ODbL dump](../operations.md#odbl-dump) |
 | Switch | `[catalogues.osm] enabled`, on by default |
 
 ## What it reads
