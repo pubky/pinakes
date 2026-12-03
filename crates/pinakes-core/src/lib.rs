@@ -24,6 +24,7 @@ pub mod hubs;
 pub(crate) mod identity;
 pub mod ingest;
 pub mod kinds;
+pub mod lei;
 pub mod links;
 pub mod locks;
 pub mod lookups;

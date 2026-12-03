@@ -1446,10 +1446,10 @@ $$;
 -- `catalogue` column checks it with this.
 CREATE FUNCTION is_catalogue(name text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
-    AS $$ SELECT name IN ('wikidata', 'musicbrainz', 'osm', 'openalex', 'podcastindex', 'tranco', 'software') $$;
+    AS $$ SELECT name IN ('wikidata', 'musicbrainz', 'osm', 'openalex', 'podcastindex', 'tranco', 'software', 'gleif') $$;
 
 -- One item a catalogue import holds (`catalogue`): Wikidata, MusicBrainz, OpenStreetMap, OpenAlex,
--- Podcast Index, Tranco or software packages. The catalogue's importer is its only writer; the
+-- Podcast Index, Tranco, software packages or GLEIF. The catalogue's importer is its only writer; the
 -- fetch queue, the refresh times and the change journal never touch these rows. `source` is the
 -- sub-source (`crates.io`, `f-droid`, `flathub` for software; the catalogue's name otherwise).
 -- `uri` is the item's canonical link, normalized as a referenced link is (`model::identity`);
@@ -1504,6 +1504,7 @@ CREATE INDEX catalogue_card_point_openalex_idx ON catalogue_card USING gist (poi
 CREATE INDEX catalogue_card_point_podcastindex_idx ON catalogue_card USING gist (point) WHERE catalogue = 'podcastindex';
 CREATE INDEX catalogue_card_point_tranco_idx ON catalogue_card USING gist (point) WHERE catalogue = 'tranco';
 CREATE INDEX catalogue_card_point_software_idx ON catalogue_card USING gist (point) WHERE catalogue = 'software';
+CREATE INDEX catalogue_card_point_gleif_idx ON catalogue_card USING gist (point) WHERE catalogue = 'gleif';
 CREATE INDEX catalogue_card_related_uris_idx ON catalogue_card USING gin (related_uris);
 CREATE INDEX catalogue_card_type_fame_idx ON catalogue_card USING btree (catalogue, type, fame DESC, id);
 CREATE INDEX catalogue_card_uri_idx ON catalogue_card USING btree (uri);
@@ -1609,6 +1610,7 @@ CREATE INDEX catalogue_card_geography_openalex_idx ON catalogue_card USING gist 
 CREATE INDEX catalogue_card_geography_podcastindex_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'podcastindex';
 CREATE INDEX catalogue_card_geography_tranco_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'tranco';
 CREATE INDEX catalogue_card_geography_software_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'software';
+CREATE INDEX catalogue_card_geography_gleif_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'gleif';
 CREATE INDEX catalogue_card_host_idx ON catalogue_card USING btree (catalogue, catalogue_card_host(uri), fame DESC, id);
 -- Catalogue cards with a point, counted per map cell and type at five levels (cells of
 -- 360/2^(level+2) degrees: zooms 4, 6, 8, 10 and 12 of `GET /v1/map/clusters`), with the sums of their
