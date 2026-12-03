@@ -302,15 +302,16 @@ async fn a_tmdb_movie_gets_its_wikidata_key_and_wikipedia_editions() {
     assert!(!sites(&found).contains(&"TMDB"), "never the card's own service");
 }
 
-/// An item that names two IMDb IDs is not either title's: no Q-id key, and its Wikipedia
-/// editions join nothing (no key, not the IMDb ID's either).
+/// An item that names two TMDB movie IDs is not either title's: the TMDB link gets no Q-id key,
+/// and its Wikipedia editions join nothing (no key, not the IMDb ID's either, which still keys
+/// the service links).
 #[tokio::test]
-async fn an_item_with_two_imdb_ids_keys_no_edition() {
+async fn an_item_with_two_tmdb_ids_keys_no_edition() {
     let mut item: serde_json::Value =
         serde_json::from_slice(&read("films", "wikidata-q83495.json.gz")).unwrap();
-    let mut second = item["entities"]["Q83495"]["claims"]["P345"][0].clone();
-    second["mainsnak"]["datavalue"]["value"] = "tt0234215".into();
-    item["entities"]["Q83495"]["claims"]["P345"]
+    let mut second = item["entities"]["Q83495"]["claims"]["P4947"][0].clone();
+    second["mainsnak"]["datavalue"]["value"] = "604".into();
+    item["entities"]["Q83495"]["claims"]["P4947"]
         .as_array_mut()
         .unwrap()
         .push(second);
@@ -323,11 +324,7 @@ async fn an_item_with_two_imdb_ids_keys_no_edition() {
         .lookup(&cx, &subject("https://www.themoviedb.org/movie/603", None, None))
         .await
         .unwrap();
-    assert!(
-        !keys(&found).iter().any(|k| k.starts_with("wikidata:")),
-        "{:?}",
-        keys(&found)
-    );
+    assert_eq!(keys(&found), ["imdb:tt0133093"]);
     let editions: Vec<_> = found
         .links
         .iter()
@@ -335,4 +332,9 @@ async fn an_item_with_two_imdb_ids_keys_no_edition() {
         .collect();
     assert!(!editions.is_empty());
     assert!(editions.iter().all(|l| l.key.is_none()));
+    assert!(found
+        .links
+        .iter()
+        .filter(|l| !l.site.starts_with("Wikipedia ("))
+        .all(|l| l.key.as_deref() == Some("imdb:tt0133093")));
 }
