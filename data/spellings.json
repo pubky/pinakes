@@ -595,6 +595,7 @@
     {"link":"https://arxiv.org/abs/hep-th/9901001","root":"https://arxiv.org/abs/hep-th/9901001","basis":null,"rule":"none"},
     {"link":"https://export.arxiv.org/abs/1304.1068v2#S1","root":"https://arxiv.org/abs/1304.1068v2","basis":"service","rule":"arxiv"},
     {"link":"https://arxiv.org/abs/1304.1068v2","root":"https://arxiv.org/abs/1304.1068v2","basis":null,"rule":"none"},
+    {"link":"https://arxiv.org/pdf/1207.7214?utm_source=x","root":"https://arxiv.org/abs/1207.7214","basis":"service","rule":"arxiv"},
     {"link":"https://arxiv.org/abs/1207.7214?context=hep-ex","root":"https://arxiv.org/abs/1207.7214?context=hep-ex","basis":null,"rule":"none"},
     {"link":"https://www.alphaxiv.org/abs/1207.7214","root":"https://www.alphaxiv.org/abs/1207.7214","basis":null,"rule":"none"},
     {"link":"https://arxiv.org/html/1207.7214v2.pdf","root":"https://arxiv.org/html/1207.7214v2.pdf","basis":null,"rule":"none"},

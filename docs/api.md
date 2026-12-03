@@ -1797,8 +1797,8 @@ Aliases follow these rules:
 - **arXiv papers**: an `abs`, `pdf` or `html` link of a paper on `arxiv.org`, `www.arxiv.org` or
   `export.arxiv.org`, over http or https (`/{kind}/{id}`, with or without a version `v{n}`, a
   PDF's `.pdf` or a trailing slash), is an alias of its abstract page,
-  `https://arxiv.org/abs/{id}` or `https://arxiv.org/abs/{id}v{n}`: the version stays. A link with
-  a query is not folded, nor an alphaXiv page (a group member by its `arxiv:` key).
+  `https://arxiv.org/abs/{id}` or `https://arxiv.org/abs/{id}v{n}`: the version stays. Tracking
+  parameters are dropped first; a link with any other query is not folded, nor an alphaXiv page (a group member by its `arxiv:` key).
 - **Homeserver gateway links**: `https://{homeserver}/pub/{path}?pubky-host={owner}`, a Pubky
   object as a browser reads it from a homeserver, is an alias of `pubky://{owner}/pub/{path}`, on
   any host and port ([Pubky apps](pubky-apps.md#gateway-links)).

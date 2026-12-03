@@ -97,8 +97,6 @@ pub fn isbn_of_page(uri: &str) -> Option<String> {
         .ok()?;
     isbn(&format!("isbn:{number}"))
 }
-/// A DOI's page on the DOI proxy, `https://doi.org/{DOI}`: an alias of the `doi:` card. A `%`,
-/// `?` or `#` in the DOI is percent-encoded, so the page's path reads back as the DOI ([`doi`]).
 /// An arXiv id without its version: `2101.00001` (new style) or `hep-th/9901001` (old style). A
 /// trailing `.pdf` and a version (`v2`) are dropped.
 pub fn arxiv_id(value: &str) -> Option<String> {
@@ -127,9 +125,11 @@ pub fn arxiv_id(value: &str) -> Option<String> {
 /// (`/{kind}/{id}`, `{id}v{n}`, a PDF's `.pdf`, a trailing slash) on `arxiv.org`, `www.arxiv.org`
 /// or `export.arxiv.org`, over http or https, is `https://arxiv.org/abs/{id}` or
 /// `https://arxiv.org/abs/{id}v{n}`: the same paper (that version of it) in another format. A link
-/// with a query is none (the alias rule `arxiv`).
+/// with a query other than tracking parameters is none (the alias rule `arxiv`).
 pub fn arxiv_page(uri: &str) -> Option<String> {
-    let url = url::Url::parse(uri).ok()?;
+    // Tracking parameters go first (`alias::untracked`), as for every rule; any other query stays.
+    let url =
+        url::Url::parse(&crate::alias::untracked(uri).unwrap_or_else(|| uri.to_owned())).ok()?;
     if !matches!(url.scheme(), "https" | "http")
         || !matches!(
             url.host_str()?,
@@ -159,6 +159,8 @@ pub fn arxiv_page(uri: &str) -> Option<String> {
     (rest.starts_with(id.as_str()) && versioned).then(|| format!("https://arxiv.org/abs/{rest}"))
 }
 
+/// A DOI's page on the DOI proxy, `https://doi.org/{DOI}`: an alias of the `doi:` card. A `%`,
+/// `?` or `#` in the DOI is percent-encoded, so the page's path reads back as the DOI ([`doi`]).
 pub fn doi_page(number: &str) -> String {
     let path = number
         .replace('%', "%25")

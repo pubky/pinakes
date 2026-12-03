@@ -55,7 +55,7 @@ On an arXiv paper:
 3. When the journal's publisher names this paper as its preprint (below), the card also gets the key
    `doi:{journal DOI}`.
 4. Facts from the same record: `authors` (the first 10 creators in the record's order, `Given
-   Family`, joined with `, `, at most 512 bytes), `author_count` (all of them) and `published` (the
+   Family` when the record has both parts, else its `name`, joined with `, `, at most 512 bytes), `author_count` (all of them) and `published` (the
    day the first version was submitted, `YYYY-MM-DD`, else the record's publication year).
 5. While the card holds `published`, the paper's web card (its abstract page, typed `WebPage`,
    `Article` or `CreativeWork`) is a `ScholarlyArticle`. Its name and abstract stay the page's own.
@@ -88,9 +88,11 @@ an `arxiv:` key, from this run or an earlier one.
    not know (404) gives nothing, and so does an answer longer than 1 MiB (a collaboration paper
    with thousands of authors) or for another DOI: OpenAlex files many arXiv
    preprints under their journal version, which is not the preprint's own work.
-2. The answer must name the same DOI and an OpenAlex work ID (`W{n}`). The card gets the key
+2. The answer must name the same DOI and an OpenAlex work ID (`W{n}`). A DOI card gets the key
    `openalex:W{n}` (an OpenAlex catalogue card of the work usually carries the same key; when the
-   two name different works, the clash keeps them apart) and the work's
+   two name different works, the clash keeps them apart). An arXiv paper gets no `openalex:` key:
+   OpenAlex may keep a preprint and its journal version as two works, and two such keys would split
+   the group the confirmed `doi:` key joins and the work's
    `openalex.org/W{n}` page as a link.
 3. Facts: `authors` (the first 10 authors in the work's order, joined with `, `, at most 512
    bytes), `author_count` (all of them), `venue` (the source of its primary location), `year`,
@@ -117,7 +119,7 @@ OpenAlex's data is CC0: nothing is credited.
 | `doi:{DOI}` | `datacite` | It is the card's own DOI, or the journal DOI of an arXiv paper whose publisher names the paper |
 | `arxiv:{id}` | `datacite` | It is the card's own arXiv ID, or the ID of a journal article's preprint whose publisher names the preprint |
 | `pmid:{n}`, `pmcid:PMC{n}` | `ncbi` | The ID Converter's record is for the card's DOI |
-| `openalex:W{n}` | `openalex` | OpenAlex's record is for the card's DOI |
+| `openalex:W{n}` | `openalex` | OpenAlex's record is for the DOI card's DOI (never on an arXiv paper) |
 
 Each key names one object, so a [group](../api.md#groups) holds at most one value of each. The
 journal article and its preprint therefore join one group only when the publisher names the preprint.

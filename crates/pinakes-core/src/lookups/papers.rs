@@ -922,9 +922,11 @@ pub mod also_on {
                     .collect();
                 // The card is read again now when the type it would take changed.
                 found.reread = subject.doc.as_ref().is_some_and(|doc| {
-                    let mut after = doc.clone();
-                    self.fill_card(&found.facts, &mut after);
-                    after.type_name != doc.type_name
+                    doc.status == crate::model::Status::Ok && {
+                        let mut after = doc.clone();
+                        self.fill_card(&found.facts, &mut after);
+                        after.type_name != doc.type_name
+                    }
                 });
                 return Ok(with_retry(found, retry));
             }
@@ -1096,7 +1098,12 @@ pub mod also_on {
                 return Ok(also_on::Found::default());
             };
             let mut found = crate::lookups::Found::default();
-            found.push_key(papers::openalex_key(&work.id));
+            // An arXiv paper takes no `openalex:` key: OpenAlex may keep the preprint and its
+            // journal version as two works, and a key of each on two cards that DataCite's
+            // confirmed `doi:` key joins would split them (`openalex` holds one object a group).
+            if !arxiv {
+                found.push_key(papers::openalex_key(&work.id));
+            }
             for link in work.links {
                 found.push_link(link);
             }
@@ -1109,9 +1116,11 @@ pub mod also_on {
                 .collect();
             // The card is read again now when the type it would take changed.
             found.reread = subject.doc.as_ref().is_some_and(|doc| {
-                let mut after = doc.clone();
-                self.fill_card(&found.facts, &mut after);
-                after.type_name != doc.type_name
+                doc.status == crate::model::Status::Ok && {
+                    let mut after = doc.clone();
+                    self.fill_card(&found.facts, &mut after);
+                    after.type_name != doc.type_name
+                }
             });
             Ok(found)
         }
@@ -1206,7 +1215,10 @@ pub mod also_on {
                 .lookup(&cx, &at("https://arxiv.org/html/2607.12428v1"))
                 .await
                 .unwrap();
-            assert_eq!(keys(&preprint), ["openalex:W7168425616"]);
+            assert!(keys(&preprint).is_empty());
+            assert!(
+                sites(&preprint).contains(&"OpenAlex https://openalex.org/W7168425616".to_owned())
+            );
             assert!(preprint
                 .facts
                 .contains(&also_on::Fact::new("work_type", "preprint")));
@@ -1456,6 +1468,7 @@ pub mod also_on {
             ]) {
                 papers::arxiv_from_uri(&s);
                 papers::arxiv_id(&s);
+                crate::links::arxiv_page(&s);
             }
             for (status, raw) in fixture::malformed_answers() {
                 let _ = papers::parse_unpaywall(status, raw, "10.1000/x");
