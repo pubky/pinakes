@@ -407,15 +407,45 @@ impl Source for Films {
             });
         }
         if let Some(item) = &item {
-            // The Q-id is a fact: a link reaches the item one way only (the IMDb ID joins).
             found.facts.push(Fact::new("wikidata", item.qid.as_str()));
             found
                 .facts
                 .extend(title_type(item).map(|t| Fact::new("title_type", t)));
             found.links = media::links(item, WIKIDATA);
+            // The item is the title's own when the ID it was found by is its only one of that
+            // kind (an item with two IMDb IDs is not either title's): its Q-id is a key too,
+            // which joins the title's Wikidata and Wikipedia links.
+            let (property, value) = match &film {
+                Film::Imdb(_) | Film::Tvmaze(_) => ("P345", tt.clone().unwrap_or_default()),
+                other => property_of(other),
+            };
+            let own = wikidata::only_value(item, property, &value);
+            if let Some(key) = crate::hubs::key::wikidata(&item.qid).filter(|_| own) {
+                found.keys.push(Key {
+                    key,
+                    via: "wikidata".into(),
+                });
+            }
         }
+        // The item's Wikipedia editions, the major languages first, as on a Wikipedia card: last,
+        // after every service's link (the per-source link cap cuts editions, never a service),
+        // keyed by the item when it is the title's own, else by nothing.
+        let own = found.keys.iter().any(|k| k.key.starts_with("wikidata:"));
+        let editions: Vec<Link> = item
+            .as_ref()
+            .map(|item| crate::wikipedia::editions(item, None))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut l| {
+                if !own {
+                    l.key = None;
+                }
+                l
+            })
+            .collect();
         let Some(tt) = tt else {
             found.links.retain(|l| l.site != site(&film));
+            found.links.extend(editions);
             return deferred.finish(found);
         };
         // A link's own service is the card itself.
@@ -436,6 +466,7 @@ impl Source for Films {
         // Every link is the title's, reached through its IMDb ID: a tagged one joins by it.
         let key = format!("imdb:{tt}");
         found.links = found.links.into_iter().map(|l| l.keyed(&key)).collect();
+        found.links.extend(editions);
         deferred.finish(found)
     }
 }
