@@ -126,7 +126,9 @@ async fn gleif_imports_and_updates_from_delta_files(pool: PgPool) {
 
     let (uri, name, keys, details, fame) = card(&pool, CREDIT_AGRICOLE).await.unwrap();
     // The gleif source's root: a shared gleif.org link and the card are one.
-    assert_eq!(uri, format!("lei:{CREDIT_AGRICOLE}"));
+    if pinakes_core::test_support::has_sources(&["gleif"]) {
+        assert_eq!(uri, format!("lei:{CREDIT_AGRICOLE}"));
+    }
     assert_eq!(name, "CREDIT AGRICOLE CORPORATE AND INVESTMENT BANK");
     assert!(keys.contains(&format!("lei:{CREDIT_AGRICOLE}")), "{keys:?}");
     let facts = &details["card"]["facts"];
@@ -226,7 +228,11 @@ async fn gleif_imports_and_updates_from_delta_files(pool: PgPool) {
         .unwrap();
     assert_eq!(versions(&pool).await, again);
 
-    // A shared gleif.org link, in any of its spellings, joins its card.
+    // A shared gleif.org link, in any of its spellings, joins its card (the gleif source's
+    // spellings).
+    if !pinakes_core::test_support::has_sources(&["gleif"]) {
+        return;
+    }
     for link in [
         format!("https://www.gleif.org/lei/{CREDIT_AGRICOLE}"),
         format!("lei:{}", CREDIT_AGRICOLE.to_lowercase()),

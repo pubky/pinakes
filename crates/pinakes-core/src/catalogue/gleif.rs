@@ -419,7 +419,12 @@ fn open(
     handle: &tokio::runtime::Handle,
 ) -> Result<csv::Reader<Box<dyn BufRead + Send>>> {
     let at = input.at();
-    csv_of(input.open(client, handle, ARCHIVE_MAX)?, &at)
+    // A local file may be the plain CSV file (5 GB): its own cap; a download is the archive.
+    let max = match input {
+        Input::File(_) => CSV_MAX,
+        Input::Url(_) => ARCHIVE_MAX,
+    };
+    csv_of(input.open(client, handle, max)?, &at)
 }
 /// A file's columns by name, from its header record.
 pub struct Columns(HashMap<String, usize>);
@@ -491,7 +496,7 @@ fn bulk_stopped() -> bool {
 /// A LEI as 20 bytes, for the maps held in memory.
 type Key = [u8; 20];
 fn key(lei: &str) -> Option<Key> {
-    let lei = crate::sources::gleif::lei(lei)?;
+    let lei = crate::lei::lei(lei)?;
     lei.as_bytes().try_into().ok()
 }
 
@@ -620,8 +625,8 @@ pub fn relationship(columns: &Columns, record: &Record) -> Option<Relationship> 
     {
         return None;
     }
-    let child = crate::sources::gleif::lei(&get(RR_START))?;
-    let parent = crate::sources::gleif::lei(&get(RR_END))?;
+    let child = crate::lei::lei(&get(RR_START))?;
+    let parent = crate::lei::lei(&get(RR_END))?;
     let registration = get("Registration.RegistrationStatus");
     let active = get("Relationship.RelationshipStatus") == "ACTIVE"
         && !matches!(registration.as_str(), "ANNULLED" | "DUPLICATE" | "RETIRED")
@@ -777,7 +782,7 @@ pub fn card(columns: &Columns, record: &Record, extra: &Extra) -> Option<Card> {
 }
 /// [`card`] of a record read through `get` (a column's trimmed text, empty when missing).
 fn card_of(get: &dyn Fn(&str) -> String, extra: &Extra) -> Option<Card> {
-    let lei = crate::sources::gleif::lei(&get(col::LEI))?;
+    let lei = crate::lei::lei(&get(col::LEI))?;
     let registration = get(col::STATUS);
     if NOT_AN_ENTITY.contains(&registration.as_str()) {
         return None;
@@ -907,7 +912,7 @@ fn card_of(get: &dyn Fn(&str) -> String, extra: &Extra) -> Option<Card> {
     if !headquarters.is_empty() {
         details.insert("headquarters".into(), Value::Object(headquarters));
     }
-    let associated = crate::sources::gleif::lei(&get("Entity.AssociatedEntity.AssociatedLEI"));
+    let associated = crate::lei::lei(&get("Entity.AssociatedEntity.AssociatedLEI"));
     if let Some(associated) = associated {
         details.insert(
             "associated".into(),
@@ -915,9 +920,7 @@ fn card_of(get: &dyn Fn(&str) -> String, extra: &Extra) -> Option<Card> {
         );
     }
     let successors: Vec<String> = (1..=5)
-        .filter_map(|n| {
-            crate::sources::gleif::lei(&get(&format!("Entity.SuccessorEntity.{n}.SuccessorLEI")))
-        })
+        .filter_map(|n| crate::lei::lei(&get(&format!("Entity.SuccessorEntity.{n}.SuccessorLEI"))))
         .collect();
     if !successors.is_empty() {
         details.insert("successors".into(), json!(successors));
@@ -953,12 +956,23 @@ fn card_of(get: &dyn Fn(&str) -> String, extra: &Extra) -> Option<Card> {
         id("validation_authority_id", validation.0);
         id("validation_authority_entity_id", validation.1);
     }
+    for n in 1..=5 {
+        let at = format!("Registration.OtherValidationAuthorities.OtherValidationAuthority.{n}.");
+        let authority = Some(get(&format!("{at}ValidationAuthorityID")))
+            .filter(|a| !a.is_empty() && a != "RA888888")
+            .unwrap_or_else(|| get(&format!("{at}OtherValidationAuthorityID")));
+        id("other_validation_authority_id", authority);
+        id(
+            "other_validation_authority_entity_id",
+            get(&format!("{at}ValidationAuthorityEntityID")),
+        );
+    }
     for (scheme, values) in &extra.ids {
         for v in values.iter().take(VALUES_CAP) {
             id(scheme, v.clone());
         }
     }
-    if extra.isin_count as usize > ids.get("isin").map_or(0, Vec::len) {
+    if extra.isin_count > 0 {
         details.insert("isin_count".into(), json!(extra.isin_count));
     }
     let has = |scheme: &str| ids.get(scheme).is_some_and(|v| !v.is_empty());
@@ -995,7 +1009,7 @@ fn card_of(get: &dyn Fn(&str) -> String, extra: &Extra) -> Option<Card> {
     Some(Card {
         source: String::new(),
         source_id: lei.clone(),
-        uri: crate::sources::gleif::page(&lei),
+        uri: crate::lei::page(&lei),
         r#type: "Organization".into(),
         name,
         other_names,
@@ -1084,7 +1098,7 @@ fn merged_relations(stored: &Map<String, Value>, update: &Map<String, Value>) ->
 /// A stored card with the relationships a delta names for it (its record did not change). Its
 /// link is the page its root names again (a stored card holds the root `lei:<LEI>`).
 fn with_relations(mut stored: Card, update: &Card) -> Card {
-    stored.uri = crate::sources::gleif::page(&stored.source_id);
+    stored.uri = crate::lei::page(&stored.source_id);
     let extra = merged_relations(&stored.details, &update.details);
     let relations: Map<String, Value> = extra
         .relations
@@ -1145,11 +1159,7 @@ fn record_values(columns: &Columns, record: &Record) -> Map<String, Value> {
 }
 /// The column families a card reads, and those it does not within them.
 const READ_PREFIXES: [&str; 4] = ["LEI", "Entity.", "Registration.", "ConformityFlag"];
-const SKIPPED: [&str; 3] = [
-    "LegalEntityEvents",
-    "OtherAddresses",
-    "OtherValidationAuthorities",
-];
+const SKIPPED: [&str; 2] = ["LegalEntityEvents", "OtherAddresses"];
 
 /// A full import's reading: the relationships and mapping files into memory, then the level 1
 /// file's cards in parts.

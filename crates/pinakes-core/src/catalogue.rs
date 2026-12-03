@@ -581,7 +581,7 @@ pub fn stored_key(key: &str) -> Option<String> {
         // (`join::link_keys`).
         "isrc" => crate::music::isrc(value).map(|isrc| format!("isrc:{isrc}")),
         // A LEI as GLEIF and the `gleif` source write it (upper case, its check digits valid).
-        "lei" => crate::sources::gleif::lei(value).map(|lei| format!("lei:{lei}")),
+        "lei" => crate::lei::lei(value).map(|lei| format!("lei:{lei}")),
         "openalex" => Some(format!("openalex:{}", value.to_ascii_uppercase())),
         "wikidata" => crate::hubs::key::wikidata(&value.to_ascii_uppercase()),
         "mb" => {
