@@ -2797,7 +2797,7 @@ The sources run in this order, each seeing the keys the ones before it found: `s
 `tidal`, `spotify`, `musicbrainz`, `musicbrainz_entity`, `musicbrainz_containment`,
 `performers`, `wikidata`, `discogs`, `deezer`, `spotify_isrc`, `tidal_isrc`, `itunes`,
 `itunes_song`, `youtube_match`, `wikipedia`, `wikidata_item`, `books`, `films`, `tmdb`,
-`podcasts`, `product_keys`, `own_ids`, `open_food_facts`, `stack_exchange`, `titles`,
+`podcasts`, `product_keys`, `own_ids`, `wikidata_ids`, `open_food_facts`, `stack_exchange`, `titles`,
 `federal_register`, `mempool`, `osm_wikidata`, `wikidata_osm`, `wikidata_places`, `btcmap`,
 `unpaywall`, `ncbi`, `datacite`, `huggingface`, `openalex`, `crates`, `npm`, `pypi`, `software_heritage`,
 `steam`, `wikidata_stores`, `app_stores`, `wayback`, `editions`.
