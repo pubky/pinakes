@@ -1434,20 +1434,42 @@ pub(crate) mod tests {
         ))
         .unwrap()
     }
+    /// The crates dump's files the reader reads, with their header rows.
+    const CRATES_FILES: [(&str, &str); 6] = [
+        ("categories.csv", "id,slug"),
+        ("crate_downloads.csv", "crate_id,downloads"),
+        (
+            "crates.csv",
+            "id,name,description,homepage,repository,documentation,updated_at",
+        ),
+        ("keywords.csv", "id,keyword"),
+        ("crates_categories.csv", "crate_id,category_id"),
+        ("crates_keywords.csv", "crate_id,keyword_id"),
+    ];
+    /// A tar header of a file at `path` (at most 100 bytes) that says it holds `size` bytes, its
+    /// checksum right.
+    pub(crate) fn tar_header(path: &str, size: u64) -> [u8; 512] {
+        let mut h = [0u8; 512];
+        h[..path.len()].copy_from_slice(path.as_bytes());
+        h[100..108].copy_from_slice(b"0000644\0");
+        let size = if size < 1 << 33 {
+            format!("{size:011o}\0")
+        } else {
+            format!("{size:012o}")
+        };
+        h[124..136].copy_from_slice(size.as_bytes());
+        h[156] = b'0';
+        h[257..265].copy_from_slice(b"ustar  \0");
+        h[148..156].copy_from_slice(b"        ");
+        let sum: u64 = h.iter().map(|b| u64::from(*b)).sum();
+        h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+        h
+    }
     /// A tar archive of `files` (path, body), as the dump packs them.
     pub(crate) fn tar(files: &[(&str, &[u8])]) -> Vec<u8> {
         let mut out = Vec::new();
         for (path, body) in files {
-            let mut h = [0u8; 512];
-            h[..path.len()].copy_from_slice(path.as_bytes());
-            h[100..108].copy_from_slice(b"0000644\0");
-            h[124..136].copy_from_slice(format!("{:011o}\0", body.len()).as_bytes());
-            h[156] = b'0';
-            h[257..265].copy_from_slice(b"ustar  \0");
-            h[148..156].copy_from_slice(b"        ");
-            let sum: u64 = h.iter().map(|b| u64::from(*b)).sum();
-            h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
-            out.extend(h);
+            out.extend(tar_header(path, body.len() as u64));
             out.extend(*body);
             out.extend(vec![0u8; (512 - body.len() % 512) % 512]);
         }
@@ -1816,6 +1838,32 @@ pub(crate) mod tests {
             let dir = tempfile::tempdir().unwrap();
             let _ = cards_of(|sink| fdroid_in(dir.path(), &bytes[..], &entry, sink));
             let _ = cards_of(|sink| flathub(&bytes[..], "t", sink));
+        }
+        /// Fuzz: a crates dump of valid tar entries, each a file the reader reads (with its header
+        /// row or not) holding arbitrary bytes, the archive cut anywhere, ends without a panic:
+        /// the reading gets past the archive's headers into each file.
+        #[test]
+        fn any_bytes_in_the_crates_files_end_without_a_panic(
+            files in proptest::collection::vec(
+                (0..CRATES_FILES.len(), any::<bool>(), proptest::collection::vec(any::<u8>(), 0..600)),
+                0..8,
+            ),
+            cut in any::<proptest::sample::Index>(),
+        ) {
+            let bodies: Vec<(String, Vec<u8>)> = files
+                .into_iter()
+                .map(|(at, header, bytes)| {
+                    let (name, columns) = CRATES_FILES[at];
+                    let mut body = if header { format!("{columns}\n").into_bytes() } else { vec![] };
+                    body.extend(bytes);
+                    (format!("d/data/{name}"), body)
+                })
+                .collect();
+            let entries: Vec<(&str, &[u8])> =
+                bodies.iter().map(|(p, b)| (p.as_str(), b.as_slice())).collect();
+            let dump = tar(&entries);
+            let end = cut.index(dump.len() + 1);
+            let _ = cards_of(|sink| crates(&dump[..end], "t", sink));
         }
         /// Fuzz: a dump whose files hold arbitrary CSV reads without a panic.
         #[test]

@@ -1311,5 +1311,46 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let _ = unpack(&bytes[..], &dir.path().join("x.db"), "t", &Stop::default());
         }
+        /// Fuzz: an archive entry that passes the tar checks (its header's checksum right) around
+        /// arbitrary bytes, its stated size the bytes' or any other (past the cap too), the archive
+        /// cut anywhere, unpacks or fails, never panics. Whole, the database's entry unpacks to its
+        /// bytes; one stating more than the cap fails `size`; cut inside its bytes, it fails.
+        #[test]
+        fn any_archive_entry_unpacks_or_fails(
+            path in prop_oneof![
+                Just("./podcastindex_feeds.db".to_owned()),
+                Just("podcastindex_feeds.db".to_owned()),
+                Just("./other.db".to_owned()),
+                "[a-z./_]{0,30}",
+            ],
+            body in proptest::collection::vec(any::<u8>(), 0..3000),
+            stated in prop_oneof![
+                Just(None),
+                (0u64..4000).prop_map(Some),
+                Just(Some(DATABASE_MAX + 1)),
+            ],
+            cut in any::<proptest::sample::Index>(),
+            whole in any::<bool>(),
+        ) {
+            let size = stated.unwrap_or(body.len() as u64);
+            let mut archive = super::super::software::tests::tar_header(&path, size).to_vec();
+            archive.extend(&body);
+            archive.extend(vec![0u8; (512 - body.len() % 512) % 512]);
+            archive.extend([0u8; 1024]);
+            let end = if whole { archive.len() } else { cut.index(archive.len()) };
+            let dir = tempfile::tempdir().unwrap();
+            let to = dir.path().join("x.db");
+            let unpacked = unpack(&archive[..end], &to, "t", &Stop::default());
+            let database = path.rsplit('/').next() == Some(FILE);
+            if database && end >= 512 && size > DATABASE_MAX {
+                let failed = unpacked.unwrap_err();
+                prop_assert_eq!(failed.downcast_ref::<Failure>().unwrap().class, "size");
+            } else if database && size == body.len() as u64 && end >= 512 + body.len() {
+                prop_assert!(unpacked.is_ok());
+                prop_assert_eq!(std::fs::read(&to).unwrap(), body);
+            } else if database && end < 512 + size.min(body.len() as u64) as usize {
+                prop_assert!(unpacked.is_err());
+            }
+        }
     }
 }
