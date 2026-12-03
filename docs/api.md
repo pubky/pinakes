@@ -643,7 +643,10 @@ A credit is there only with its value: a card without the image or description h
 it. A link that carries a credential ([Links that carry a credential](#links-that-carry-a-credential))
 is never a credit's source, and its value is not taken, so nothing the store drops can leave a
 value without its credit. The same credits are on every card of the resource: a search, lookup
-or group card, a resource read and the MCP tools' cards.
+or group card, a resource read and the MCP tools' cards. A stored credit this build does not read (a
+field or provider a later build writes, kept after going back to an older build) is left out
+of the card, which reads and serves as before; the value it was for shows without it until the
+card is read again.
 
 #### Commons licences
 
