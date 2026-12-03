@@ -87,6 +87,7 @@ pub(super) async fn images(pool: &PgPool, cards: &mut [&mut Card]) -> Result<(),
             card.image.clone_from(&doc.image);
             card.credits.retain(|c| c.field != CreditField::Image);
             card.credits.extend(credits);
+            card.credits.sort_by_key(|c| c.field);
         }
     }
     Ok(())

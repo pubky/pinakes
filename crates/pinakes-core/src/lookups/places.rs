@@ -354,11 +354,14 @@ pub mod also_on {
             if crate::links::osm::parse_id(&doc.url).is_none() {
                 return false;
             }
-            for credit in doc.credits.iter().filter(|c| ours(c)) {
-                match credit.field {
-                    CreditField::Image => doc.image = None,
-                    CreditField::Description => doc.description = None,
-                }
+            let fields: Vec<CreditField> = doc
+                .credits
+                .iter()
+                .filter(|c| ours(c))
+                .map(|c| c.field)
+                .collect();
+            for field in fields {
+                doc.clear(field);
             }
             doc.credits.retain(|c| !ours(c));
             // The one value of a fact; `Err` when the facts hold several.

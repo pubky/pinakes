@@ -1131,6 +1131,7 @@ async fn credit_image(
     crate::music_enrichment::Enrichment {
         image: found,
         description: Found::Missing,
+        genres: crate::music_enrichment::Genres::Missing,
         cover_if_none: None,
     }
     .apply(doc, web.config.music_enrichment_retry_secs);

@@ -15,8 +15,8 @@ MusicBrainz relates to an item gets its card from the catalogue without a fetch.
 | Needs | `http.contact`: without it the importer does not start (every request names the operator's contact); `catalogue status` then shows it in `waiting` and `pinakes_catalogue_needs_contact` is 1 |
 | Card types | `Person` or `MusicGroup` (artists), `MusicAlbum` (release groups), `MusicRecording` (recordings) |
 | Keys | `mb:artist:…`, `mb:release-group:…`, `mb:recording:…`, `isrc:…`, `wikidata:Q…`, `url:…` |
-| Credit | `from: "musicbrainz"`; the card's link is its musicbrainz.org page |
-| Licence | Core data CC0: nothing to show. Genres are MusicBrainz's supplementary data, CC BY-NC-SA 3.0: Pinakes shows them as the cards' `labels` and a MusicBrainz page's `genre` fact, with the card naming `musicbrainz` (`from`) and linking its musicbrainz.org page |
+| Credit | `from: "musicbrainz"`; the card's link is its musicbrainz.org page. Its `labels` carry a `musicbrainz` credit ([Credits](../api.md#credits)) |
+| Licence | Core data CC0: nothing to show. Genres are MusicBrainz's supplementary data, CC BY-NC-SA 3.0: Pinakes shows them as the cards' `labels` and a MusicBrainz page's `genre` fact, each credited to `musicbrainz` in the card's `credits` with the entity's musicbrainz.org page |
 | Switch | `[catalogues.musicbrainz] enabled`, on by default; `limit` for a small instance |
 
 ## What it reads
@@ -73,7 +73,10 @@ past either, the read stops (`disk`).
 | `ids` | Its current URL relations by relation type (`discogs`, `official homepage`, `streaming`, `social network`, `VIAF`, …), `ipi`, `isni` | Its URL relations by type; its releases' `barcode`, `catalog-number` and `asin` | Its URL relations by type, its `isrc` codes, its works' `iswc` codes |
 
 - Labels are MusicBrainz's genres by votes, at most 10, as tag labels
-  ([labels](../operations.md#what-a-card-holds)). A recording without genres takes those of the
+  ([labels](../operations.md#what-a-card-holds)). Genres are MusicBrainz's supplementary data
+  (CC BY-NC-SA 3.0; its core data is CC0): every card that shows a card's labels, a search row,
+  a card built from it and the MCP tools' cards, credits them to `musicbrainz` in its `credits`,
+  with the entity's page as `source_url`. A card without labels has no such credit. A recording without genres takes those of the
   release group of its earliest release that has some.
 - Other names are the aliases in sort order, at most 16.
 - Fame is `ln(1 + releases) / ln(1001)`, at most 1: one release gives 0.10, ten 0.35, a hundred

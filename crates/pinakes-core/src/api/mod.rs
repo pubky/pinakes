@@ -952,8 +952,9 @@ pub(crate) fn card(row: &Value) -> Result<Card, ApiError> {
     };
     let description = doc.as_ref().and_then(|d| present(d.description.as_deref()));
     let image = doc.as_ref().and_then(|d| present(d.image.as_deref()));
-    // A credit goes with its field's value, never without it.
-    let enriched: Vec<model::Credit> = doc
+    // A credit goes with its field's value, never without it. A card shows no facts: their
+    // credits are a read's (`detail`).
+    let mut enriched: Vec<model::Credit> = doc
         .as_ref()
         .map(|d| {
             d.credits
@@ -961,12 +962,14 @@ pub(crate) fn card(row: &Value) -> Result<Card, ApiError> {
                 .filter(|c| match c.field {
                     model::CreditField::Image => image.is_some(),
                     model::CreditField::Description => description.is_some(),
+                    _ => false,
                 })
                 .take(model::CREDITS_CAP)
                 .cloned()
                 .collect()
         })
         .unwrap_or_default();
+    enriched.extend(doc.as_ref().and_then(labels_credit));
     // A post read, never one found gone or refused (a blocked card has none of the post).
     let post = doc
         .as_ref()
@@ -1032,14 +1035,31 @@ pub(crate) fn card(row: &Value) -> Result<Card, ApiError> {
             .map(|c| c.catalogue.clone()),
     })
 }
+/// The credit of a MusicBrainz catalogue card's labels (its genres there), on a card built
+/// from one or a search's catalogue row: MusicBrainz's, from the entity's page.
+fn labels_credit(doc: &ResourceMeta) -> Option<model::Credit> {
+    let catalogue = doc.catalogue.as_ref()?;
+    (catalogue.catalogue == "musicbrainz" && !doc.labels.is_empty())
+        .then(|| {
+            model::Credit::musicbrainz(
+                model::CreditField::Labels,
+                &format!("https://musicbrainz.org/{}", catalogue.source_id),
+            )
+        })
+        .and_then(model::Credit::bounded)
+}
 /// Cards built from a catalogue that is off now show nothing of it (no `labels`): the start's
 /// sweep gives their links back to fetching in the background, and until then they read as
-/// cards of their link.
+/// cards of their link. A card without labels has no credit of them.
 fn shown<'a>(cards: impl IntoIterator<Item = &'a mut Card>, config: &Config) {
     let on = crate::catalogue::join::joinable(&config.catalogues);
     for card in cards {
         if card.catalogue.as_deref().is_some_and(|c| !on.contains(&c)) {
             card.labels = None;
+        }
+        if card.labels.as_ref().is_none_or(Vec::is_empty) {
+            card.credits
+                .retain(|c| c.field != model::CreditField::Labels);
         }
     }
 }
@@ -1567,7 +1587,35 @@ fn detail(row: &Value) -> Result<ResourceDetail, ApiError> {
     // The read's card, with up to ten possible duplicates.
     let mut card = card(row)?;
     card.maybe_same = same_events(row);
+    fact_credits(&mut card, doc.as_ref(), details.facts.as_ref());
     Ok(ResourceDetail { card, details })
+}
+/// A read's credits of the facts it shows: the stored document's credit of its `genre` or
+/// `rating` (MusicBrainz's), with that fact.
+fn fact_credits(
+    card: &mut Card,
+    doc: Option<&ResourceMeta>,
+    facts: Option<&std::collections::BTreeMap<String, String>>,
+) {
+    let Some(doc) = doc else {
+        return;
+    };
+    for (field, name) in [
+        (model::CreditField::Genre, "genre"),
+        (model::CreditField::Rating, "rating"),
+    ] {
+        let shown = facts.is_some_and(|f| f.contains_key(name));
+        if let Some(credit) = doc
+            .credits
+            .iter()
+            .find(|c| c.field == field)
+            .filter(|_| shown)
+        {
+            card.credits.retain(|c| c.field != field);
+            card.credits.push(credit.clone());
+        }
+    }
+    card.credits.sort_by_key(|c| c.field);
 }
 /// The most hosts a search's `host` takes.
 pub const SEARCH_HOSTS_MAX: usize = 10;
@@ -2944,8 +2992,9 @@ fn push_boxes(sql: &mut QueryBuilder<'_, Postgres>, boxes: &[[f64; 4]]) {
 }
 /// `card_unit`: the catalogue cards `units` as rows of `search_unit`'s columns, with their
 /// `labels` and `fame` (a referenced unit has `'{}'` and NULL), of a catalogue that is on. Its
-/// document is what a card reads: type, name, description, link, place, its source and, for
-/// OpenStreetMap, the ODbL attribution.
+/// document is what a card reads: type, name, description, link, place, its source, for
+/// OpenStreetMap, the ODbL attribution, and for MusicBrainz the card it is built from and its
+/// labels, which a card credits (`labels_credit`).
 fn push_card_units(
     sql: &mut QueryBuilder<'_, Postgres>,
     units: &[CardUnit],
@@ -2958,7 +3007,7 @@ fn push_card_units(
     .expect("a document");
     sql.push("card_unit AS (SELECT x.unit_id AS id,c.uri,x.host,c.type,string_to_array(x.path,',') AS type_path,c.name,NULL::text AS category,c.point,NULL::timestamptz AS start_at,NULL::timestamptz AS end_at,NULL::text AS venue_id,")
         .push_bind(template)
-        .push("::jsonb||jsonb_build_object('type',c.type,'type_path',to_jsonb(string_to_array(x.path,',')),'name',c.name,'description',c.description,'url',c.uri,'source',c.source,'status','ok')||CASE WHEN x.page IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('aliases',jsonb_build_array(x.page),'open_in',jsonb_build_array(jsonb_build_object('client',x.host,'url',x.page))) END||CASE WHEN c.point IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('location',jsonb_build_object('lat',ST_Y(c.point),'lon',ST_X(c.point))) END||CASE WHEN c.catalogue='osm' THEN jsonb_build_object('attribution','© OpenStreetMap contributors (ODbL)') WHEN c.catalogue='openfoodfacts' THEN jsonb_build_object('attribution','© Open Food Facts contributors, ODbL 1.0') ELSE '{}'::jsonb END AS doc,to_tsvector('simple',c.name||' '||coalesce(c.description,'')) AS search_text,NULL::text AS resolver,c.updated_at AS resolved_at,NULL::timestamptz AS refresh_at,'ok'::text AS status,NULL::text AS osm_type,NULL::bigint AS osm_id,x.unit_id,NULL::jsonb AS occurrence,c.labels,c.fame,string_to_array(x.hidden,',') AS hidden_by FROM unnest(")
+        .push("::jsonb||jsonb_build_object('type',c.type,'type_path',to_jsonb(string_to_array(x.path,',')),'name',c.name,'description',c.description,'url',c.uri,'source',c.source,'status','ok')||CASE WHEN c.catalogue='musicbrainz' THEN jsonb_build_object('catalogue',jsonb_build_object('catalogue',c.catalogue,'source_id',c.source_id,'hash',encode(substring(c.content_hash from 1 for 16),'hex')),'labels',to_jsonb(c.labels)) ELSE '{}'::jsonb END||CASE WHEN x.page IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('aliases',jsonb_build_array(x.page),'open_in',jsonb_build_array(jsonb_build_object('client',x.host,'url',x.page))) END||CASE WHEN c.point IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('location',jsonb_build_object('lat',ST_Y(c.point),'lon',ST_X(c.point))) END||CASE WHEN c.catalogue='osm' THEN jsonb_build_object('attribution','© OpenStreetMap contributors (ODbL)') WHEN c.catalogue='openfoodfacts' THEN jsonb_build_object('attribution','© Open Food Facts contributors, ODbL 1.0') ELSE '{}'::jsonb END AS doc,to_tsvector('simple',c.name||' '||coalesce(c.description,'')) AS search_text,NULL::text AS resolver,c.updated_at AS resolved_at,NULL::timestamptz AS refresh_at,'ok'::text AS status,NULL::text AS osm_type,NULL::bigint AS osm_id,x.unit_id,NULL::jsonb AS occurrence,c.labels,c.fame,string_to_array(x.hidden,',') AS hidden_by FROM unnest(")
         .push_bind(units.iter().map(|u| u.card).collect::<Vec<_>>())
         .push("::bigint[],")
         .push_bind(units.iter().map(|u| u.unit_id.clone()).collect::<Vec<_>>())
@@ -3428,7 +3477,8 @@ fn related_because(sql: &mut QueryBuilder<'_, Postgres>, item: &str, n: &str, au
 /// for stored rows, or the same query finds other rows or the same rows in another order.
 /// 14: `site` and the host facet's `site` name the source, else the page, else the bare host.
 /// 15: a site name in its own letter case that spells its host (`Crypto.com`) is a name again.
-pub const SEARCH_SHAPE: u32 = 15;
+/// 16: a MusicBrainz catalogue card's `labels` (its genres there) carry their credit.
+pub const SEARCH_SHAPE: u32 = 16;
 /// The most taggers a related row's `because` names.
 pub const BECAUSE_TAGGERS: usize = 3;
 
@@ -5814,7 +5864,15 @@ pub async fn lookup(
             if let Some(detail) =
                 read_unshared_with(&state.pool, id, &state.config, UNSHARED_LOOKUP_CAPS).await?
             {
-                cards.push((n, detail.card));
+                // A lookup card shows no facts, nor their credits.
+                let mut card = detail.card;
+                card.credits.retain(|c| {
+                    !matches!(
+                        c.field,
+                        model::CreditField::Genre | model::CreditField::Rating
+                    )
+                });
+                cards.push((n, card));
             }
         }
     }

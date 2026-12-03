@@ -304,8 +304,9 @@ impl WebResolver {
                 return Ok(None);
             };
         // The shown entity gives its image and description, on an ISRC's page as on the
-        // entity's own (enrichment never touches `attributes`). Boxed: one call site, its state
-        // machine kept off the callers' stacks.
+        // entity's own, and its item's genres where MusicBrainz gives none (enrichment touches
+        // no other attribute). Boxed: one call site, its state machine kept off the callers'
+        // stacks.
         if let Some(entity) = entity.as_ref().filter(|_| self.config.music_enrichment) {
             Box::pin(self.enrich_music(&mut card, entity, base, started)).await;
         }
