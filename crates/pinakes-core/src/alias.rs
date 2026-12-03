@@ -88,7 +88,8 @@ pub const TRACKING: &[Tracking] = &[
 pub struct Alias {
     pub root: String,
     /// `cursor`, `osm`, `identifier`, `service` (a music service's, Wikipedia's or a Wikidata
-    /// item's URL forms, a homeserver's gateway link to a Pubky object), `tracking`, `canonical` (the page's own canonical) or `source` (an
+    /// item's URL forms, a homeserver's gateway link to a Pubky object, a Pubky app client's web
+    /// link to its object), `tracking`, `canonical` (the page's own canonical) or `source` (an
     /// official API's answer, or a podcast feed naming its episode's page on its own site:
     /// `episodes::join_page`). The last two are no rule of the URI.
     pub basis: &'static str,
@@ -110,6 +111,7 @@ pub enum Rule {
     MusicBrainz,
     Homeserver,
     Arxiv,
+    AppLink,
     Tracking,
 }
 impl Rule {
@@ -124,6 +126,7 @@ impl Rule {
             Self::MusicBrainz => "musicbrainz",
             Self::Homeserver => "homeserver",
             Self::Arxiv => "arxiv",
+            Self::AppLink => "app_link",
             Self::Tracking => "tracking",
         }
     }
@@ -180,6 +183,10 @@ pub fn rooted(uri: &str) -> Option<(Alias, Named)> {
         Some((page, "service", Core(Rule::MusicBrainz)))
     } else if let Some(object) = homeserver_object(&uri) {
         Some((object, "service", Core(Rule::Homeserver)))
+    } else if let Some(object) =
+        crate::resolver::pubky_apps::web_object(&untracked(&uri).unwrap_or_else(|| uri.clone()))
+    {
+        Some((object, "service", Core(Rule::AppLink)))
     } else {
         untracked(&uri).map(|root| (root, "tracking", Core(Rule::Tracking)))
     }?;
@@ -766,6 +773,79 @@ mod tests {
                 None,
                 "{other}"
             );
+        }
+    }
+    /// A Pubky app client's web link (the reverse of a profile's `open_in` template) is a
+    /// spelling of the object it opens; one that names no object the profile reads keeps its own
+    /// card.
+    #[test]
+    fn an_app_web_link_spells_its_pubky_object() {
+        let key = "3jubjyq4fkh4dq38exrpuo8we6xta8a6rhxnjjzyoo7j4r3f4rjo";
+        let deck = format!("pubky://{key}/pub/loopky/decks/dinosaurs0001/manifest.json");
+        let r = |u: &str| rooted(u).map(|(a, rule)| (a.root, a.basis, rule.name()));
+        let folds = |u: String| {
+            assert_eq!(
+                r(&u),
+                Some((deck.clone(), "service", "app_link".to_owned())),
+                "{u}"
+            )
+        };
+        folds(format!(
+            "https://loopky.app/deck/?author={key}&id=dinosaurs0001"
+        ));
+        // Any parameter order, tracking parameters, http, `www.`, no trailing slash, the host
+        // in any case, a fragment.
+        folds(format!(
+            "https://loopky.app/deck/?id=dinosaurs0001&author={key}"
+        ));
+        folds(format!(
+            "https://loopky.app/deck/?utm_source=x&author={key}&id=dinosaurs0001&fbclid=1"
+        ));
+        folds(format!(
+            "http://www.Loopky.app/deck?author={key}&id=dinosaurs0001#cards"
+        ));
+        // The object is its own root, and opens in that link again.
+        assert_eq!(root(&deck), None);
+        assert_eq!(
+            crate::resolver::pubky_apps::open_in(&deck)[0].url,
+            format!("https://loopky.app/deck/?author={key}&id=dinosaurs0001")
+        );
+        // A marketplace listing (pubky.app/shop) reads backwards the same way.
+        assert_eq!(
+            r(&format!(
+                "https://pubky.app/shop/marketplace/listing/{key}/shopify-14809612222842"
+            )),
+            Some((
+                format!("pubky://{key}/pub/app.marketplace/v1/listings/shopify-14809612222842"),
+                "service",
+                "app_link".to_owned()
+            ))
+        );
+        for other in [
+            // Not the template's path, host or query.
+            format!("https://loopky.app/decks/?author={key}&id=dinosaurs0001"),
+            format!("https://app.loopky.app/deck/?author={key}&id=dinosaurs0001"),
+            format!("https://loopky.app/deck/?author={key}&id=dinosaurs0001&page=2"),
+            format!("https://loopky.app/deck/?author={key}"),
+            format!("https://loopky.app/deck/?author={key}&id=a&id=b"),
+            format!("https://loopky.app/deck/?author={key}&id="),
+            format!("https://loopky.app:8443/deck/?author={key}&id=dinosaurs0001"),
+            // A key in another spelling, or no key.
+            format!(
+                "https://loopky.app/deck/?author={}&id=dinosaurs0001",
+                key.to_uppercase()
+            ),
+            format!("https://loopky.app/deck/?author=pk:{key}&id=dinosaurs0001"),
+            "https://loopky.app/deck/?author=someone&id=dinosaurs0001".to_owned(),
+            // An id that is no one segment of the object.
+            format!("https://loopky.app/deck/?author={key}&id=a%2Fb"),
+            format!("https://loopky.app/deck/?author={key}&id=.."),
+            format!("https://loopky.app/deck/?author={key}&id=a%0Ab"),
+            // The app's other pages.
+            format!("https://loopky.app/profile/?pubky={key}"),
+            "https://loopky.app/".to_owned(),
+        ] {
+            assert_eq!(r(&other).filter(|a| a.2 == "app_link"), None, "{other}");
         }
     }
     #[test]

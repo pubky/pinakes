@@ -334,6 +334,163 @@ fn fill(object: &Object, clients: &[Client]) -> Vec<OpenIn> {
         })
         .collect()
 }
+/// The object a client's web link names: the reverse of a kind's `open_in` template ([`fill`]),
+/// for every profile that declares one. `https://loopky.app/deck/?author={owner}&id={deck}` read
+/// backwards makes `https://loopky.app/deck/?id=x&author=<key>` the link of
+/// `pubky://<key>/pub/loopky/decks/x/manifest.json`. The link matches a template when it is
+/// `http:` or `https:` without a user name, password or port, on the template's host (or `www.`
+/// before it, any letter case), its path is the template's segment by segment (a trailing slash
+/// either way), and its query holds exactly the template's parameters, in any order, each once
+/// (the caller drops tracking parameters first). `{owner}` must be the canonical z32 spelling of
+/// a key; every other value one path segment of the object (no separator, no dot segment, no
+/// control character), and the object must be one the profile reads as that kind with those
+/// values ([`route`]), in the spelling the object's identity takes ([`crate::model::identity`]).
+/// Anything else is no object: the link stays a web link of its own. A profile whose client links
+/// are off (`links_off`) has none to read. Each client address is thus a spelling rule: a new
+/// or changed `open_in` address comes with vectors in `data/spellings.json`
+/// (`a_client_link_names_its_object` checks every one reads back).
+pub(crate) fn web_object(uri: &str) -> Option<String> {
+    let url = Url::parse(uri).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.port().is_some()
+    {
+        return None;
+    }
+    let host = url.host_str()?;
+    REGISTRY
+        .iter()
+        .filter(|profile| profile.links_off.is_none())
+        .flat_map(|profile| profile.kinds.iter().map(move |kind| (profile, kind)))
+        .flat_map(|(profile, kind)| kind.open_in.iter().map(move |c| (profile, kind, c)))
+        .find_map(|(profile, kind, client)| {
+            let vars = template_vars(client.url, host, &url)?;
+            object_of(profile, kind, &vars)
+        })
+}
+/// The values a link holds for a client template's `{name}` parts, when it matches the template
+/// ([`web_object`]).
+fn template_vars(template: &str, host: &str, url: &Url) -> Option<Vec<(String, String)>> {
+    let rest = template.strip_prefix("https://")?;
+    let (authority, rest) = rest.split_once('/')?;
+    if host != authority && host.strip_prefix("www.") != Some(authority) {
+        return None;
+    }
+    let (path, query) = rest.split_once('?').unwrap_or((rest, ""));
+    let mut vars: Vec<(String, String)> = vec![];
+    let mut take = |part: &str, value: String| -> Option<()> {
+        match part.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
+            Some(name) if !value.is_empty() && !vars.iter().any(|(n, _)| n == name) => {
+                vars.push((name.to_owned(), value));
+                Some(())
+            }
+            None if part == value => Some(()),
+            _ => None,
+        }
+    };
+    let wanted: Vec<&str> = if path.is_empty() {
+        vec![]
+    } else {
+        path.strip_suffix('/').unwrap_or(path).split('/').collect()
+    };
+    let link_path = url.path();
+    let got: Vec<String> = link_path
+        .strip_suffix('/')
+        .unwrap_or(link_path)
+        .split('/')
+        .skip(1)
+        .map(|s| {
+            percent_encoding::percent_decode_str(s)
+                .decode_utf8()
+                .ok()
+                .map(|s| s.into_owned())
+        })
+        .collect::<Option<_>>()?;
+    if wanted.len() != got.len() {
+        return None;
+    }
+    for (part, value) in wanted.into_iter().zip(got) {
+        take(part, value)?;
+    }
+    let wanted: Vec<(&str, &str)> = query
+        .split('&')
+        .filter(|p| !p.is_empty())
+        .map(|p| p.split_once('=').unwrap_or((p, "")))
+        .collect();
+    let got: Vec<(String, String)> = url
+        .query_pairs()
+        .map(|(n, v)| (n.into_owned(), v.into_owned()))
+        .collect();
+    if wanted.len() != got.len() {
+        return None;
+    }
+    // As many parameters as the template's, each of its names found: none twice, none other.
+    for (name, part) in wanted {
+        let (_, value) = got.iter().find(|(n, _)| n == name)?;
+        take(part, value.clone())?;
+    }
+    Some(vars)
+}
+/// The `pubky://` object of `kind` with these template values, when the profile reads it as
+/// that kind with the same values.
+fn object_of(profile: &Profile, kind: &Kind, vars: &[(String, String)]) -> Option<String> {
+    let value = |name: &str| {
+        vars.iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, v)| v.as_str())
+    };
+    let owner = value("owner")?;
+    owner
+        .parse::<pkarr::PublicKey>()
+        .ok()
+        .filter(|key| crate::nexus::valid_author(owner) && key.to_z32() == owner)?;
+    let segment = |v: &str| {
+        !v.is_empty()
+            && v != "."
+            && v != ".."
+            && !v.chars().any(|c| c == '/' || c == '\\' || c.is_control())
+    };
+    // The object's path as the URL parser spells it (as identity does): a value's own
+    // characters stay, a separator or `%` is escaped.
+    let mut object = Url::parse(&format!(
+        "pubky://{owner}/pub/{}",
+        profile.namespaces.first()?
+    ))
+    .ok()?;
+    {
+        let mut path = object.path_segments_mut().ok()?;
+        for part in kind.path.split('/') {
+            match part.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
+                Some(name) => path.push(value(name).filter(|v| segment(v))?),
+                None => path.push(part),
+            };
+        }
+    }
+    // Every template value names a part of the object's path (else the link says more than the
+    // object, and is no spelling of it).
+    if vars
+        .iter()
+        .any(|(n, _)| n != "owner" && !kind.path.contains(&format!("{{{n}}}")))
+    {
+        return None;
+    }
+    // The object in its identity's spelling; a link whose object has none (too long) is no
+    // object, and folds by the rules after this one.
+    let (_, object, _) = crate::model::identity(object.as_str()).ok()?;
+    let (read_owner, read) = segments(&object)?;
+    match route(&read)? {
+        Route::Kind(p, k, read_vars)
+            if std::ptr::eq(p, profile)
+                && std::ptr::eq(k, kind)
+                && read_owner == owner
+                && read_vars.iter().all(|(n, v)| value(n) == Some(v.as_str())) =>
+        {
+            Some(object)
+        }
+        _ => None,
+    }
+}
 /// The client links of an object by its URI alone: what a card shows before its object is read.
 pub fn open_in(uri: &str) -> Vec<OpenIn> {
     let Some((owner, segments)) = segments(uri) else {
@@ -456,5 +613,61 @@ pub mod read {
         } else {
             format!("{sign}{whole}.{fraction} {currency}")
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every client address of every profile reads back: an object's `open_in` link is a
+    /// spelling of the object ([`web_object`]), and each address has a vector in
+    /// `data/spellings.json` (a new or changed address is a spelling rule change).
+    #[test]
+    fn a_client_link_names_its_object() {
+        let owner = "3jubjyq4fkh4dq38exrpuo8we6xta8a6rhxnjjzyoo7j4r3f4rjo";
+        let vectors: Vec<serde_json::Value> =
+            serde_json::from_str(include_str!("../../../../../data/spellings.json"))
+                .map(|v: serde_json::Value| v["vectors"].as_array().cloned().unwrap_or_default())
+                .unwrap();
+        let mut checked = 0;
+        for profile in REGISTRY.iter().filter(|p| p.links_off.is_none()) {
+            for kind in profile.kinds.iter().filter(|k| !k.open_in.is_empty()) {
+                let path: Vec<String> = kind
+                    .path
+                    .split('/')
+                    .map(
+                        |part| match part.strip_prefix('{').and_then(|p| p.strip_suffix('}')) {
+                            Some(_) => "sample-0001".to_owned(),
+                            None => part.to_owned(),
+                        },
+                    )
+                    .collect();
+                let object = format!(
+                    "pubky://{owner}/pub/{}/{}",
+                    profile.namespaces[0],
+                    path.join("/")
+                );
+                let links = open_in(&object);
+                assert_eq!(links.len(), kind.open_in.len(), "{object}");
+                for (link, client) in links.iter().zip(kind.open_in) {
+                    assert_eq!(
+                        web_object(&link.url).as_deref(),
+                        Some(object.as_str()),
+                        "{}",
+                        link.url
+                    );
+                    let stem = client.url.split('{').next().unwrap();
+                    assert!(
+                        vectors.iter().any(|v| v["rule"] == "app_link"
+                            && v["link"].as_str().is_some_and(|l| l.starts_with(stem))),
+                        "no app_link vector for {}",
+                        client.url
+                    );
+                    checked += 1;
+                }
+            }
+        }
+        assert!(checked >= 4, "{checked}");
     }
 }

@@ -54,6 +54,39 @@ That path is read as loosely as a server might read it: decoded whole, split at 
 empty and `.` segments left out. Any `http:` or `https:` link with a `pubky-host` parameter and
 a `..` segment gets no route as well.
 
+### Client links
+
+An app's profile names the clients that open each kind of object and their web address
+(`open_in`, the card's Open in). Read backwards, that address names the object: a web link to it
+is an [alias](api.md#aliases) of the `pubky://` object, so both answer with the object's card.
+For Loopky, `https://loopky.app/deck/?author={owner}&id={deck}` is
+`pubky://{owner}/pub/loopky/decks/{deck}/manifest.json`; for the marketplace,
+`https://pubky.app/shop/marketplace/listing/{owner}/{listing}` is
+`pubky://{owner}/pub/app.marketplace/v1/listings/{listing}`. Every profile's client addresses
+count, so a new app's address needs no code of its own.
+
+A link is a client link when all of these hold:
+
+- it is `http:` or `https:`, without a port other than the scheme's own, on the address's host
+  (or `www.` before it); a user name or password is dropped first, as from every link;
+- its path is the address's path, segment by segment, compared decoded (a trailing slash either
+  way);
+- its query holds exactly the address's parameters, in any order, each once, besides
+  [tracking parameters](api.md#aliases);
+- the owner is written as its canonical z32 key, and every other value is one path segment of
+  the object (no separator, no dot segment, no control character) that the app's profile reads
+  as that kind. A profile whose client links are off (`links_off`) has none.
+
+The object is spelled as its identity spells it: a value's own characters stay
+(`listing/{owner}/lot:7` is `…/v1/listings/lot:7`).
+
+Any other link (another page of the app's site, a key in another spelling, an extra parameter)
+keeps its own card. Each client address is a [spelling rule](api.md#aliases): a new address
+comes with vectors in `data/spellings.json`, and a test reads every profile's addresses back. An
+app that moves its web address keeps the old one folding (a root once listed stays a spelling),
+so its old address stays in the profile as well. Every address in a profile is also an Open in
+link on the app's cards, so a kept old address shows as a second Open in link.
+
 ### What is never fetched
 
 Pinakes never fetches two namespaces (`pubky_apps::NEVER_FETCHED`), however the path spells them
@@ -318,14 +351,16 @@ enabled = false
 ```
 
 With the route off, `pubky://` links are not fetched, and `POST /v1/resolve` answers 400 for
-one (`resolver is disabled`).
+one (`resolver is disabled`). A homeserver gateway link or an app's client link is an alias of a
+`pubky://` object, so it gets the same 400 and no card.
 
 ## Add a Pubky app
 
 1. Copy the smallest profile (`resolver/pubky_apps/rooms.rs`) to
    `resolver/pubky_apps/<app>.rs`. Set its namespaces, one `Kind` per object that gets a card (a
    path pattern with `{name}` segments, a `read` function, the client links), and the fact names
-   its cards publish.
+   its cards publish. A client link's address names `{owner}` and every `{name}` of the path, on
+   a host of the app's own: read backwards it is a [client link](#client-links).
 2. Set `links_off` to `None`. While the app's client has no address Pinakes can link to, set it
    to the reason instead; the kinds then open in no client.
 3. Read the app's format leniently: members may be missing, `null` or in an older shape. Return
@@ -335,7 +370,11 @@ one (`resolver is disabled`).
    served and `<name>.uri`). Check them for private data, and list them in
    `tests/fixtures/pubky_apps/README.md`.
 6. Test the profile in `tests/pubky_apps.rs`: each kind's card and links, the objects without a
-   card, and the paths never fetched.
+   card, and the paths never fetched. Add a spelling vector of each client link to
+   `data/spellings.json` (`cargo test -p pinakes-core --test spellings` writes the answers to
+   `target/tmp/spellings.json`).
 7. Describe it on this page.
 
-Cards already stored change on their next fetch, or at once with `pinakesd reextract pubky`.
+Cards already stored change on their next fetch, or at once with `pinakesd reextract pubky`;
+run `pinakesd reextract web` as well, so stored web links to a new client address join their
+object.
