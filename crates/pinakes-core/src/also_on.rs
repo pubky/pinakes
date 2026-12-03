@@ -135,11 +135,11 @@ pub struct SourceOptions {
     pub enabled: Option<bool>,
     /// The web service a hub source asks (`musicbrainz` only: a mirror's `…/ws/2`).
     pub base_url: Option<String>,
-    /// A service's personal token, for a source that takes one (`Source::takes_token`); never
+    /// A service's personal token, for a source that takes one (`Credentials::token`); never
     /// shown or logged.
     pub token: Option<crate::event::adapters::SecretKey>,
     /// An app's consumer key and secret, for a source that takes them
-    /// (`Source::app_key_variables`); never shown or logged.
+    /// (`Credentials::app_key_variables`); never shown or logged.
     pub key: Option<crate::event::adapters::SecretKey>,
     pub secret: Option<crate::event::adapters::SecretKey>,
 }
@@ -347,13 +347,6 @@ pub trait Source: Send + Sync {
     fn ready(&self, _config: &Config) -> bool {
         true
     }
-    /// Whether it counts as switched off while it is not [`ready`](Source::ready): its stored
-    /// rows are hidden at once (`also_on_source_off`) and its API hosts refused, as with
-    /// `enabled = false`, instead of being read until they expire. For a service whose data may
-    /// be shown only while the operator uses its API.
-    fn off_until_ready(&self) -> bool {
-        false
-    }
     /// The facts of its own that a resolved card takes into its fields when it is typed
     /// ([`fill_card`](Source::fill_card)): loaded with the card's type hints
     /// (`media::TypeHints::filled`) and fingerprinted in `ResourceMeta::hinted_by`.
@@ -366,16 +359,8 @@ pub trait Source: Send + Sync {
     fn fill_card(&self, _facts: &[Fact], _doc: &mut ResourceMeta) -> bool {
         false
     }
-    /// The longest `limits.change_retention_days` its values may be kept in change lines while
-    /// it is ready (`Config::validate` refuses more): for a service that limits how long its data
-    /// is cached.
-    fn retention_days_cap(&self) -> Option<u32> {
-        None
-    }
-    /// The credit provider of the values it writes ([`fill_card`](Source::fill_card)): one of
-    /// `CreditProvider::FROM_FACTS`. A card holding such a value whose source this build lacks
-    /// loses it (`media::fill`, [`refill`]).
-    fn fills_as(&self) -> Option<crate::model::CreditProvider> {
+    /// What its service's terms ask of a source that shows its data ([`Terms`]); `None` for none.
+    fn terms(&self) -> Option<Terms> {
         None
     }
     async fn lookup(&self, cx: &Context, subject: &Subject) -> Result<Found>;
@@ -439,16 +424,39 @@ pub trait Source: Send + Sync {
     fn section(&self) -> Option<Section> {
         None
     }
-    /// Whether `[also_on.sources.<id>]` takes a `token` for it.
-    fn takes_token(&self) -> bool {
-        false
-    }
-    /// The variables of its own (`PINAKES_NAME`) that fill `[also_on.sources.<id>] key` and
-    /// `secret`, an app's consumer pair, when the file leaves them unset; `None` for a source
-    /// that takes no such pair.
-    fn app_key_variables(&self) -> Option<(&'static str, &'static str)> {
+    /// The credentials `[also_on.sources.<id>]` takes for it ([`Credentials`]); `None` for none.
+    fn credentials(&self) -> Option<Credentials> {
         None
     }
+}
+
+/// What a service's terms ask of a source that shows its data ([`Source::terms`]). Each field's
+/// default is none.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Terms {
+    /// It counts as switched off while it is not [`ready`](Source::ready): its stored rows are
+    /// hidden at once (`also_on_source_off`) and its API hosts refused, as with `enabled =
+    /// false`, instead of being read until they expire. For a service whose data may be shown
+    /// only while the operator uses its API.
+    pub off_until_ready: bool,
+    /// The longest `limits.change_retention_days` its values may be kept in change lines while
+    /// it is ready (`Config::validate` refuses more): for a service that limits how long its data
+    /// is cached.
+    pub retention_days_cap: Option<u32>,
+    /// The credit provider of the values it writes ([`fill_card`](Source::fill_card)): one of
+    /// `CreditProvider::FROM_FACTS`. A card holding such a value whose source this build lacks
+    /// loses it (`media::fill`, [`refill`]).
+    pub fills_as: Option<crate::model::CreditProvider>,
+}
+/// The credentials `[also_on.sources.<id>]` takes for a source ([`Source::credentials`]): their
+/// values are never shown or logged. Each field's default is none.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Credentials {
+    /// It takes a `token`.
+    pub token: bool,
+    /// The variables of its own (`PINAKES_NAME`) that fill `key` and `secret`, an app's consumer
+    /// pair, when the file leaves them unset; `None` for a source that takes no such pair.
+    pub app_key_variables: Option<(&'static str, &'static str)>,
 }
 
 /// Whether `source` runs under `config`: the worker and the source on, and the configuration
@@ -471,11 +479,12 @@ pub fn enabled_by_id(config: &Config, id: &str) -> bool {
         .any(|s| s.id() == id && config.also_on.source_enabled(s.as_ref()))
 }
 /// Whether `source` counts as switched off under `config`: by the operator, or for want of what
-/// it needs to run when that switches it off ([`Source::off_until_ready`]). A source that is not
+/// it needs to run when that switches it off ([`Terms::off_until_ready`]). A source that is not
 /// switched off shows its stored rows, and what cards took from them, whether or not the worker
 /// runs.
 pub fn switched_off(config: &Config, source: &dyn Source) -> bool {
-    !config.also_on.source_on(source) || (source.off_until_ready() && !source.ready(config))
+    !config.also_on.source_on(source)
+        || (source.terms().is_some_and(|t| t.off_until_ready) && !source.ready(config))
 }
 
 /// A top-level section of the config file that one source owns and alone reads (`[tidal]`):
@@ -597,7 +606,7 @@ pub fn registered() -> &'static [Arc<dyn Source>] {
     ALL.get_or_init(registry)
 }
 /// Write the sources this build has that are switched off (by the operator, or a source
-/// [`Source::off_until_ready`] that is not ready) to `also_on_source_off`,
+/// [`Terms::off_until_ready`] that is not ready) to `also_on_source_off`,
 /// which every read of keys, facts and derived links leaves out (cards, `also_on`, search,
 /// grouping): a source switched off stops showing at once, its rows kept until they expire, and
 /// shows again when switched on. A change regroups what its rows name (the table's trigger), and
@@ -758,7 +767,7 @@ pub async fn unhint(pool: &PgPool) -> Result<(u64, u64)> {
     Ok((reread, rewritten_cards))
 }
 /// The API hosts ([`Source::api_hosts`]) of the sources that do not run under `config`: switched
-/// off (or not ready, for a source [`Source::off_until_ready`]), or the worker off. The egress
+/// off (or not ready, for a source [`Terms::off_until_ready`]), or the worker off. The egress
 /// refuses them (`EgressConfig::off_hosts`).
 pub fn off_hosts(config: &Config) -> Vec<String> {
     registered()
@@ -1741,10 +1750,10 @@ mod tests {
 
     /// Every key form a source lists (`Source::key_forms`) is a key as it is stored, left as it is
     /// by `normal_key` (its validity is `api`'s `every_key_form_searches_back`), so the debug
-    /// build's check (`check_key_forms`) and a search see it as written. A search asks the sources in turn for the key a `key=` names
-    /// (`lookups::search_key`) and takes the first answer: any source's `search_key` that
-    /// answers for a form answers with the key unchanged, whichever source lists it, so no order
-    /// of the registry hides a recorded key.
+    /// build's check (`check_key_forms`) and a search see it as written. A search asks the
+    /// sources in turn for the key a `key=` names (`lookups::search_key`) and takes the first
+    /// answer: any source's `search_key` that answers for a form answers with the key unchanged,
+    /// whichever source lists it, so no order of the registry hides a recorded key.
     #[test]
     fn every_key_form_is_stored_and_searched_as_written() {
         let sources = registered();

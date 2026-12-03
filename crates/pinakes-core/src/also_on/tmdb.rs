@@ -356,8 +356,15 @@ impl Source for Tmdb {
     fn ready(&self, config: &crate::config::Config) -> bool {
         config.section::<TmdbConfig>().credential().is_some()
     }
-    fn off_until_ready(&self) -> bool {
-        true
+    /// Its data shows only while the operator uses TMDB's API, kept at most six months, credited
+    /// to TMDB.
+    fn terms(&self) -> Option<super::Terms> {
+        Some(super::Terms {
+            off_until_ready: true,
+            // A value read up to 60 days ago, kept 120 more: six months.
+            retention_days_cap: CreditProvider::Tmdb.change_days_cap(),
+            fills_as: Some(CreditProvider::Tmdb),
+        })
     }
     fn budgets(&self) -> &'static [(&'static str, f64)] {
         // TMDB's upper limit sits "somewhere in the 40 requests per second range"
@@ -370,13 +377,6 @@ impl Source for Tmdb {
     }
     fn fills(&self) -> &'static [&'static str] {
         &FACTS
-    }
-    fn retention_days_cap(&self) -> Option<u32> {
-        // A value read up to 60 days ago, kept 120 more: six months.
-        CreditProvider::Tmdb.change_days_cap()
-    }
-    fn fills_as(&self) -> Option<CreditProvider> {
-        Some(CreditProvider::Tmdb)
     }
     /// A resolved film or series card with an IMDb ID or a Wikidata item, and an image or a
     /// description to fill (one TMDB gave counts as none); never a card of a TMDB page.

@@ -35,7 +35,7 @@ fn configure(config: &PodcastIndexConfig) {
         .map(|(key, secret)| (SecretKey::from(key), SecretKey::from(secret)));
 }
 
-fn credentials() -> Option<(SecretKey, SecretKey)> {
+fn stored_pair() -> Option<(SecretKey, SecretKey)> {
     CREDENTIALS
         .read()
         .unwrap_or_else(|e| e.into_inner())
@@ -140,8 +140,11 @@ impl Source for PodcastIndex {
     fn site(&self, _uri: &str) -> Option<&'static str> {
         Some(SITE)
     }
-    fn configure(&self, config: &crate::config::Config) {
-        configure(&config.podcast_index);
+    fn credentials(&self) -> Option<super::Credentials> {
+        Some(super::Credentials {
+            configure: Some(|config| configure(&config.podcast_index)),
+            ..Default::default()
+        })
     }
     fn e2e(&self) -> Option<super::E2e> {
         // None: it reads only with the operator's Podcast Index pair, which the mock run has not;
@@ -193,7 +196,7 @@ async fn resolve_with(
     let Some((feed, episode)) = index_page(uri) else {
         return Ok(cx.missing(uri, this));
     };
-    let Some((key, secret)) = credentials() else {
+    let Some((key, secret)) = stored_pair() else {
         return Err(super::Declined.into());
     };
     let Some(url) = (match episode {

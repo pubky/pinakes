@@ -280,8 +280,11 @@ impl Source for Discogs {
             }],
         })
     }
-    fn configure(&self, config: &crate::config::Config) {
-        configure(config);
+    fn credentials(&self) -> Option<super::Credentials> {
+        Some(super::Credentials {
+            configure: Some(configure),
+            ..Default::default()
+        })
     }
     fn reads(&self, uri: &str) -> bool {
         link(uri).is_some()
@@ -358,14 +361,14 @@ pub mod also_on {
         fn id(&self) -> &'static str {
             "discogs"
         }
-        fn takes_token(&self) -> bool {
-            true
-        }
-        fn app_key_variables(&self) -> Option<(&'static str, &'static str)> {
-            Some((
-                "PINAKES_DISCOGS_CONSUMER_KEY",
-                "PINAKES_DISCOGS_CONSUMER_SECRET",
-            ))
+        fn credentials(&self) -> Option<also_on::Credentials> {
+            Some(also_on::Credentials {
+                token: true,
+                app_key_variables: Some((
+                    "PINAKES_DISCOGS_CONSUMER_KEY",
+                    "PINAKES_DISCOGS_CONSUMER_SECRET",
+                )),
+            })
         }
         fn applies(&self, subject: &Subject) -> bool {
             super::of_uri(&subject.uri).is_some()
