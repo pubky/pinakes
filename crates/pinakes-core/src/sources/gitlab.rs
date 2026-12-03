@@ -447,6 +447,11 @@ impl Source for Gitlab {
             None => KNOWN.contains(&t.host.as_str()) || t.distinctive(),
         })
     }
+    /// A probe of a host not yet known that gets no answer fails the read only where the link
+    /// has a stored card (`Context::has_card`), which then stays.
+    fn asks_for_card(&self) -> bool {
+        true
+    }
     fn alias_root(&self, uri: &str) -> Option<String> {
         // `{project}.git` names the project, on the instances known without asking.
         let t = Target::of_uri(uri)?;
@@ -520,9 +525,26 @@ impl Source for Gitlab {
                     }
                     Err(Declined.into())
                 };
+                // This daemon's own host budget waits. On an unknown host, where the link has a
+                // stored card, every failure but a refusal (`resolver::refusal`: a wall, the egress
+                // policy) fails the read and the card stays. Without one, a busy answer (a 429, a
+                // 408, a server error) and a read that got no answer (`unanswered`) give a web card
+                // for now and nothing is remembered; any other failure (an answer the fetch
+                // refuses or cannot read) is not GitLab for the memo's day.
                 let f = match cx.fetch(&url, &json).await {
                     Ok(f) => f,
-                    Err(e) if unknown && !super::own_rate_limit(&e) => return not_gitlab(),
+                    Err(e) if super::own_rate_limit(&e) => return Err(e),
+                    Err(e) if unknown && !crate::resolver::refusal(&e) && cx.has_card(uri) => {
+                        return Err(e)
+                    }
+                    Err(e)
+                        if unknown
+                            && (e.is::<crate::resolver::RetryLater>()
+                                || crate::resolver::unanswered(&e)) =>
+                    {
+                        return Err(Declined.into())
+                    }
+                    Err(_) if unknown => return not_gitlab(),
                     Err(e) => return Err(e),
                 };
                 // On 200: whether the JSON answer is the object asked for.
@@ -1005,6 +1027,50 @@ mod tests {
         }
     }
 
+    /// A read of an unknown host whose answer could not be read (a connection closed mid-answer)
+    /// fails where the link has a stored card, which stays, and nothing is remembered; without
+    /// one, the host is not GitLab for the day and the link gets a web card, as before.
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_answer_keeps_a_stored_card() {
+        let (egress, _) = fixture::egress_broken("broken.example", vec![]);
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let link = "https://broken.example/a/b/-/tree/main";
+        let stored = crate::sources::Stored::card(link);
+        let error = crate::sources::with_stored(stored, Gitlab.resolve(&cx, link))
+            .await
+            .unwrap_err();
+        assert_eq!(crate::resolver::error_class(&error), "parse", "{error:#}");
+        assert_eq!(INSTANCES.get("broken.example"), None);
+        let error = Gitlab.resolve(&cx, link).await.unwrap_err();
+        assert!(error.is::<Declined>(), "{error:#}");
+        assert_eq!(INSTANCES.get("broken.example"), Some(false));
+    }
+
+    /// A read of an unknown host that got no answer (its name did not resolve) leaves the host
+    /// unjudged: a link with a stored card fails the read, so the card stays; one without gets
+    /// an ordinary web card for now.
+    #[tokio::test(start_paused = true)]
+    async fn a_read_without_an_answer_judges_no_host() {
+        let (egress, _) = fixture::egress_without_name("unresolved.example", vec![]);
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let link = "https://unresolved.example/a/b/-/tree/main";
+        let error = Gitlab.resolve(&cx, link).await.unwrap_err();
+        assert!(error.is::<Declined>(), "{error:#}");
+        assert_eq!(INSTANCES.get("unresolved.example"), None);
+        let stored = crate::sources::Stored::card(link);
+        let error = crate::sources::with_stored(stored, Gitlab.resolve(&cx, link))
+            .await
+            .unwrap_err();
+        assert_eq!(crate::resolver::error_class(&error), "dns", "{error:#}");
+        assert_eq!(INSTANCES.get("unresolved.example"), None);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn failures_judge_unknown_hosts_only() {
         let (egress, recorded) = fixture::egress(vec![
@@ -1025,21 +1091,20 @@ mod tests {
             egress: &egress,
             ttl: 3600,
         };
-        // An unknown host that fails is not GitLab for a day.
+        // A busy unknown host is not judged: a link without a stored card gets a web card for
+        // now; one with a card fails the read, so the card stays.
         let busy = "https://busy.example/a/b/-/tree/main";
-        assert!(Gitlab
-            .resolve(&cx, busy)
+        let error = Gitlab.resolve(&cx, busy).await.unwrap_err();
+        assert!(error.is::<Declined>(), "{error:#}");
+        assert_eq!(INSTANCES.get("busy.example"), None);
+        assert!(Gitlab.reads(busy));
+        let stored = crate::sources::Stored::card(busy);
+        let error = crate::sources::with_stored(stored, Gitlab.resolve(&cx, busy))
             .await
-            .unwrap_err()
-            .is::<Declined>());
-        assert!(!Gitlab.reads(busy));
-        let asked = recorded.asked().len();
-        assert!(Gitlab
-            .resolve(&cx, busy)
-            .await
-            .unwrap_err()
-            .is::<Declined>());
-        assert_eq!(recorded.asked().len(), asked);
+            .unwrap_err();
+        assert!(error.is::<crate::resolver::RetryLater>(), "{error:#}");
+        assert_eq!(INSTANCES.get("busy.example"), None);
+        assert!(!recorded.asked().is_empty());
         // A known instance answering something else once stays an instance.
         let known = "https://framagit.org/a/b";
         assert!(Gitlab

@@ -1074,7 +1074,7 @@ class (`last_error`) decides what a failure costs:
 | Class | When | Charged | Dead-letters |
 | --- | --- | --- | --- |
 | `timeout` | No answer in time | Past `limits.timeout_grace` in a row (by default from the fourth) | After `limits.max_failures` charged |
-| `upstream`, `http_5xx`, `http_4xx` as a wait | An official source, an ISBN or DOI card, or an event platform got a 5xx, 408 or 429; Nominatim answered 5xx; any other request got a 429 | No | Only once the failures have lasted three days |
+| `upstream`, `http_5xx`, `http_4xx` as a wait; `dns` from a name lookup | An official source, an ISBN or DOI card, or an event platform got a 5xx, 408 or 429; Nominatim answered 5xx; any other request got a 429; the host's name did not resolve | No | Only once the failures have lasted three days |
 | `connect`, never answered | Connection refused, reset or aborted, or host unreachable | No | Never |
 | `connect`, named by a resolver; TLS failures (stored `connect`) | A PKARR relay, a key-pinned homeserver, a bad certificate | Yes | After `limits.max_failures` |
 | `rate_limited`, `discovery_cached`, `quota` | The daemon's own wait: its host budget, a cached failure, the operator's quota (GitHub's token limit, Nominatim's 429) | No | Never |
@@ -1090,7 +1090,7 @@ class (`last_error`) decides what a failure costs:
 | `too_complex` | A [parse](#html-parsing) past its limits | Final | No |
 | `http_5xx`, `http_4xx` | A web page, calendar feed or Pubky object answered 5xx, or a 4xx that is neither missing, unreachable nor a 429 (408 included) | Yes | After `limits.max_failures`: at the defaults, about 8 minutes (30 + 60 + 120 + 240 seconds of backoff) |
 | Any charged failure on the `geo` route | A `geo:` URI or map point that fails to resolve | Yes | At the first attempt |
-| `dns`, `parse`, `too_large` and the rest | Anything else | Yes | After `limits.max_failures` |
+| `dns` named by a resolver (no PKARR record), `parse`, `too_large` and the rest | Anything else | Yes | After `limits.max_failures` |
 
 Details:
 
@@ -1098,7 +1098,9 @@ Details:
   is longer. The backoff doubles while one of these answers follows another (the streak is kept in
   `timeout_streak`). Three days are measured as the backoff of the streak's waits from its first; at the
   defaults that is the 79th in a row. Until then an accepted card keeps its status, and a link with no
-  card yet shows `error` after `limits.max_failures` in a row.
+  card yet shows `error` after `limits.max_failures` in a row. A host's name that does not resolve
+  waits the same way: a short DNS outage leaves a stored card `ok` and its refreshes going, and a name
+  gone for good dead-letters after three days.
 - **Never answered.** The streak is kept in `timeout_streak` while `last_error` is `connect`. A link
   with no card yet turns `error` after `limits.max_failures` in a row and is still retried.
 - **Refusals.** A link a social site refuses (its sign-in redirect, a challenge page, a 401 or 403, a
@@ -1107,7 +1109,8 @@ Details:
   `timeout_streak` while `last_error` is `wall`, both for a kept card and for a `blocked` card; a read
   that answers ends it, and another failure in between starts it again. A card found gone stays gone: a refusal says nothing
   about the object. Asking a site that refuses the request again soon only makes it refuse longer.
-- **Own waits** keep the streak of a refused connection, an upstream wait or a refusal.
+- **Own waits** keep the streak of a refused connection, a failed name lookup, an upstream wait or a
+  refusal.
 
 ### Missing results
 
