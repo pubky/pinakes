@@ -370,13 +370,15 @@ pub fn checked(source: &dyn super::Source, card: &Card) -> ResourceMeta {
 
 /// A source's document, however its read built it, checked the way the `official` route checks
 /// it: every attribute is one of the source's facts (or, on a card of a source that hooks pages,
-/// any web attribute, `resolver::web::ATTRIBUTES`), the type is known, only a type that happens at a time ([`DATED`]) or
-/// a job posting (`scheduler::next` reads its start and end apart) has a start or end, and the
+/// any web attribute, `resolver::web::ATTRIBUTES`), the type is known, only a type that happens
+/// at a time ([`DATED`]) or a job posting (`scheduler::next` reads its start and end apart) has
+/// a start or end, and the
 /// document fits its bounds without dropping a fact or a related entry. A root in the source's
 /// own scheme (`source_root`, else the link) has a page from the root alone, and it and the
 /// card's page (`page_url`) are addresses of the root, unless that page is one the source does
-/// not read and names the object only in its fragment, which a link keeps none of. The bounded document. Every source module's tests
-/// pass the cards they parse through it, or through [`checked`].
+/// not read and names the object only in its fragment, which a link keeps none of. The bounded
+/// document. Every source module's tests pass the cards they parse through it, or through
+/// [`checked`].
 #[cfg(test)]
 pub fn checked_doc(source: &dyn super::Source, doc: &ResourceMeta) -> ResourceMeta {
     let name = source.name();

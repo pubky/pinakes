@@ -1791,6 +1791,18 @@ mod tests {
                     && args.is_some_and(|args| args.trim_start().starts_with('&'))
             })
         };
+        // ... and the name is kit's: called by its path or imported from kit, never a function
+        // of that name the tests define themselves.
+        let from_kit = |text: &str| {
+            let imported = text.match_indices("kit::{").any(|(at, _)| {
+                text[at..]
+                    .split_once('}')
+                    .is_some_and(|(list, _)| list.contains("checked"))
+            });
+            (text.contains("kit::checked") || imported)
+                && !text.contains("fn checked(")
+                && !text.contains("fn checked_doc(")
+        };
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/sources");
         let mut checked = std::collections::BTreeSet::new();
         for entry in std::fs::read_dir(&dir).unwrap() {
@@ -1816,7 +1828,7 @@ mod tests {
             // The module's own tests, at its top level (an inner module may have its own).
             let tests = text.find("\nmod tests").map(|at| &text[at..]);
             assert!(
-                tests.is_some_and(calls_checked),
+                tests.is_some_and(|tests| calls_checked(tests) && from_kit(tests)),
                 "src/sources/{file}: its tests pass no card through kit::checked or kit::checked_doc"
             );
             checked.insert(file.trim_end_matches(".rs").to_owned());
