@@ -44,6 +44,16 @@
     "status": 200,
     "url": "https://openlibrary.org/isbn/9780141913414.json"
   },
+  "ol-isbn-9780441007462": {
+    "bytes": 3395,
+    "content_type": "application/json",
+    "file": "ol-isbn-9780441007462.json",
+    "note": "Open Library edition of ISBN 9780441007462 (Neuromancer, Ace).",
+    "recorded_at": "2026-12-03T06:33:39+00:00",
+    "sha256": "29a6561e23a85bc0186a293108a533706cd1dca3b8a315a668ede28e9a88a9f2",
+    "status": 200,
+    "url": "https://openlibrary.org/isbn/9780441007462.json"
+  },
   "ol-isbn-9780743273565": {
     "bytes": 2490,
     "content_type": "application/json",
@@ -97,5 +107,65 @@
     "sha256": "094c8a366b5d9dd8d7b38778cb071aff2fbb71f874335cbb91d8d7348dc3202a",
     "status": 200,
     "url": "https://openlibrary.org/works/OL893415W.json"
+  },
+  "wikidata-labels-gatsby": {
+    "bytes": 383,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-labels-gatsby.json",
+    "note": "Labels of The Great Gatsby's (Q214371) author, genres and series.",
+    "recorded_at": "2026-12-03T06:33:39+00:00",
+    "sha256": "fc0a7d84de54aaa6e05003eda2bac5a677840ae20e988d338850a16616ceac5d",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q1544219%7CQ80930%7CQ93354&props=labels&languages=en%7Cmul&format=json"
+  },
+  "wikidata-labels-hobbit": {
+    "bytes": 479,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-labels-hobbit.json",
+    "note": "Labels of The Hobbit's (Q74287) author, genres and series.",
+    "recorded_at": "2026-12-03T06:33:39+00:00",
+    "sha256": "b8f2f34a1eea7b60b12ed7bee982acd1c3701cec70f0e8fea18f0ab483960b45",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q111984153%7CQ3811649%7CQ699%7CQ892&props=labels&languages=en%7Cmul&format=json"
+  },
+  "wikidata-labels-neuromancer": {
+    "bytes": 589,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-labels-neuromancer.json",
+    "note": "Labels of Neuromancer's (Q662029) author, genres and series.",
+    "recorded_at": "2026-12-03T06:33:39+00:00",
+    "sha256": "beefd0314204e06383e08e6d2b47a40593e909f79d9c5f4a4b919c249195a433",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q15062348%7CQ188987%7CQ24925%7CQ2610590%7CQ26228231&props=labels&languages=en%7Cmul&format=json"
+  },
+  "wikidata-q127162997": {
+    "bytes": 18042,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-q127162997.json",
+    "note": "Neuromancer, Ace edition: P212 978-0-441-00746-2, P629 Q662029.",
+    "recorded_at": "2026-12-03T06:33:39+00:00",
+    "sha256": "0b4a77a06abb2cdae889a141f7783e8583147047bfa770681c62c6d3a20c94bd",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q127162997&props=claims%7Csitelinks%2Furls&format=json"
+  },
+  "wikidata-q662029": {
+    "bytes": 52897,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-q662029.json.gz",
+    "note": "Neuromancer (Q662029), the work.",
+    "recorded_at": "2026-12-03T06:33:39+00:00",
+    "sha256": "4d7162dac46f11bb0b19f99c3163489907abbcf80d49790cc5317b8f37c6be02",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q662029&props=claims%7Csitelinks%2Furls&format=json"
+  },
+  "wikidata-search-isbn-9780441007462": {
+    "bytes": 236,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-search-isbn-9780441007462.json",
+    "note": "Wikidata search for the items carrying ISBN 9780441007462 in any hyphenation (P212, P957).",
+    "recorded_at": "2026-12-03T06:33:39+00:00",
+    "sha256": "5631e6c17d28024b30b2ce5b7cd47affab493f04617789f459d2e7d396a72358",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=haswbstatement%3AP212%3D978-0-44-100746-2%7CP212%3D978-0-441-00746-2%7CP212%3D978-0-4410-0746-2%7CP212%3D978-0-44100-746-2%7CP212%3D978-0-441007-46-2%7CP212%3D978-0-4410074-6-2%7CP212%3D978-04-4-100746-2%7CP212%3D978-04-41-00746-2%7CP212%3D978-04-410-0746-2%7CP212%3D978-04-4100-746-2%7CP212%3D978-04-41007-46-2%7CP212%3D978-04-410074-6-2%7CP212%3D978-044-1-00746-2%7CP212%3D978-044-10-0746-2%7CP212%3D978-044-100-746-2%7CP212%3D978-044-1007-46-2%7CP212%3D978-044-10074-6-2%7CP212%3D978-0441-0-0746-2%7CP212%3D978-0441-00-746-2%7CP212%3D978-0441-007-46-2%7CP212%3D978-0441-0074-6-2%7CP212%3D978-04410-0-746-2%7CP212%3D978-04410-07-46-2%7CP212%3D978-04410-074-6-2%7CP957%3D0-44-100746-5%7CP957%3D0-441-00746-5%7CP957%3D0-4410-0746-5%7CP957%3D0-44100-746-5%7CP957%3D0-441007-46-5%7CP957%3D0-4410074-6-5%7CP957%3D04-4-100746-5%7CP957%3D04-41-00746-5%7CP957%3D04-410-0746-5%7CP957%3D04-4100-746-5%7CP957%3D04-41007-46-5%7CP957%3D04-410074-6-5%7CP957%3D044-1-00746-5%7CP957%3D044-10-0746-5%7CP957%3D044-100-746-5%7CP957%3D044-1007-46-5%7CP957%3D044-10074-6-5%7CP957%3D0441-0-0746-5%7CP957%3D0441-00-746-5%7CP957%3D0441-007-46-5%7CP957%3D0441-0074-6-5%7CP957%3D04410-0-746-5%7CP957%3D04410-07-46-5%7CP957%3D04410-074-6-5&srlimit=5&format=json"
   }
 }
