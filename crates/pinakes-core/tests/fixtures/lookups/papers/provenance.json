@@ -95,6 +95,26 @@
     "status": 200,
     "url": "https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?ids=10.1038/nature12373,10.1093/nar/gks1195,10.9999/pinakes-no-such-doi&format=json&tool=pinakes&email=info%40synonym.to"
   },
+  "openalex-arxiv-1304.1068": {
+    "bytes": 10313,
+    "content_type": "application/json",
+    "file": "openalex-arxiv-1304.1068.json",
+    "note": "An arXiv preprint OpenAlex files under its journal version: the answer names doi 10.1038/nature12373, so it is no answer for the preprint.",
+    "recorded_at": "2026-12-03T02:08:20+00:00",
+    "sha256": "99567696bde6dedceb3d1b06fa410602b8f07c731fbed881d8187a3464333fa2",
+    "status": 200,
+    "url": "https://api.openalex.org/works/doi:10.48550/arxiv.1304.1068?select=id%2Cdoi%2Cdisplay_name%2Cpublication_year%2Ctype%2Ccited_by_count%2Cauthorships%2Cprimary_location%2Copen_access%2Cbest_oa_location%2Cis_retracted&mailto=info%40synonym.to"
+  },
+  "openalex-arxiv-2607.12428": {
+    "bytes": 4124,
+    "content_type": "application/json",
+    "file": "openalex-arxiv-2607.12428.json",
+    "note": "An arXiv preprint OpenAlex files under its own arXiv DOI (type preprint).",
+    "recorded_at": "2026-12-03T02:08:19+00:00",
+    "sha256": "9300a30974b8eb5549d1866984589c5b5ecb31f69d78f47caf014954e1ac3b4e",
+    "status": 200,
+    "url": "https://api.openalex.org/works/doi:10.48550/arxiv.2607.12428?select=id%2Cdoi%2Cdisplay_name%2Cpublication_year%2Ctype%2Ccited_by_count%2Cauthorships%2Cprimary_location%2Copen_access%2Cbest_oa_location%2Cis_retracted&mailto=info%40synonym.to"
+  },
   "openalex-chapter": {
     "bytes": 2038,
     "content_type": "application/json",

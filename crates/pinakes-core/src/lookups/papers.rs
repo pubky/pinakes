@@ -33,27 +33,10 @@ pub fn arxiv_key(id: &str) -> Key {
 
 /// An arXiv id without its version: `2101.00001` (new style) or `hep-th/9901001` (old style).
 pub fn arxiv_id(value: &str) -> Option<String> {
-    let value = value.strip_suffix(".pdf").unwrap_or(value);
-    let base = match value.rfind('v') {
-        Some(at) if at > 0 && plain(&value[at + 1..], 3, |c| c.is_ascii_digit()) => &value[..at],
-        _ => value,
-    };
-    let new_style = base.split_once('.').is_some_and(|(ym, n)| {
-        plain(ym, 4, |c| c.is_ascii_digit())
-            && ym.len() == 4
-            && (4..=5).contains(&n.len())
-            && n.bytes().all(|b| b.is_ascii_digit())
-    });
-    let old_style = base.split_once('/').is_some_and(|(archive, n)| {
-        plain(archive, 20, |c| {
-            c.is_ascii_lowercase() || c == '-' || c == '.'
-        }) && n.len() == 7
-            && n.bytes().all(|b| b.is_ascii_digit())
-    });
-    (new_style || old_style).then(|| base.to_owned())
+    crate::links::arxiv_id(value)
 }
 
-/// The arXiv id of an arXiv page (`arxiv.org/abs|pdf/{id}`), an alphaXiv page, or arXiv's DOI
+/// The arXiv id of an arXiv page (`arxiv.org/abs|pdf|html/{id}`), an alphaXiv page, or arXiv's DOI
 /// (`doi.org/10.48550/arXiv.{id}`, `doi:10.48550/arXiv.{id}`).
 pub fn arxiv_from_uri(uri: &str) -> Option<String> {
     if let Some(d) = doi(uri) {
@@ -65,7 +48,8 @@ pub fn arxiv_from_uri(uri: &str) -> Option<String> {
     let rest = match host {
         "arxiv.org" | "www.arxiv.org" | "export.arxiv.org" => path
             .strip_prefix("abs/")
-            .or_else(|| path.strip_prefix("pdf/")),
+            .or_else(|| path.strip_prefix("pdf/"))
+            .or_else(|| path.strip_prefix("html/")),
         "alphaxiv.org" | "www.alphaxiv.org" => path.strip_prefix("abs/"),
         _ => None,
     }?;
@@ -307,6 +291,72 @@ pub fn parse_datacite_arxiv(
     Ok((found, journal))
 }
 
+/// What arXiv's DataCite record says of the paper (DataCite's metadata is CC0): the first
+/// [`OPENALEX_AUTHORS`] authors in the record's order (`authors`, `Given Family`, joined with
+/// `, `, at most 512 bytes) and how many there are (`author_count`), and the day its first version
+/// was submitted (`published`, `YYYY-MM-DD`; else the record's publication year). Nothing for an
+/// answer [`parse_datacite_arxiv`] does not take.
+pub fn datacite_arxiv_facts(status: u16, raw: &[u8], arxiv: &str) -> Vec<(&'static str, String)> {
+    if !matches!(parse_datacite_arxiv(status, raw, arxiv), Ok((ref f, _)) if !f.keys.is_empty()) {
+        return vec![];
+    }
+    let Ok(response) = serde_json::from_slice::<Value>(raw) else {
+        return vec![];
+    };
+    let record = &response["data"]["attributes"];
+    let creators = record["creators"].as_array().map_or(&[][..], Vec::as_slice);
+    let names = creators.iter().filter_map(|c| {
+        let part = |k: &str| one_line(c[k].as_str(), 64);
+        match (part("givenName"), part("familyName")) {
+            (Some(given), Some(family)) => one_line(Some(&format!("{given} {family}")), 128),
+            _ => one_line(c["name"].as_str(), 128),
+        }
+    });
+    let mut facts = Vec::new();
+    if let Some(authors) = joined_names(names) {
+        facts.push(("authors", authors));
+        facts.push(("author_count", creators.len().to_string()));
+    }
+    let day = |d: &str| {
+        let day = d.get(..10)?;
+        chrono::NaiveDate::parse_from_str(day, "%Y-%m-%d")
+            .ok()
+            .map(|_| day.to_owned())
+    };
+    let submitted = record["dates"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|d| d["dateType"] == "Submitted")
+        .filter_map(|d| day(d["date"].as_str()?))
+        .min();
+    let year = || {
+        record["publicationYear"]
+            .as_i64()
+            .or_else(|| record["publicationYear"].as_str()?.parse().ok())
+            .filter(|y| (1000..=3000).contains(y))
+            .map(|y| y.to_string())
+    };
+    if let Some(published) = submitted.or_else(year) {
+        facts.push(("published", published));
+    }
+    facts
+}
+
+/// Names joined with `, `, the first [`OPENALEX_AUTHORS`], as many as fit in a fact (512 bytes).
+fn joined_names(names: impl Iterator<Item = String>) -> Option<String> {
+    let mut joined = String::new();
+    for name in names.take(OPENALEX_AUTHORS) {
+        let separator = if joined.is_empty() { "" } else { ", " };
+        if joined.len() + separator.len() + name.len() > FACT_CAP {
+            break;
+        }
+        joined.push_str(separator);
+        joined.push_str(&name);
+    }
+    (!joined.is_empty()).then_some(joined)
+}
+
 /// arXiv records that say they are a version of `doi` (the reverse of the above).
 pub fn datacite_versions_request(doi: &str) -> Option<Request> {
     if doi.contains(['"', '\\']) {
@@ -494,8 +544,9 @@ pub fn openalex_card_type(work_type: &str) -> Option<&'static str> {
     })
 }
 
-/// OpenAlex's work for `doi`, or `None` when it has none (404). The answer must be for the same
-/// DOI and name its work ID.
+/// OpenAlex's work for `doi`, or `None` when it has none (404) or answers with a work of no or
+/// another DOI (OpenAlex files an arXiv preprint under its journal version: that work is not the
+/// preprint's own). The answer must name its work ID.
 ///
 /// Facts: the first [`OPENALEX_AUTHORS`] authors in the work's order (`authors`, joined with `, `,
 /// at most 512 bytes) and how many there are (`author_count`), the venue of its primary location,
@@ -509,14 +560,10 @@ pub fn parse_openalex(status: u16, raw: &[u8], doi: &str) -> Result<Option<OpenA
         return Ok(None);
     };
     let work: Value = serde_json::from_slice(raw)?;
-    let got = work["doi"]
-        .as_str()
-        .and_then(crate::links::doi)
-        .context("no doi")?;
-    anyhow::ensure!(
-        got.eq_ignore_ascii_case(doi),
-        "openalex answered for another DOI"
-    );
+    let got = work["doi"].as_str().and_then(crate::links::doi);
+    if !got.is_some_and(|got| got.eq_ignore_ascii_case(doi)) {
+        return Ok(None);
+    }
     let id = work["id"]
         .as_str()
         .and_then(|i| i.strip_prefix("https://openalex.org/"))
@@ -526,20 +573,11 @@ pub fn parse_openalex(status: u16, raw: &[u8], doi: &str) -> Result<Option<OpenA
     let authorships = work["authorships"]
         .as_array()
         .map_or(&[][..], Vec::as_slice);
-    let mut authors = String::new();
-    for name in authorships
-        .iter()
-        .filter_map(|a| one_line(a.pointer("/author/display_name")?.as_str(), 128))
-        .take(OPENALEX_AUTHORS)
-    {
-        let separator = if authors.is_empty() { "" } else { ", " };
-        if authors.len() + separator.len() + name.len() > FACT_CAP {
-            break;
-        }
-        authors.push_str(separator);
-        authors.push_str(&name);
-    }
-    if !authors.is_empty() {
+    if let Some(authors) = joined_names(
+        authorships
+            .iter()
+            .filter_map(|a| one_line(a.pointer("/author/display_name")?.as_str(), 128)),
+    ) {
         facts.push(("authors", authors));
         facts.push(("author_count", authorships.len().to_string()));
     }
@@ -589,7 +627,7 @@ pub fn parse_openalex(status: u16, raw: &[u8], doi: &str) -> Result<Option<OpenA
         let best = &work["best_oa_location"];
         let best_named = [&best["landing_page_url"], &best["pdf_url"]]
             .iter()
-            .any(|u| u.as_str() == Some(url.as_str()));
+            .any(|u| u.as_str().and_then(web_url).as_ref() == Some(&url));
         let mut link = if let Some(id) = arxiv_from_uri(url.as_str()) {
             arxiv_links(&id, "openalex").remove(0)
         } else if let Some(id) = (url.host_str() == Some("pmc.ncbi.nlm.nih.gov"))
@@ -818,6 +856,25 @@ pub mod also_on {
         fn id(&self) -> &'static str {
             "datacite"
         }
+        fn fills(&self) -> &'static [&'static str] {
+            &["published"]
+        }
+        /// An arXiv paper's web card (its abstract page, typed as a plain page) is a
+        /// `ScholarlyArticle` while DataCite's record of it holds a `published` date.
+        fn fill_card(&self, facts: &[also_on::Fact], doc: &mut crate::model::ResourceMeta) -> bool {
+            if doc.source != "web"
+                || !matches!(
+                    doc.type_name.as_str(),
+                    "WebPage" | "Article" | "CreativeWork"
+                )
+                || crate::links::arxiv_page(&doc.url).as_deref() != Some(doc.url.as_str())
+                || !facts.iter().any(|f| f.name == "published")
+            {
+                return false;
+            }
+            doc.set_type("ScholarlyArticle");
+            true
+        }
         fn applies(&self, subject: &Subject) -> bool {
             journal_doi(subject).is_some()
                 || crate::lookups::papers::arxiv_from_uri(&subject.uri).is_some()
@@ -835,12 +892,15 @@ pub mod also_on {
                 let Some(request) = papers::datacite_arxiv_request(&id) else {
                     return Ok(found.into_also_on("datacite"));
                 };
+                let mut facts = vec![];
                 let record = secondary(
                     "datacite",
                     &mut retry,
                     async {
                         let f = send(cx, &request, "datacite_busy").await?;
-                        papers::parse_datacite_arxiv(f.status, &f.body, &id)
+                        let record = papers::parse_datacite_arxiv(f.status, &f.body, &id)?;
+                        facts = papers::datacite_arxiv_facts(f.status, &f.body, &id);
+                        Ok(record)
                     }
                     .await,
                 );
@@ -855,7 +915,18 @@ pub mod also_on {
                         }
                     }
                 }
-                return Ok(with_retry(found.into_also_on("datacite"), retry));
+                let mut found = found.into_also_on("datacite");
+                found.facts = facts
+                    .into_iter()
+                    .map(|(name, value)| also_on::Fact::new(name, value))
+                    .collect();
+                // The card is read again now when the type it would take changed.
+                found.reread = subject.doc.as_ref().is_some_and(|doc| {
+                    let mut after = doc.clone();
+                    self.fill_card(&found.facts, &mut after);
+                    after.type_name != doc.type_name
+                });
+                return Ok(with_retry(found, retry));
             }
             let Some(doi) = journal_doi(subject) else {
                 return Ok(also_on::Found::default());
@@ -937,7 +1008,19 @@ pub mod also_on {
     /// OpenAlex's record of a DOI card's work: its authors, venue, year, citations, type and open
     /// access status as facts, its OpenAlex key and page, and its best open copy. A card the DOI's
     /// registry typed as an article takes a more exact type from it ([`OpenAlex::fill_card`]).
+    /// An arXiv paper is asked by its arXiv DOI (`10.48550/arxiv.{id}`), and only a work filed
+    /// under that DOI answers; its authors come from DataCite (`datacite`), not from here.
     pub struct OpenAlex;
+
+    impl OpenAlex {
+        /// The DOI asked for a card: its own (not arXiv's), else its arXiv paper's arXiv DOI.
+        fn doi(subject: &Subject) -> Option<(String, bool)> {
+            journal_doi(subject).map(|d| (d, false)).or_else(|| {
+                crate::lookups::papers::arxiv_from_uri(&subject.uri)
+                    .map(|id| (format!("10.48550/arxiv.{}", id.to_lowercase()), true))
+            })
+        }
+    }
 
     #[async_trait]
     impl Source for OpenAlex {
@@ -970,7 +1053,7 @@ pub mod also_on {
             "openalex"
         }
         fn applies(&self, subject: &Subject) -> bool {
-            journal_doi(subject).is_some()
+            Self::doi(subject).is_some()
         }
         fn fills(&self) -> &'static [&'static str] {
             &["work_type"]
@@ -994,13 +1077,21 @@ pub mod also_on {
         }
         async fn lookup(&self, cx: &Context, subject: &Subject) -> Result<also_on::Found> {
             use crate::lookups::papers;
-            let Some(doi) = journal_doi(subject) else {
+            let Some((doi, arxiv)) = Self::doi(subject) else {
                 return Ok(also_on::Found::default());
             };
             let Some(request) = papers::openalex_request(&doi, &cx.config.http.contact) else {
                 return Ok(also_on::Found::default());
             };
-            let f = send(cx, &request, "openalex_busy").await?;
+            let f = match send(cx, &request, "openalex_busy").await {
+                Ok(f) => f,
+                // A record past the body cap (a collaboration's thousands of authors) is no
+                // answer: the card gets nothing from OpenAlex, and the run does not fail.
+                Err(error) if crate::resolver::egress::over_cap(&error) => {
+                    return Ok(also_on::Found::default())
+                }
+                Err(error) => return Err(error),
+            };
             let Some(work) = papers::parse_openalex(f.status, &f.body, &doi)? else {
                 return Ok(also_on::Found::default());
             };
@@ -1013,6 +1104,7 @@ pub mod also_on {
             found.facts = work
                 .facts
                 .into_iter()
+                .filter(|(name, _)| !arxiv || !matches!(*name, "authors" | "author_count"))
                 .map(|(name, value)| also_on::Fact::new(name, value))
                 .collect();
             // The card is read again now when the type it would take changed.
@@ -1040,7 +1132,7 @@ pub mod also_on {
             cx.config = std::sync::Arc::new(config);
             let doi = at("doi:10.1038/nature12373");
             assert!(OpenAlex.applies(&doi));
-            assert!(!OpenAlex.applies(&at("https://arxiv.org/abs/1304.1068")));
+            assert!(OpenAlex.applies(&at("https://arxiv.org/abs/1304.1068")));
             let found = OpenAlex.lookup(&cx, &doi).await.unwrap();
             assert_eq!(keys(&found), ["openalex:W2159974629"]);
             assert_eq!(
@@ -1108,11 +1200,71 @@ pub mod also_on {
                 .await
                 .unwrap();
             assert_eq!(missing, Default::default());
+            // An arXiv paper OpenAlex files under its own arXiv DOI: its facts but not its authors
+            // (DataCite gives those), its key and page.
+            let preprint = OpenAlex
+                .lookup(&cx, &at("https://arxiv.org/html/2607.12428v1"))
+                .await
+                .unwrap();
+            assert_eq!(keys(&preprint), ["openalex:W7168425616"]);
+            assert!(preprint
+                .facts
+                .contains(&also_on::Fact::new("work_type", "preprint")));
+            assert!(!preprint.facts.iter().any(|f| f.name.starts_with("author")));
+            // One OpenAlex files under its journal version (Nature): no answer of the preprint's.
+            let merged = OpenAlex
+                .lookup(&cx, &at("https://arxiv.org/abs/1304.1068"))
+                .await
+                .unwrap();
+            assert_eq!(merged, Default::default());
             assert_eq!(
                 OpenAlex.search_key("openalex", "w2159974629").as_deref(),
                 Some("openalex:W2159974629")
             );
             assert_eq!(OpenAlex.search_key("openalex", "W0"), None);
+        }
+
+        /// arXiv's DataCite record gives an arXiv paper's authors and first submission day, and
+        /// its abstract page's web card the type ScholarlyArticle.
+        #[tokio::test(start_paused = true)]
+        async fn arxiv_facts_and_type() {
+            let cx = recorded(vec![]);
+            let uri = "https://arxiv.org/abs/1304.1068";
+            let mut doc = crate::model::ResourceMeta::new(uri, "web", 3600);
+            let paper = Subject {
+                doc: Some(doc.clone()),
+                ..at(uri)
+            };
+            let found = Datacite.lookup(&cx, &paper).await.unwrap();
+            let fact = |name: &str| {
+                found
+                    .facts
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| f.value.as_str())
+            };
+            assert!(fact("authors")
+                .unwrap()
+                .starts_with("G. Kucsko, P. C. Maurer, N. Y. Yao"));
+            assert_eq!(fact("author_count"), Some("8"));
+            assert_eq!(fact("published"), Some("2013-04-03"));
+            assert!(found.reread);
+            assert_eq!(doc.type_name, "WebPage");
+            assert!(Datacite.fill_card(&found.facts, &mut doc));
+            assert_eq!(doc.type_name, "ScholarlyArticle");
+            // Not without the date, nor on another card.
+            let mut plain = crate::model::ResourceMeta::new(uri, "web", 3600);
+            assert!(!Datacite.fill_card(&[], &mut plain));
+            let mut other =
+                crate::model::ResourceMeta::new("https://example.com/abs/1304.1068", "web", 3600);
+            assert!(!Datacite.fill_card(&found.facts, &mut other));
+            assert_eq!(other.type_name, "WebPage");
+            // A DOI card gets no DataCite facts.
+            let journal = Datacite
+                .lookup(&cx, &at("doi:10.1038/nature12373"))
+                .await
+                .unwrap();
+            assert!(journal.facts.is_empty());
         }
 
         #[tokio::test(start_paused = true)]
@@ -1313,6 +1465,7 @@ pub mod also_on {
                 let _ = papers::parse_crossref_preprint(status, raw, "10.1000/x", "1304.1068");
                 let _ = papers::parse_hugging_face(status, raw, "1304.1068");
                 let _ = papers::parse_openalex(status, raw, "10.1000/x");
+                let _ = papers::datacite_arxiv_facts(status, raw, "1304.1068");
             }
         }
 
