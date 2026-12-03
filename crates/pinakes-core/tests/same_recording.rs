@@ -1411,11 +1411,10 @@ async fn a_changed_recording_and_the_orphan_cleanup_never_deadlock_over_its_pair
         tokio::spawn(async move { same_recording::read(&reader, &me).await })
     };
     common::lock_waiters_reach(&pool, 1, "the pass").await;
-    // The cleanup waits for the pass's transaction (the hint's write lock), then goes on.
-    let deleting = {
-        let pool = pool.clone();
-        tokio::spawn(async move { changes::delete_orphans(&pool, 7).await })
-    };
+    // The cleanup waits for the pass's transaction (the hint's write lock), then goes on. It
+    // looks for a deadlock only after a minute: a cycle is the pass's to find, and fails it.
+    let cleanup = common::deadlock_check_after(&pool, "60s").await;
+    let deleting = tokio::spawn(async move { changes::delete_orphans(&cleanup, 7).await });
     common::lock_waiters_reach(&pool, 2, "the cleanup").await;
     sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(PAUSE)
@@ -1677,7 +1676,9 @@ async fn a_refill_mark_outlives_a_holder_that_rolls_back(pool: PgPool) {
 /// cleanup deleting the recording it was paired with both ways (holding that unit) never
 /// deadlock through their refills: the cleanup's refill of the pass's recording passes over the
 /// unit the pass holds, so the delete goes through, and the pass's own refill finds the orphan
-/// gone. (Each refill waiting for the other's unit, one of the two failed with a deadlock.)
+/// gone. (Each refill waiting for the other's unit, one of the two failed with a deadlock.) The
+/// cleanup looks for a deadlock only after a minute, so a cycle is always the pass's to find and
+/// fails it: the cleanup's retry of a deadlocked batch never hides one.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_changed_recording_and_the_orphan_cleanup_never_deadlock_through_refill(pool: PgPool) {
     let config = Config::default();
@@ -1719,10 +1720,8 @@ async fn a_changed_recording_and_the_orphan_cleanup_never_deadlock_through_refil
         .await
         .unwrap();
     // The cleanup: it locks the orphan's unit, then refills A, which named it.
-    let deleting = {
-        let pool = pool.clone();
-        tokio::spawn(async move { changes::delete_orphans(&pool, 7).await })
-    };
+    let cleanup = common::deadlock_check_after(&pool, "60s").await;
+    let deleting = tokio::spawn(async move { changes::delete_orphans(&cleanup, 7).await });
     tokio::time::timeout(Duration::from_secs(20), async {
         while !deleting.is_finished() && common::lock_waiters(&pool).await < 1 {
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -1737,7 +1736,7 @@ async fn a_changed_recording_and_the_orphan_cleanup_never_deadlock_through_refil
     )
     .await
     .expect("the pass ends")
-    .unwrap();
+    .expect("the pass is no deadlock's victim");
     assert!(read.changed);
     reading.commit().await.unwrap();
     let deleted = tokio::time::timeout(Duration::from_secs(20), deleting)
