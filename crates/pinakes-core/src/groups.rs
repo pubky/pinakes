@@ -1580,6 +1580,33 @@ mod tests {
         }
         assert_eq!(single_object("hub:isrc:GBAYE9701376"), None);
     }
+    /// Every single-object namespace, the groups' own and each also-on source's
+    /// (`also_on::Source::single_namespaces`), is named once (the start writes each with its one
+    /// source, `remember_namespaces`, and the insert refuses one twice), is a key's namespace
+    /// (`also_on::valid_key`), and is no other one's start: `single_object` takes the first that
+    /// matches, so `a` before `a:b` would read a key `a:b:1` as `a`'s with the value `b:1`.
+    #[test]
+    fn each_single_object_namespace_is_one_and_no_others_start() {
+        let all = single_object_namespaces();
+        let mut seen = std::collections::BTreeSet::new();
+        for namespace in all {
+            assert!(seen.insert(*namespace), "{namespace} twice");
+            assert!(
+                crate::also_on::valid_key(&format!("{namespace}:1")),
+                "{namespace} is no key namespace"
+            );
+            for other in all {
+                assert!(
+                    !other.starts_with(&format!("{namespace}:")),
+                    "{namespace} is the start of {other}"
+                );
+            }
+            assert_eq!(
+                single_object(&format!("hub:{namespace}:1")),
+                Some((*namespace, "1"))
+            );
+        }
+    }
     /// A run that stops on the budget resumes at its stop key and wraps around, so every key of a
     /// component too large for one run is reached in turn.
     #[test]

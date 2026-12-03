@@ -341,7 +341,7 @@ pub fn fact(value: &Value) -> Option<String> {
 /// The card types that happen at a time, and so carry `start` and `end`: a card with a past
 /// start or end is final, so every other date is a fact. An observation is no such type: its
 /// record can still be obscured, re-identified or deleted, so its time is a fact and it refreshes.
-/// Every source's tests check their cards against it (`checked`).
+/// Every source's tests check their cards against it (`checked_doc`).
 #[cfg(test)]
 pub const DATED: &[&str] = &[
     "Event",
@@ -350,9 +350,8 @@ pub const DATED: &[&str] = &[
     "BitcoinTransaction",
 ];
 
-/// The document of a parsed card, checked the way the `official` route checks it: every
-/// attribute is one of the source's facts, no detail is an object, the type is known, and the
-/// document fits its bounds.
+/// The document of a parsed card, checked the way the `official` route checks it
+/// ([`checked_doc`]), and the card itself: no detail is an object, and its type is known.
 #[cfg(test)]
 pub fn checked(source: &dyn super::Source, card: &Card) -> ResourceMeta {
     for (name, value) in &card.details {
@@ -365,22 +364,45 @@ pub fn checked(source: &dyn super::Source, card: &Card) -> ResourceMeta {
     let doc = card
         .clone()
         .into_doc(ResourceMeta::new(&card.id, source.name(), 60), "site");
-    for name in doc.attributes.keys() {
+    assert_eq!(doc.type_name, card.type_name, "an unknown type");
+    checked_doc(source, &doc)
+}
+
+/// A source's document, however its read built it, checked the way the `official` route checks
+/// it: every attribute is one of the source's facts (or, on a card of a source that hooks pages,
+/// any web attribute, `resolver::web::ATTRIBUTES`), the type is known, only a type that happens at a time ([`DATED`]) or
+/// a job posting (`scheduler::next` reads its start and end apart) has a start or end, and the
+/// document fits its bounds without dropping a fact or a related entry. A root in the source's
+/// own scheme (`source_root`, else the link) has a page from the root alone, and it and the
+/// card's page (`page_url`) are addresses of the root, unless that page is one the source does
+/// not read and names the object only in its fragment, which a link keeps none of. The bounded document. Every source module's tests
+/// pass the cards they parse through it, or through [`checked`].
+#[cfg(test)]
+pub fn checked_doc(source: &dyn super::Source, doc: &ResourceMeta) -> ResourceMeta {
+    let name = source.name();
+    let web = source
+        .hooks_pages()
+        .then_some(crate::resolver::web::ATTRIBUTES);
+    for key in doc.attributes.keys() {
         assert!(
-            source.facts().contains(&name.as_str()),
-            "{} lacks the fact {name}",
-            source.name()
+            source.facts().contains(&key.as_str())
+                || web.is_some_and(|web| web.contains(&key.as_str())),
+            "{name} lacks the fact {key}"
         );
     }
-    assert_eq!(doc.type_name, card.type_name, "an unknown type");
+    let path = crate::model::type_path(&doc.type_name);
+    assert!(
+        path.last() == Some(&doc.type_name) && doc.type_path == path,
+        "{name}: an unknown type {}",
+        doc.type_name
+    );
     // A past start or end makes a card final (`scheduler::next`): only things that happen at a
     // time carry them; every other date is a fact.
-    if !DATED.contains(&card.type_name) {
+    if !DATED.contains(&doc.type_name.as_str()) && !crate::kinds::jobs::is_posting(doc) {
         assert!(
-            card.start.is_none() && card.end.is_none(),
-            "{}: a {} has no start or end",
-            source.name(),
-            card.type_name
+            doc.start.is_none() && doc.end.is_none(),
+            "{name}: a {} has no start or end",
+            doc.type_name
         );
     }
     let bounded = doc.clone().bounded(super::attributes()).expect("bounded");
@@ -397,17 +419,20 @@ pub fn checked(source: &dyn super::Source, card: &Card) -> ResourceMeta {
     // A root in the source's own scheme has a page from the root alone (`Source::root_page`,
     // the identifier pages of data/spellings.json); it and the card's own page are addresses of
     // the root.
-    if !matches!(card.id.split_once(':'), Some(("http" | "https", _))) {
+    let root = doc.source_root.as_deref().unwrap_or(&doc.url);
+    if !matches!(root.split_once(':'), Some(("http" | "https", _))) {
         let page = source
-            .root_page(&card.id)
-            .unwrap_or_else(|| panic!("{}: no page for the root {}", source.name(), card.id));
-        for p in [&page, &card.url] {
+            .root_page(root)
+            .unwrap_or_else(|| panic!("{name}: no page for the root {root}"));
+        let in_fragment = |p: &str| {
+            Url::parse(p).is_ok_and(|u| u.fragment().is_some()) && source.alias_root(p).is_none()
+        };
+        let own_page = doc.attributes.get("page_url").filter(|p| !in_fragment(p));
+        for p in std::iter::once(&page).chain(own_page) {
             assert_eq!(
                 source.alias_root(p).as_deref(),
-                Some(card.id.as_str()),
-                "{}: {p} is no address of {}",
-                source.name(),
-                card.id
+                Some(root),
+                "{name}: {p} is no address of {root}"
             );
         }
     }

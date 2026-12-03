@@ -231,6 +231,7 @@ mod tests {
         assert!(!doc.attributes.contains_key("gtin"), "the page names none");
         let body = read("allbirds-mens-tree-runners.json");
         let improved = card(&doc, Some(33179624669264), &body).unwrap().unwrap();
+        crate::sources::kit::checked_doc(&Shopify, &improved);
         assert_eq!(improved.source, "shopify");
         let a = &improved.attributes;
         assert_eq!(a["gtin"], "0843416184854");
@@ -268,6 +269,7 @@ mod tests {
             let improved = card(&doc, Some(2), &serde_json::to_vec(&body).unwrap())
                 .unwrap()
                 .unwrap();
+            crate::sources::kit::checked_doc(&Shopify, &improved);
             let a = &improved.attributes;
             assert!(!a.contains_key("gtin"), "{barcode:?}: {a:?}");
             assert_eq!((&*a["sku"], &*a["price"]), ("R-2", "20"), "{barcode:?}");

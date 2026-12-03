@@ -411,6 +411,7 @@ mod tests {
         ] {
             let target = Target::of_uri(uri).unwrap();
             let doc = blocked(ResourceMeta::new(uri, "reddit", 60), &target);
+            crate::sources::kit::checked_doc(&Reddit, &doc);
             assert_eq!(doc.type_name, kind, "{uri}");
         }
     }
@@ -479,6 +480,7 @@ mod tests {
         let doc = post_card(base.clone(), "1k3d0pk", &read("post-1k3d0pk.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Reddit, &doc);
         assert_eq!(doc.type_name, "DiscussionForumPosting");
         assert!(doc
             .name
@@ -532,6 +534,7 @@ mod tests {
         .is_none());
         // A deleted account's post is still up: its card names no author.
         let doc = edited(&|p| p["author"] = "[deleted]".into()).unwrap();
+        crate::sources::kit::checked_doc(&Reddit, &doc);
         assert!(!doc.attributes.contains_key("author"));
         assert!(!doc.name.as_deref().unwrap().contains("[deleted]"));
         assert!(doc
@@ -548,6 +551,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Reddit, &doc);
         assert_eq!(doc.type_name, "Organization");
         assert_eq!(doc.name.as_deref(), Some("r/announcements"));
         assert_eq!(doc.attributes["subscribers"], "300000000");
@@ -558,6 +562,7 @@ mod tests {
         let doc = user_card(base, "spez", &read("user-spez.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Reddit, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("u/spez"));
         assert_eq!(doc.attributes["karma"], "1000000");
@@ -580,6 +585,7 @@ mod tests {
             ttl: 3600,
         };
         let doc = Reddit.resolve(&cx, post).await.unwrap();
+        crate::sources::kit::checked_doc(&Reddit, &doc);
         assert_eq!(recorded.asked(), [json]);
         assert_eq!(doc.status, crate::model::Status::Ok);
         assert_eq!(doc.type_name, "DiscussionForumPosting");

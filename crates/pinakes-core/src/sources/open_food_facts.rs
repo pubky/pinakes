@@ -408,6 +408,7 @@ mod tests {
             "3017620422003",
             &product,
         );
+        crate::sources::kit::checked_doc(&OpenFoodFacts, &doc);
         assert_eq!(doc.type_name, "Product");
         assert_eq!(doc.name.as_deref(), Some("Nutella"));
         assert_eq!(doc.site, "Open Food Facts");
@@ -494,6 +495,7 @@ mod tests {
             let doc = OpenFoodFacts.resolve(&cx, uri).await.unwrap();
             assert_eq!(doc.status, crate::model::Status::Ok, "{uri}");
             assert_eq!(doc.source_root.as_deref(), Some(root), "{uri}");
+            crate::sources::kit::checked_doc(&OpenFoodFacts, &doc);
         }
     }
 }

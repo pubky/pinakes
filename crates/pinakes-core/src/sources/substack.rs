@@ -326,6 +326,7 @@ mod tests {
             "on",
             &page("https://on.substack.com/", "publication-on.html.gz"),
         );
+        crate::sources::kit::checked_doc(&Substack, &doc);
         assert_eq!(doc.type_name, "Blog");
         assert_eq!(doc.name.as_deref(), Some("On Substack"));
         let about = doc.description.as_deref().unwrap();
@@ -350,6 +351,7 @@ mod tests {
             "on",
             &page(uri, "post-model-behavior-rick-rubin.html.gz"),
         );
+        crate::sources::kit::checked_doc(&Substack, &doc);
         assert_eq!(doc.type_name, "NewsArticle");
         assert_eq!(doc.name.as_deref(), Some("Model Behavior: Rick Rubin"));
         assert_eq!(doc.attributes["published"], "2026-10-22T17:02:28+00:00");
@@ -361,6 +363,7 @@ mod tests {
             "substack",
             &page("https://substack.com/@substack", "profile-substack.html.gz"),
         );
+        crate::sources::kit::checked_doc(&Substack, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("Substack"));
         assert!(doc

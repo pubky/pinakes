@@ -375,6 +375,7 @@ mod tests {
             3600,
         );
         let doc = post_card(base, &post);
+        crate::sources::kit::checked_doc(&Threads, &doc);
         let shown = doc.post.as_ref().unwrap();
         assert_eq!(shown.network, "threads");
         assert_eq!(shown.author.handle.as_deref(), Some("threads"));
@@ -398,6 +399,7 @@ mod tests {
         );
         let base = ResourceMeta::new("https://www.threads.com/@threads", "threads", 3600);
         let doc = profile_card(base.clone(), "threads", &profile);
+        crate::sources::kit::checked_doc(&Threads, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("Threads"));
         let bio = doc.description.as_deref().unwrap();
@@ -407,6 +409,7 @@ mod tests {
         );
         assert_eq!(doc.attributes["handle"], "threads");
         let doc = profile_card(base, "someone", &profile);
+        crate::sources::kit::checked_doc(&Threads, &doc);
         assert_eq!(doc.name.as_deref(), Some("Profile on threads.com"));
     }
 
@@ -449,6 +452,7 @@ mod tests {
             .resolve(&cx, "https://www.threads.com/t/Cspoofed01")
             .await
             .unwrap();
+        crate::sources::kit::checked_doc(&Threads, &doc);
         assert_eq!(doc.attributes["author"], "mallory");
         assert_eq!(doc.source_root.as_deref(), Some(own));
         let doc = Threads

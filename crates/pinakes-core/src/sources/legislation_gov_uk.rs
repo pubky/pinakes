@@ -540,6 +540,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&LegislationGovUk, &doc);
         assert_eq!(doc.type_name, "Legislation");
         assert_eq!(doc.name.as_deref(), Some("Data Protection Act 2018"));
         assert!(doc
@@ -566,6 +567,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&LegislationGovUk, &doc);
         assert_eq!(
             doc.attributes["legislation_type"],
             "UnitedKingdomStatutoryInstrument"
@@ -582,6 +584,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&LegislationGovUk, &doc);
         assert_eq!(doc.attributes["category"], "euretained");
         assert!(doc
             .attribution
@@ -603,6 +606,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&LegislationGovUk, &doc);
         assert_eq!(doc.name.as_deref(), Some("Data Protection Act 2018"));
         assert_eq!(doc.attributes["version"], "2020-01-31");
 
@@ -626,6 +630,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&LegislationGovUk, &doc);
         assert_eq!(
             doc.name.as_deref(),
             Some("Data Protection Act 2018, section 1")

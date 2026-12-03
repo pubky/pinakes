@@ -716,6 +716,7 @@ mod tests {
     fn the_card() {
         let rss = entries(&read("theblock-rss.xml"));
         let doc = card(ARTICLE, 3600, find(&rss, ARTICLE).unwrap(), RSS).unwrap();
+        crate::sources::kit::checked_doc(&Feed, &doc);
         assert_eq!(doc.type_name, "Article");
         assert_eq!(doc.source, "feed");
         assert_eq!(doc.attributes["author"], "Jason Shubnell");
@@ -797,6 +798,7 @@ mod tests {
             ttl: 3600,
         };
         let doc = Feed.walled(&cx, ARTICLE).await.unwrap().unwrap();
+        crate::sources::kit::checked_doc(&Feed, &doc);
         assert_eq!(doc.type_name, "NewsArticle");
         assert_eq!(
             doc.attributes["feed"],

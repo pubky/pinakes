@@ -314,6 +314,7 @@ mod tests {
             3600,
         );
         let doc = pin_card(base, &v);
+        crate::sources::kit::checked_doc(&Pinterest, &doc);
         assert_eq!(doc.type_name, "SocialMediaPosting");
         assert_eq!(doc.name.as_deref(), Some("Next stop: Pinterest!"));
         assert_eq!(doc.attributes["author"], "kentbrew");
@@ -343,6 +344,7 @@ mod tests {
             ttl: 3600,
         };
         let doc = Pinterest.resolve(&cx, profile).await.unwrap();
+        crate::sources::kit::checked_doc(&Pinterest, &doc);
         assert_eq!(doc.status, crate::model::Status::Ok);
         assert_eq!(doc.type_name, "Person");
         // It never replaces a stored card that says more.
@@ -366,6 +368,7 @@ mod tests {
             ),
         )
         .unwrap();
+        crate::sources::kit::checked_doc(&Pinterest, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("Pinterest"));
         assert_eq!(

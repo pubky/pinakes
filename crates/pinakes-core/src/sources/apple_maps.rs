@@ -69,6 +69,10 @@ impl Source for AppleMaps {
     fn site(&self, _uri: &str) -> Option<&'static str> {
         Some(SITE)
     }
+    fn e2e(&self) -> Option<super::E2e> {
+        // None: it fetches nothing, so the mock run has no answer to serve.
+        None
+    }
     fn reads(&self, uri: &str) -> bool {
         place(uri).is_some()
     }
@@ -147,7 +151,7 @@ mod tests {
                 point.is_some()
             );
             assert_eq!(crate::resolver::classify(uri), Some("official"), "{uri}");
-            doc.bounded(crate::sources::attributes()).unwrap();
+            crate::sources::kit::checked_doc(&AppleMaps, &doc);
         }
     }
 

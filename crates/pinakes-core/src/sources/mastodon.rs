@@ -445,6 +445,7 @@ mod tests {
         let doc = card(base.clone(), &target, 200, &read("status-1.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Mastodon, &doc);
         assert_eq!(doc.type_name, "SocialMediaPosting");
         assert_eq!(doc.attributes["author"], "Gargron");
         assert_eq!(
@@ -595,6 +596,7 @@ mod tests {
         let doc = card(base.clone(), &target, 200, &read("status-1-opted-out.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Mastodon, &doc);
         // A link preview, as Mastodon shows one; search and history read the mark.
         assert_eq!(doc.name.as_deref(), Some("Hello world"));
         assert!(doc.image.is_some());

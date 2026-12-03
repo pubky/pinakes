@@ -405,6 +405,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Telegram, &doc);
         assert_eq!(doc.type_name, "SocialMediaPosting");
         assert!(doc.name.as_deref().unwrap().starts_with("Birthdays."));
         // The post's blank line and line breaks stay in its description.
@@ -461,6 +462,7 @@ mod tests {
             .resolve(&cx, "https://t.me/telegram/300")
             .await
             .unwrap();
+        crate::sources::kit::checked_doc(&Telegram, &doc);
         assert_eq!(doc.status, crate::model::Status::Ok);
         assert_eq!(doc.type_name, "SocialMediaPosting");
         assert_eq!(doc.attributes["blocked"], "true");
@@ -499,6 +501,7 @@ mod tests {
             &target(None),
             &page("https://t.me/telegram", "channel-telegram.html"),
         );
+        crate::sources::kit::checked_doc(&Telegram, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("Telegram News"));
         assert!(doc
@@ -516,6 +519,7 @@ mod tests {
                 "channel-missing.html",
             ),
         );
+        crate::sources::kit::checked_doc(&Telegram, &doc);
         assert_eq!(doc.name.as_deref(), Some("Profile on t.me"));
         assert_eq!((doc.description, doc.image), (None, None));
     }

@@ -143,6 +143,11 @@ impl Source for PodcastIndex {
     fn configure(&self, config: &crate::config::Config) {
         configure(&config.podcast_index);
     }
+    fn e2e(&self) -> Option<super::E2e> {
+        // None: it reads only with the operator's Podcast Index pair, which the mock run has not;
+        // the live run samples it (`e2e/samples/podcast_index.json`).
+        None
+    }
     fn reads(&self, uri: &str) -> bool {
         index_page(uri).is_some()
     }
@@ -306,6 +311,7 @@ mod tests {
         let card = parse_show(200, &read("feed-577105.json"), 577105)
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked(&PodcastIndex, &card);
         assert_eq!(card.type_name, "PodcastSeries");
         assert_eq!(card.name.as_deref(), Some("Darknet Diaries"));
         assert_eq!(card.details["author"], "Jack Rhysider");
@@ -324,6 +330,7 @@ mod tests {
         let acquired = parse_show(200, &read("feed-48166.json"), 48166)
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked(&PodcastIndex, &acquired);
         assert_eq!(acquired.name.as_deref(), Some("Acquired"));
         assert_eq!(
             lines(acquired.description.as_deref()),
@@ -345,6 +352,7 @@ mod tests {
         let card = parse_episode(200, &read("episode-61684996715.json"), 255500, 61684996715)
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked(&PodcastIndex, &card);
         assert_eq!(card.type_name, "PodcastEpisode");
         assert_eq!(
             card.name.as_deref(),
@@ -415,6 +423,7 @@ mod tests {
             secret: Some("TESTSECRET".into()),
         });
         let doc = PodcastIndex.resolve(&cx, uri).await.unwrap();
+        crate::sources::kit::checked_doc(&PodcastIndex, &doc);
         assert_eq!(doc.name.as_deref(), Some("Darknet Diaries"));
         assert_eq!(doc.type_name, "PodcastSeries");
         // The show's feed is asked for its latest episodes; unanswered (404 here), the show's
@@ -618,6 +627,7 @@ mod tests {
             .await
             .unwrap();
         *CREDENTIALS.write().unwrap() = None;
+        crate::sources::kit::checked_doc(&PodcastIndex, &doc);
         assert_eq!(doc.type_name, "PodcastEpisode");
         assert_eq!(doc.episodes, None);
         assert_eq!(recorded.asked().len(), 1);

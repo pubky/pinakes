@@ -142,6 +142,10 @@ impl Source for Castro {
     fn name(&self) -> &'static str {
         "castro"
     }
+    fn e2e(&self) -> Option<super::E2e> {
+        // None: no mock sample is recorded for it; its recorded pages serve its unit tests.
+        None
+    }
     fn reads(&self, _uri: &str) -> bool {
         false
     }
@@ -224,6 +228,7 @@ mod tests {
             }
         );
         let doc = card(&ResourceMeta::new(EPISODE, "web", 3600), data).unwrap();
+        crate::sources::kit::checked_doc(&Castro, &doc);
         assert_eq!(doc.type_name, "PodcastEpisode");
         assert_eq!(doc.source, "castro");
         assert_eq!(doc.attributes["podcast_apple"], "1296350485");

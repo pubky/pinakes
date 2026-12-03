@@ -718,6 +718,7 @@ mod tests {
     fn repository() {
         let uri = "https://codeberg.org/forgejo/forgejo";
         let doc = repo_card(base(uri), "codeberg.org", &read("repo-forgejo.json")).unwrap();
+        crate::sources::kit::checked_doc(&Forgejo, &doc);
         assert_eq!(doc.type_name, "SoftwareSourceCode");
         assert_eq!(doc.name.as_deref(), Some("forgejo/forgejo"));
         assert_eq!(doc.description.as_deref(), Some("Beyond coding. We forge."));
@@ -759,6 +760,7 @@ mod tests {
             &read("branch-forgejo.json"),
         )
         .unwrap();
+        crate::sources::kit::checked_doc(&Forgejo, &doc);
         assert_eq!(doc.name.as_deref(), Some("forgejo/forgejo · forgejo"));
         assert_eq!(doc.attributes["branch"], "forgejo");
         assert_eq!(doc.attributes["commit"].len(), 40);
@@ -776,6 +778,7 @@ mod tests {
             &read("tag-v11.0.1.json"),
         )
         .unwrap();
+        crate::sources::kit::checked_doc(&Forgejo, &doc);
         assert_eq!(doc.attributes["tag"], "v11.0.1");
         assert_eq!(doc.attributes["committed"], "2025-05-02T06:26:31Z");
         assert!(doc
@@ -799,6 +802,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Forgejo, &doc);
         assert_eq!(doc.name.as_deref(), Some("README.md · forgejo/forgejo"));
         assert_eq!(doc.attributes["path"], "README.md");
         assert_eq!(doc.attributes["branch"], "v11.0/forgejo");
@@ -830,6 +834,7 @@ mod tests {
     fn releases() {
         let t = target("https://codeberg.org/forgejo/forgejo/releases/tag/v11.0.1");
         let doc = release_card(base("x"), &t, "v11.0.1", &read("release-v11.0.1.json")).unwrap();
+        crate::sources::kit::checked_doc(&Forgejo, &doc);
         assert_eq!(doc.name.as_deref(), Some("forgejo/forgejo v11.0.1"));
         assert_eq!(doc.attributes["tag"], "v11.0.1");
         assert!(doc.attributes.contains_key("published"));

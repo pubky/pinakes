@@ -279,6 +279,7 @@ mod tests {
         let base = ResourceMeta::new(&root(2812209), "courtlistener", 3600);
         let raw = read("search_o_cluster_id_2812209_obergefell.json");
         let doc = card(base.clone(), 2812209, 200, &raw).unwrap().unwrap();
+        crate::sources::kit::checked_doc(&Courtlistener, &doc);
         assert_eq!(doc.type_name, "CreativeWork");
         assert_eq!(doc.name.as_deref(), Some("Obergefell v. Hodges"));
         assert_eq!(

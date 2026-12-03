@@ -184,6 +184,11 @@ impl Source for GoogleMaps {
     fn site_is_the_host(&self) -> bool {
         false
     }
+    fn e2e(&self) -> Option<super::E2e> {
+        // None: its one request, a short link's redirect, is no answer the mock run records
+        // (`E2eAnswer` is a body).
+        None
+    }
     fn reads(&self, uri: &str) -> bool {
         place(uri).is_some() || short_link(uri).is_some()
     }
@@ -373,6 +378,7 @@ mod tests {
             ),
         ] {
             let doc = card(uri);
+            crate::sources::kit::checked_doc(&GoogleMaps, &doc);
             assert_eq!(doc.type_name, "Place", "{uri}");
             assert_eq!(doc.site, "Google Maps");
             assert_eq!(doc.name.as_deref(), Some(name), "{uri}");
@@ -543,6 +549,7 @@ mod tests {
             ),
         ] {
             let doc = GoogleMaps.resolve(&cx, uri).await.unwrap();
+            crate::sources::kit::checked_doc(&GoogleMaps, &doc);
             assert_eq!(doc.status, Status::Ok, "{uri}");
             assert_eq!(doc.url, uri);
             assert_eq!(doc.type_name, "Place");
@@ -557,6 +564,7 @@ mod tests {
             "https://maps.app.goo.gl/Directions1",
         ] {
             let doc = GoogleMaps.resolve(&cx, uri).await.unwrap();
+            crate::sources::kit::checked_doc(&GoogleMaps, &doc);
             assert_eq!(doc.status, Status::Missing, "{uri}");
             assert_eq!(doc.source_root, None);
         }

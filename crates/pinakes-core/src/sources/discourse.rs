@@ -452,6 +452,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Discourse, &doc);
         assert_eq!(doc.type_name, "Question");
         assert_eq!(
             doc.name.as_deref(),
@@ -474,6 +475,7 @@ mod tests {
         let doc = topic_card(base(), HOST, 304, None, 200, &read("topic-304.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Discourse, &doc);
         assert_eq!(doc.type_name, "DiscussionForumPosting");
         assert_eq!(doc.name.as_deref(), Some("Unspendable keys in descriptors"));
         assert!(doc
@@ -491,6 +493,7 @@ mod tests {
         let doc = topic_card(base(), HOST, 304, Some(2), 200, &read("topic-304-2.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Discourse, &doc);
         assert_eq!(doc.type_name, "Comment");
         assert_eq!(
             doc.name.as_deref(),
@@ -505,6 +508,7 @@ mod tests {
         let doc = post_card(base(), HOST, 790, 200, &read("post-790.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Discourse, &doc);
         assert_eq!(doc.name.as_deref(), Some("Post by Pieter Wuille"));
         assert_eq!(
             doc.source_root.as_deref(),

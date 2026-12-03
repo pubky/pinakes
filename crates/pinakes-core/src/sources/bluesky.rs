@@ -690,6 +690,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Bluesky, &doc);
         assert_eq!(doc.type_name, "SocialMediaPosting");
         assert_eq!(doc.name.as_deref(), Some("Post on bsky.app"));
         assert_eq!((doc.description, doc.image), (None, None));
@@ -705,6 +706,7 @@ mod tests {
         let doc = profile_card(base, DID, 200, &serde_json::to_vec(&profile).unwrap())
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Bluesky, &doc);
         assert_eq!(doc.name.as_deref(), Some("Profile on bsky.app"));
         assert_eq!((doc.description, doc.image), (None, None));
     }
@@ -721,7 +723,9 @@ mod tests {
             "bluesky",
             3600,
         );
-        post_card(base, &at, 200, &read(file)).unwrap().unwrap()
+        let doc = post_card(base, &at, 200, &read(file)).unwrap().unwrap();
+        crate::sources::kit::checked_doc(&Bluesky, &doc);
+        doc
     }
 
     /// The post from the AppView it reads: the author with avatar and verification, the text with
@@ -841,6 +845,7 @@ mod tests {
         )
         .unwrap()
         .unwrap();
+        crate::sources::kit::checked_doc(&Bluesky, &doc);
         assert_eq!(doc.type_name, "SocialMediaPosting");
         assert!(doc
             .name
@@ -903,6 +908,7 @@ mod tests {
         let doc = profile_card(base, DID, 200, &read("bsky-profile-bsky-app.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Bluesky, &doc);
         assert_eq!(doc.type_name, "Person");
         assert_eq!(doc.name.as_deref(), Some("Bluesky"));
         assert_eq!(doc.attributes["handle"], "bsky.app");

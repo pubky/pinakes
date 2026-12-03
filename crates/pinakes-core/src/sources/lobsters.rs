@@ -172,6 +172,7 @@ mod tests {
         let doc = card(base.clone(), "wtthju", 200, &read("lobsters-wtthju.json"))
             .unwrap()
             .unwrap();
+        crate::sources::kit::checked_doc(&Lobsters, &doc);
         assert_eq!(doc.type_name, "DiscussionForumPosting");
         assert_eq!(doc.name.as_deref(), Some("A5 v1.0"));
         assert_eq!(doc.description, None);

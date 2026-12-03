@@ -336,6 +336,7 @@ mod tests {
         let tags = social::open_graph(&String::from_utf8_lossy(&body)).unwrap();
         let base = ResourceMeta::new("https://www.facebook.com/facebook", "facebook", 3600);
         let doc = page_card(base.clone(), "facebook", &tags).unwrap();
+        crate::sources::kit::checked_doc(&Facebook, &doc);
         assert_eq!(doc.type_name, "Organization");
         assert_eq!(doc.name.as_deref(), Some("Facebook"));
         let about = doc.description.as_deref().unwrap();
@@ -350,7 +351,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_page_without_tags_is_the_plain_card() {
         let page = "https://www.facebook.com/facebook";
-        let (egress, _) = crate::sources::fixture::egress(vec![(
+        let (egress, recorded) = crate::sources::fixture::egress(vec![(
             page,
             200,
             "text/html",
@@ -366,6 +367,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(doc.status, crate::model::Status::Ok);
+        crate::sources::kit::checked_doc(&Facebook, &doc);
         assert_eq!(doc.type_name, "Organization");
         assert_eq!(doc.name.as_deref(), Some("Profile on facebook.com"));
         assert_eq!(doc.attributes["handle"], "facebook");
@@ -373,5 +375,23 @@ mod tests {
         // It never replaces a stored card that says more.
         assert!(doc.shape_only);
         assert_eq!(doc.source_root.as_deref(), Some(page));
+        // A post's or a video's card is its link's: no request.
+        let asked = recorded.asked().len();
+        let post = Facebook
+            .resolve(
+                &cx,
+                "https://www.facebook.com/facebook/posts/10154431873851729",
+            )
+            .await
+            .unwrap();
+        crate::sources::kit::checked_doc(&Facebook, &post);
+        assert_eq!(post.attributes["author"], "facebook");
+        let video = Facebook
+            .resolve(&cx, "https://www.facebook.com/watch/?v=10153231379946729")
+            .await
+            .unwrap();
+        crate::sources::kit::checked_doc(&Facebook, &video);
+        assert_eq!(video.type_name, "VideoObject");
+        assert_eq!(recorded.asked().len(), asked);
     }
 }
