@@ -1892,6 +1892,41 @@ async fn reach_searches_pay_for_upstream_pages_before_fetching(pool: PgPool) {
     task.abort();
 }
 
+/// A map clusters count with `reach` reads the viewer's set from Nexus as a reach search does,
+/// and costs as much (`limits.reach_cost`): with 12 units a minute, two of fourteen counts, each
+/// for a new viewer, are answered and read Nexus; the rest are 429 before any read. A count
+/// without `reach` costs one unit.
+#[sqlx::test(migrations = "../../migrations")]
+async fn map_counts_with_reach_cost_as_a_reach_search(pool: PgPool) {
+    let (nexus_url, calls, task) = mock_nexus(vec![]).await;
+    let mut config = Config {
+        nexus_url,
+        ..Default::default()
+    };
+    config.api.requests_per_minute = 12;
+    let app = api::router(AppState::new(pool.clone(), config.clone()).unwrap());
+    let mut statuses = vec![];
+    for n in 0..14 {
+        let path = format!(
+            "/v1/map/clusters?bbox=9.4,47.0,9.7,47.3&zoom=10&reach=following&viewer={}",
+            author(2000 + n)
+        );
+        statuses.push(call(&app, "GET", &path, None).await.0.as_u16());
+    }
+    assert_eq!(statuses[..2], [200, 200], "{statuses:?}");
+    assert!(statuses[2..].iter().all(|s| *s == 429), "{statuses:?}");
+    // Six pages of 200 for each of the two viewers read.
+    assert_eq!(calls.load(Ordering::SeqCst), 12);
+    task.abort();
+    // Without reach: twelve counts, then a 429.
+    let app = api::router(AppState::new(pool, config).unwrap());
+    let plain = "/v1/map/clusters?bbox=9.4,47.0,9.7,47.3&zoom=10";
+    for _ in 0..12 {
+        assert_eq!(call(&app, "GET", plain, None).await.0, 200);
+    }
+    assert_eq!(call(&app, "GET", plain, None).await.0, 429);
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn related_searches_cost_their_own_units_and_with_reach_both(pool: PgPool) {
     let seed = "0".repeat(32);

@@ -151,12 +151,12 @@ async fn public_budget(
             client
         }
     };
-    let SearchCost { cost, heavy } = if request.method() != axum::http::Method::OPTIONS
-        && request.uri().path() == "/v1/search"
-    {
-        search_cost(request.uri().query().unwrap_or_default(), &state.config.api)
-    } else {
-        SearchCost { cost: 1, heavy: 0 }
+    let query = request.uri().query().unwrap_or_default();
+    let SearchCost { cost, heavy } = match request.uri().path() {
+        _ if request.method() == axum::http::Method::OPTIONS => SearchCost { cost: 1, heavy: 0 },
+        "/v1/search" => search_cost(query, &state.config.api),
+        "/v1/map/clusters" => map_cost(query, &state.config.api),
+        _ => SearchCost { cost: 1, heavy: 0 },
     };
     let key = state::api_key(client);
     let minute = match state
@@ -176,7 +176,8 @@ async fn public_budget(
     // facets, trending window or relation: those units come back, so a client that asks again
     // after its `Retry-After`, as told, keeps its budget for card reads. Its reach and boost
     // units stay paid (their Nexus reads ran before the turn was looked for), and so does a
-    // 503 after its reads began (a read past its time).
+    // 503 after its reads began (a read past its time). A map count takes its turn before its
+    // reach read: with none, its reach units come back too.
     let refund = heavy.min(cost - 1);
     if refund > 0 && response.extensions().get::<NotRun>().is_some() {
         state.refund(&key, minute, refund).await;
@@ -226,8 +227,22 @@ pub(crate) fn search_cost(query: &str, api: &crate::config::ApiConfig) -> Search
         heavy,
     }
 }
-/// What a search costs ([`search_cost`]): all its units, and those of its heavy part (facets, a
-/// trending window, a relation), which come back when it finds no turn.
+/// The budget units of a map clusters count with this query string: `reach` reads a set from
+/// Nexus as a search's does and costs as much (`limits.reach_cost`), any other count one. The
+/// count takes its turn before that read, so those units come back when it finds none.
+pub(crate) fn map_cost(query: &str, api: &crate::config::ApiConfig) -> SearchCost {
+    if url::form_urlencoded::parse(query.as_bytes()).any(|(key, _)| key == "reach") {
+        SearchCost {
+            cost: api.reach_cost,
+            heavy: api.reach_cost,
+        }
+    } else {
+        SearchCost { cost: 1, heavy: 0 }
+    }
+}
+/// What a request costs ([`search_cost`], [`map_cost`]): all its units, and those of the part
+/// that comes back when it finds no turn (a search's facets, trending window or relation; a map
+/// count's reach).
 pub(crate) struct SearchCost {
     pub(crate) cost: usize,
     pub(crate) heavy: usize,
@@ -3020,14 +3035,15 @@ fn busy_search(message: &str) -> Response {
         .insert(header::RETRY_AFTER, header::HeaderValue::from_static("1"));
     response
 }
-/// `response`, marked for the budget layer as a search that read nothing for want of a turn
-/// (`public_budget` gives its heavy units back).
+/// `response`, marked for the budget layer as a search or a map count that read nothing for want
+/// of a turn (`public_budget` gives its heavy units back, a map count's reach units).
 fn not_run(mut response: Response) -> Response {
     response.extensions_mut().insert(NotRun);
     response
 }
 /// On a response: a search that found no turn (heavy, or of the text searches) and read
-/// nothing past its reach and boost sets ([`not_run`]).
+/// nothing past its reach and boost sets, or a map count that found no turn and read nothing
+/// ([`not_run`]).
 #[derive(Clone, Copy)]
 struct NotRun;
 /// The answer to a text search the text index could not serve in time: `503` with
@@ -5161,7 +5177,7 @@ pub async fn map_clusters(
     State(state): State<AppState>,
     client: Option<axum::Extension<ClientAddr>>,
     Query(c): Query<ClusterQuery>,
-) -> Result<Json<MapClusters>, ApiError> {
+) -> Result<Response, ApiError> {
     if c.zoom > 20 {
         return Err(ApiError::bad("zoom is 0–20"));
     }
@@ -5197,16 +5213,35 @@ pub async fn map_clusters(
             "the view spans more than {most} cells at this zoom: zoom in or narrow bbox"
         )));
     }
+    if !state.config.nexus_reach_set && q.viewer.is_some() && q.reach.as_deref() == Some("wot_2") {
+        return Err(ApiError(
+            StatusCode::NOT_IMPLEMENTED,
+            "wot_2 is not supported: the Nexus this instance reads serves no reach set".into(),
+        ));
+    }
+    // One at a time per few: a cheap request must not hold every connection; and bounded in
+    // time, the view too broad for its filter is a 503. The turn comes before the reach read: a
+    // count with none reads nothing from Nexus either, and gets its reach units back
+    // ([`map_cost`]).
+    let Some(_turn) = map_turn(client.map(|axum::Extension(ClientAddr(ip))| ip)) else {
+        // Why: every turn taken, or this client holding its share.
+        let reason = if MAP_TURNS.available_permits() == 0 {
+            "turns"
+        } else {
+            "share"
+        };
+        crate::telemetry::map_clusters_busy(reason);
+        return Ok(not_run(
+            ApiError(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "map clusters are busy; retry in a moment".into(),
+            )
+            .into_response(),
+        ));
+    };
     let reach =
         match (&q.viewer, &q.reach) {
             (Some(viewer), Some(kind)) => {
-                if !state.config.nexus_reach_set && kind == "wot_2" {
-                    return Err(ApiError(
-                        StatusCode::NOT_IMPLEMENTED,
-                        "wot_2 is not supported: the Nexus this instance reads serves no reach set"
-                            .into(),
-                    ));
-                }
                 let deadline = state.nexus.reach_deadline();
                 Some(state.nexus.reach_by(viewer, kind, deadline).await.map_err(|e| {
                 tracing::warn!(error=%crate::resolver::log_error(&e),"reach unavailable");
@@ -5372,21 +5407,6 @@ pub async fn map_clusters(
     }
     sql.push(") p GROUP BY 1,2 ORDER BY n DESC,cx,cy LIMIT ")
         .push_bind(cells_in_view as i64 + 1024);
-    // One at a time per few: a cheap request must not hold every connection; and bounded in
-    // time, the view too broad for its filter is a 503.
-    let _turn = map_turn(client.map(|axum::Extension(ClientAddr(ip))| ip)).ok_or_else(|| {
-        // Why: every turn taken, or this client holding its share.
-        let reason = if MAP_TURNS.available_permits() == 0 {
-            "turns"
-        } else {
-            "share"
-        };
-        crate::telemetry::map_clusters_busy(reason);
-        ApiError(
-            StatusCode::SERVICE_UNAVAILABLE,
-            "map clusters are busy; retry in a moment".into(),
-        )
-    })?;
     let mut tx = state.pool.begin().await?;
     sqlx::query(&format!(
         "SET LOCAL statement_timeout = {}",
@@ -5464,7 +5484,8 @@ pub async fn map_clusters(
         cell_degrees: cell,
         total,
         clusters,
-    }))
+    })
+    .into_response())
 }
 /// The place rules on a read, with the OSM catalogue on (`catalogue::osm::rules`): a map link
 /// and the one imported place of its name within 50 m list each other as maybe the same (in
