@@ -377,11 +377,12 @@ fn core_rules() -> Vec<Rule> {
         Wikidata,
         MusicBrainz,
         Homeserver,
+        Arxiv,
         Tracking,
     ];
     for r in all {
         match r {
-            Cursor | Osm | Isbn | Doi | Wikipedia | Wikidata | MusicBrainz | Homeserver
+            Cursor | Osm | Isbn | Doi | Wikipedia | Wikidata | MusicBrainz | Homeserver | Arxiv
             | Tracking => {}
         }
     }

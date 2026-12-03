@@ -109,6 +109,7 @@ pub enum Rule {
     Wikidata,
     MusicBrainz,
     Homeserver,
+    Arxiv,
     Tracking,
 }
 impl Rule {
@@ -122,6 +123,7 @@ impl Rule {
             Self::Wikidata => "wikidata",
             Self::MusicBrainz => "musicbrainz",
             Self::Homeserver => "homeserver",
+            Self::Arxiv => "arxiv",
             Self::Tracking => "tracking",
         }
     }
@@ -162,6 +164,8 @@ pub fn rooted(uri: &str) -> Option<(Alias, Named)> {
         ))
     } else if let Some(doi) = crate::links::doi(&uri) {
         Some((format!("doi:{doi}"), "identifier", Core(Rule::Doi)))
+    } else if let Some(page) = crate::links::arxiv_page(&uri) {
+        Some((page, "service", Core(Rule::Arxiv)))
     } else if let Some((source, root)) = crate::sources::alias_root_by(&uri) {
         Some((root, "identifier", Named::Source(source)))
     } else if let Some(music) = crate::music::parse(&uri) {
