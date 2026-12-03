@@ -172,6 +172,7 @@ of it is fetched link by link ([catalogues](../operations.md#catalogues)).
 | [`software`](software_catalogue.md) | Every crate on crates.io, app on F-Droid and application on Flathub, from their catalogue files | None |
 | [`tranco`](tranco_catalogue.md) | The homepages of Tranco's top million sites that answer with a page | None |
 | [`gleif`](gleif_catalogue.md) | Every legal entity with a LEI, from GLEIF's golden copy, with its relationships and mapped identifiers | None |
+| [`openfoodfacts`](openfoodfacts_catalogue.md) | Every food product on Open Food Facts with a name or a brand, from its daily export, kept current from its delta files | None |
 | [`wikidata`](wikidata_catalogue.md) | Every item with a Wikipedia article, from the weekly JSON dump, kept current from the recent changes | None |
 
 ## Also on

@@ -229,7 +229,7 @@ collapsed. Its `name` is the start of the text on one line.
 | `group` | `{id, size}` when the resource or occurrence is in a [group](#groups), else `null`. `size` counts this member too. |
 | `also_on` | The same thing elsewhere ([Also on](#also-on)): the other members of its group, then derived links nobody tagged. At most 8 entries on a search, lookup or group card and 256 on a resource read. A hint only: every member keeps its own card. |
 | `open_in` | The clients that open the card, `[{client, url}]` ([open_in](#open_in)) |
-| `attribution` | Present on OSM cards, on events placed at an OSM venue and on events whose time zone came from coordinates. Display it with the card. |
+| `attribution` | Present on OSM cards, on Open Food Facts catalogue cards, on events placed at an OSM venue and on events whose time zone came from coordinates. Display it with the card. |
 | `credits` | Where `image` and `description` came from when Pinakes added them from another source than the link: one entry per such field, at most 4 ([Credits](#credits)). `[]` when none: such a field came from the link itself. |
 | `occurrence` | Occurrence cards only: `{feed_id, feed_uri, uid, recurrence_id, status}` ([Occurrence](#occurrence)) |
 | `maybe_same` | Other cards that are possibly the same thing, best first, each `{id, uri, site, start, score}`: for events ([Possibly the same event](#possibly-the-same-event)), app store cards ([Possibly the same app](#possibly-the-same-app)) and `MusicRecording` cards ([Possibly the same recording](#possibly-the-same-recording)). Up to 3 on a search, lookup or group card and up to 10 on a resource read; `[]` when there are none. Absent on other cards, and on a kind's cards when its hint is off. |
