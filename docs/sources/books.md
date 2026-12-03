@@ -130,14 +130,15 @@ Goodreads pages, its own edition's and its work's editions.
 | `author`, `genre`, `series` | The English labels of the work item's authors (up to five), genres (up to three) and series, one fact each |
 | `first_published` | When the work was first published (P577): `1984`, `1984-07` or `1984-07-01`, as precise as Wikidata says |
 
-The Q-id is a fact only: the Open Library work key already joins the work's links.
+The Q-ids are facts only: the Open Library work key already joins the work's links, and an
+edition's item is not its work's.
 
 ## Cost
 
 | Link | Requests |
 | --- | --- |
-| An edition | One to Open Library; one iTunes lookup for an ebook; two to Wikidata (search and read) when the edition names one work |
-| A work | One to Open Library (up to three for a merged ID); two to Wikidata |
+| An edition | One to Open Library; one iTunes lookup for an ebook. To Wikidata: three (search, read, and the labels its facts name) when the edition's Open Library work has an item; else one ISBN search, and when that finds the edition's item, its read, the work's read and the labels: up to five with the work's search |
+| A work | One to Open Library (up to three for a merged ID); three to Wikidata (search, read, labels) |
 | Another service's page | Two to Wikidata, a third when the item is an edition without a single Open Library ID; then as for the work or edition |
 
 Every answer is cached for `limits.discovery_cache_secs` (an hour by default) and shared with the

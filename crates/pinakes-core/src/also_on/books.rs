@@ -414,7 +414,8 @@ pub const WIKIDATA: &[Property] = &[
 /// The ways Wikidata may write an edition's ISBN: the ISBN-13 (P212) and, for a 978 ISBN, its
 /// ISBN-10 (P957), with hyphens between prefix, group, publisher, title and check digit wherever
 /// the ISBN ranges may put them (a group of 1 to 5 digits, a publisher of 1 to 7, a title of 1 to
-/// 6). Only the true hyphenation is on an item, so the item found carries this very ISBN.
+/// 6). Whichever of them an item carries, it is this very ISBN; a value Wikidata holds without
+/// hyphens or with misplaced ones is not searched (no match, never a wrong one).
 pub fn isbn_statements(isbn13: &str) -> Vec<(&'static str, String)> {
     if isbn13.len() != 13 || !isbn13.bytes().all(|b| b.is_ascii_digit()) {
         return vec![];
