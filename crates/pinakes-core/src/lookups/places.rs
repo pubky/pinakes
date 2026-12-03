@@ -391,7 +391,7 @@ pub mod also_on {
                             source_url: full_url(&page),
                             author,
                             license,
-                            license_url,
+                            license_url: license_url.map(|u| full_url(&u)),
                             lang: None,
                             excerpted: false,
                             modified: false,
@@ -493,7 +493,7 @@ pub mod also_on {
             }
         }
         match String::from_utf8(out) {
-            Ok(short) if full_url(&short) == url => short,
+            Ok(short) if full_url(&short) == url && !short.chars().any(char::is_control) => short,
             _ => url.to_owned(),
         }
     }
@@ -575,7 +575,11 @@ pub mod also_on {
             .map(|l| l.uri.clone());
         if let Some(page) = page {
             match crate::music_enrichment::article_summary(&cx.egress, &page).await {
+                // A summary that carries a credential is never stored, not even as a fact.
+                Read::Value(text, _) if crate::capability::contains_credential(&text) => {}
                 Read::Value(text, credit) => {
+                    // One paragraph: a line break is a space (a fact holds no control character).
+                    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
                     let (text, _) = crate::music_enrichment::excerpt(&text, SUMMARY_CAP);
                     let mut summary = vec![
                         also_on::Fact::new("summary", text),

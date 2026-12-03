@@ -1209,7 +1209,24 @@ pub mod wikidata {
     /// The most items one `haswbstatement` search returns (and `item_with` reads back).
     pub const SEARCH_LIMIT: usize = 5;
     pub fn search_lookup(property: &str, value: &str) -> Option<String> {
-        let query = statement(property, value)?;
+        search_lookup_any(&[(property, value)])
+    }
+    /// The most statements one search asks for at once ([`search_lookup_any`]).
+    pub const SEARCH_ANY_MAX: usize = 64;
+    /// One search for items carrying any of `statements` (property and value), in the search's
+    /// own alternatives (`haswbstatement:P212=a|P957=b`); one statement is [`search_lookup`]'s.
+    /// `None` when there are none, more than [`SEARCH_ANY_MAX`], or one the syntax can't carry.
+    pub fn search_lookup_any(statements: &[(&str, &str)]) -> Option<String> {
+        if statements.is_empty() || statements.len() > SEARCH_ANY_MAX {
+            return None;
+        }
+        let parts = statements
+            .iter()
+            .map(|(p, v)| {
+                statement(p, v).map(|s| s.trim_start_matches("haswbstatement:").to_owned())
+            })
+            .collect::<Option<Vec<String>>>()?;
+        let query = format!("haswbstatement:{}", parts.join("|"));
         let mut url = url::Url::parse(API).expect("constant URL");
         url.query_pairs_mut()
             .append_pair("action", "query")
@@ -1461,7 +1478,13 @@ pub mod wikidata {
     /// proposes; each hit is read back and its claim compared byte for byte, so a stale index
     /// or a deprecated claim never joins. Two or more verified items are ambiguous.
     pub async fn item_with(egress: &Egress, property: &str, value: &str) -> Result<Found> {
-        let Some(lookup) = search_lookup(property, value) else {
+        item_with_any(egress, &[(property, value)]).await
+    }
+    /// The one item carrying any of `statements` (property and value) at its best rank, by one
+    /// search ([`search_lookup_any`]), verified as [`item_with`] verifies: an exact ID written
+    /// several ways (an ISBN's hyphenations) is still one search.
+    pub async fn item_with_any(egress: &Egress, statements: &[(&str, &str)]) -> Result<Found> {
+        let Some(lookup) = search_lookup_any(statements) else {
             return Ok(Found::None);
         };
         let answer = get(egress, &lookup, "wikidata").await?;
@@ -1487,15 +1510,23 @@ pub mod wikidata {
             }
             read => read?,
         };
-        Ok(verified(read, property, value))
+        Ok(verified_any(read, statements))
     }
     /// The verification step of [`item_with`]. Of several items carrying the ID, one that
     /// another of them replaces (its "replaced by", or the other's "replaces": TextSecure and
     /// Signal share Signal's Android package) is the past and gives way to its successor.
     pub fn verified(items: Vec<Item>, property: &str, value: &str) -> Found {
+        verified_any(items, &[(property, value)])
+    }
+    /// [`verified`] for an item carrying any of `statements`.
+    pub fn verified_any(items: Vec<Item>, statements: &[(&str, &str)]) -> Found {
         let mut matching: Vec<Item> = items
             .into_iter()
-            .filter(|i| i.id(property).iter().any(|v| v == value))
+            .filter(|i| {
+                statements
+                    .iter()
+                    .any(|(p, value)| i.id(p).iter().any(|v| v == value))
+            })
             .collect();
         if matching.len() > 1 {
             let succeeded = |old: &Item| {
