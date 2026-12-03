@@ -23,8 +23,20 @@ GHCR_LOGIN = {'registry': 'ghcr.io', 'username': '${{ github.actor }}', 'passwor
 PUSH_PERMISSIONS = {'contents': 'read', 'packages': 'write'}
 
 
-def workflow():
-    return yaml.load((ROOT / '.github/workflows/ci.yml').read_text(), Loader=yaml.BaseLoader)
+def workflow(name='ci.yml'):
+    return yaml.load((ROOT / '.github/workflows' / name).read_text(), Loader=yaml.BaseLoader)
+
+
+def workflow_files():
+    return sorted(p.name for p in (ROOT / '.github/workflows').iterdir())
+
+
+def postgres_majors():
+    """The majors scripts/ci/setup-postgres accepts, and the one it uses unless told."""
+    s = (ROOT / 'scripts/ci/setup-postgres').read_text()
+    default = re.search(r'^major="\$\{PINAKES_POSTGRES:-(\d+)\}"$', s, re.M).group(1)
+    accepted = re.search(r'^\[\[ "\$major" =~ \^\(([\d|]+)\)\$ \]\]$', s, re.M).group(1).split('|')
+    return default, accepted
 
 
 def steps(job):
@@ -135,18 +147,23 @@ class Quality(unittest.TestCase):
         self.assertNotIn('secrets.', str(quality))
 
     def test_every_external_action_has_an_exact_commit(self):
-        w = workflow()
-        for job in w['jobs'].values():
-            for step in job['steps']:
-                if 'uses' in step:
-                    self.assertRegex(step['uses'], r'^[\w./-]+@[0-9a-f]{40}$')
-                    if step['uses'].startswith('actions/checkout@'):
-                        self.assertEqual(step['with']['persist-credentials'], 'false')
+        self.assertEqual(workflow_files(), ['ci.yml', 'postgres-versions.yml'])
+        for name in workflow_files():
+            for job in workflow(name)['jobs'].values():
+                for step in job['steps']:
+                    if 'uses' in step:
+                        self.assertRegex(step['uses'], r'^[\w./-]+@[0-9a-f]{40}$', name)
+                        if step['uses'].startswith('actions/checkout@'):
+                            self.assertEqual(step['with']['persist-credentials'], 'false', name)
 
     def test_real_extension_provisioning(self):
         s = (ROOT / 'scripts/ci/setup-postgres').read_text()
-        for required in ['postgresql-16-postgis-3', 'pg_trgm', 'ON_ERROR_STOP=1']:
+        for required in ['"postgresql-$major-postgis-3"', '"postgresql-$major"', 'pg_trgm', 'ON_ERROR_STOP=1',
+                         'SHOW server_version_num', '"/usr/lib/postgresql/$major/bin"']:
             self.assertIn(required, s)
+        # Every server and client path follows the one major: none is written out.
+        self.assertNotRegex(s, r'postgresql[-/]1[0-9]')
+        self.assertEqual(postgres_majors(), ('16', ['16', '17', '18']))
 
     def test_extension_versions_are_numeric(self):
         s = (ROOT / 'scripts/ci/setup-postgres').read_text()
@@ -250,14 +267,61 @@ class Quality(unittest.TestCase):
         clusters = re.findall(r'^sudo pg_createcluster (\S+) (\S+) ', script, re.MULTILINE)
         self.assertEqual(len(clusters), 1)
         version, name = clusters[0]
+        self.assertEqual(version, '"$major"')
         # PostgreSQL's unit uses unescaped %I in AssertPathExists. Verify the
         # actual systemd mapping without creating or starting a database.
-        instance = subprocess.run(
-            ['systemd-escape', '--unescape', '--instance', f'postgresql@{version}-{name}.service'],
-            capture_output=True, text=True, check=True,
-        ).stdout.strip()
-        self.assertEqual(f'/etc/postgresql/{instance}/postgresql.conf',
-                         f'/etc/postgresql/{version}/{name}/postgresql.conf')
+        for version in postgres_majors()[1]:
+            instance = subprocess.run(
+                ['systemd-escape', '--unescape', '--instance', f'postgresql@{version}-{name}.service'],
+                capture_output=True, text=True, check=True,
+            ).stdout.strip()
+            self.assertEqual(f'/etc/postgresql/{instance}/postgresql.conf',
+                             f'/etc/postgresql/{version}/{name}/postgresql.conf')
+
+
+class PostgresVersions(unittest.TestCase):
+    """The newer majors run the same gate outside the required checks."""
+
+    def test_newer_majors_run_the_full_gate_weekly_by_hand_and_on_schema_changes(self):
+        w = workflow('postgres-versions.yml')
+        ci = workflow()
+        self.assertEqual(set(w['on']), {'schedule', 'workflow_dispatch', 'pull_request'})
+        self.assertEqual(len(w['on']['schedule']), 1)
+        self.assertIn('migrations/**', w['on']['pull_request']['paths'])
+        self.assertEqual(w['permissions'], {'contents': 'read'})
+        self.assertNotIn('pull_request_target', w['on'])
+        self.assertNotIn('continue-on-error', str(w))
+        self.assertNotIn('secrets.', str(w))
+        self.assertNotIn('github.token', str(w))
+        # The same database, toolchain and build settings as the gate on 16.
+        self.assertEqual(w['env'], ci['env'])
+        self.assertEqual(list(w['jobs']), ['gate'])
+        job = w['jobs']['gate']
+        self.assertNotIn('permissions', job)
+        default, accepted = postgres_majors()
+        majors = job['strategy']['matrix']['postgres']
+        self.assertEqual(job['strategy']['fail-fast'], 'false')
+        self.assertEqual(sorted([default] + majors), accepted)
+        setup = job['steps'][step_index(job, lambda st: st.get('run') == 'scripts/ci/setup-postgres',
+                                        'provisioning PostgreSQL')]
+        self.assertEqual(setup['env'], {'PINAKES_POSTGRES': '${{ matrix.postgres }}'})
+        quality = ci['jobs']['quality']
+        for command in ['scripts/test', 'scripts/e2e --mock']:
+            self.assertIn(command, steps(job).splitlines())
+            self.assertIn(command, steps(quality).splitlines())
+        # Not a required check: its names never match one of ci.yml's.
+        required = {quality['name']} | {ci['jobs']['image']['name'].replace('${{ matrix.arch }}', a)
+                                       for a in ['amd64', 'arm64']}
+        names = {job['name'].replace('${{ matrix.postgres }}', m) for m in majors}
+        self.assertEqual(len(names), len(majors))
+        self.assertFalse(names & required)
+
+    def test_docs_name_the_tested_majors(self):
+        default, accepted = postgres_majors()
+        self.assertEqual(accepted, ['16', '17', '18'])
+        claim = 'all tested in CI: 16 on every change, 17 and 18 weekly and on schema changes'
+        for path in ['README.md', 'docs/deployment.md', 'docs/operations.md']:
+            self.assertIn(claim, ' '.join((ROOT / path).read_text().split()), path)
 
 
 class NativeImages(unittest.TestCase):

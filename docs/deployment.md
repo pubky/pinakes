@@ -130,6 +130,13 @@ match `v*.*.*`. Rust is 1.100.0 in CI, in the image build and in `rust-toolchain
 | `Publish platform (amd64)`, `(arm64)` | Tags only. Builds, pushes and smoke-tests one platform image ([publishing](#how-a-tag-is-published)). |
 | `Publish multiarch manifest` | Tags only. Combines the two tested platform images and sets the release tags. |
 
+A second workflow, [PostgreSQL versions](../.github/workflows/postgres-versions.yml), runs the same
+`scripts/test` and `scripts/e2e --mock` on PostgreSQL 17 and 18 (jobs `Full test gate and mock e2e
+on PostgreSQL 17` and `... 18`; `setup-postgres` takes the major from `PINAKES_POSTGRES`). It runs
+every Monday, by hand (`workflow_dispatch`), and on pull requests that change `migrations/`, its
+own file or `scripts/ci/setup-postgres`. It is not a required check: a change that breaks 17 or 18
+outside `migrations/` shows up in the weekly run.
+
 `scripts/ci/container-smoke` starts the release daemon and checks that `/v1/info` and
 `/v1/search?limit=1` answer, the ODbL dump downloads, the process runs as UID 10001, the health
 check passes, the image exposes only port 8090, port 9090 is bound to loopback only, and the
@@ -200,7 +207,7 @@ Owner prerequisites, not set by this repository's files:
 - A branch protection rule or ruleset on `main` with these required status checks, without bypass:
   `Full test gate and mock e2e`, `Build and smoke image (amd64)` and
   `Build and smoke image (arm64)`. Then every state on `main`'s first-parent line passed them, as
-  `scripts/ci/release-on-main` assumes.
+  `scripts/ci/release-on-main` assumes. The `PostgreSQL versions` jobs are not on that list.
 - A tag ruleset for `refs/tags/v*` that lets only release maintainers create, update or delete
   those tags.
 - Optionally, a `release` Environment limited to `v*` tags, with required reviewers if you want
@@ -244,7 +251,7 @@ docker buildx imagetools inspect "ghcr.io/pubky/pinakes:$VERSION"
 | Service | What Pinakes uses it for | Requirements |
 | --- | --- | --- |
 | `pinakesd` | The public API and a separate private admin listener | One daemon per database; the instance lock enforces it. Request budgets are per process: several instances behind one address share the services' limits. Load-test your own mix of links for sizing. |
-| PostgreSQL 16 (tested in CI; 17.12 with PostGIS 3.7 passed the full test suite once, run by hand; 18 expected to work, untested) | Documents, references, queues, groups and the change journal | PostGIS 3.4 or newer and `pg_trgm`. Size it from the [storage model](#storage-model). |
+| PostgreSQL 16, 17 or 18 (all tested in CI: 16 on every change, 17 and 18 weekly and on schema changes) | Documents, references, queues, groups and the change journal | PostGIS 3.4 or newer and `pg_trgm`. Size it from the [storage model](#storage-model). |
 | Nominatim | Venue geocoding and OpenStreetMap place details (`osm.nominatim_url`) | The public instance, a self-hosted or a hosted one ([Nominatim](#nominatim)). For hardware, see [Nominatim's installation guide](https://nominatim.org/release-docs/5.2/admin/Installation/). |
 | Nexus | The reference feed and social and reach reads (`nexus_url`) | A Nexus that serves the `/v1` routes Pinakes reads ([README](../README.md)). It is a fixed, trusted upstream; optional authorization comes from the environment. |
 | Dump directory | `osm.dump_dir`, served at `/v1/dumps/osm_place.ndjson.gz` | Persistent and writable, with room for two copies of the file ([ODbL dump](operations.md#odbl-dump)). A CDN can cache the file by its `ETag`. |
@@ -564,9 +571,8 @@ renamed or unknown key fails it.
 
 Follow these steps in order:
 
-1. **PostgreSQL.** Run PostgreSQL 16 (the version CI tests; 17.12 with PostGIS 3.7 passed the full
-   test suite once, run by hand; 18 is untested) with PostGIS 3.4 or newer and `pg_trgm`
-   installed. Size its data disk from [what each instance needs](#what-each-instance-needs).
+1. **PostgreSQL.** Run PostgreSQL 16, 17 or 18 (all tested in CI) with PostGIS 3.4 or newer and
+   `pg_trgm` installed. Size its data disk from [what each instance needs](#what-each-instance-needs).
 2. **An empty database.** As a superuser, create the role, the database it owns, and the two
    extensions in that database ([roles and extensions](operations.md#roles-and-extensions)). The
    role is no superuser:

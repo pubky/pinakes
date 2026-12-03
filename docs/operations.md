@@ -347,8 +347,8 @@ resolver limits apply to pubky and to each card route.
 
 ## Database
 
-Supported: PostgreSQL 16 (tested in CI; 17.12 with PostGIS 3.7 passed the full test suite once,
-run by hand; 18 expected to work, untested) with PostGIS 3.4+ and `pg_trgm`. The daemon opens at most 20
+Supported: PostgreSQL 16, 17 and 18 (all tested in CI: 16 on every change, 17 and 18 weekly and
+on schema changes) with PostGIS 3.4+ and `pg_trgm`. The daemon opens at most 20
 connections for its workers and background passes and at most 10 for the API, whose statements
 time out after five seconds.
 
