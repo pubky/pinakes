@@ -358,7 +358,7 @@ pub fn card(kind: &str, id: i64, tags: &Tags<'_>, kept: &Kept, geometry: Geometr
 }
 
 /// The `contact:*` tags kept (by the part after `contact:` and before any further `:`): the
-/// place's web and social pages. Every other one (numbers, email and messenger addresses, postal
+/// place's web and social pages (no messenger: a Telegram or WhatsApp tag often holds a number). Every other one (numbers, email and messenger addresses, postal
 /// addresses: `contact:phone:mobile`, `contact:email:booking`, `contact:street`) is left out.
 const CONTACT_IDS: &[&str] = &[
     "website",
@@ -371,7 +371,6 @@ const CONTACT_IDS: &[&str] = &[
     "tiktok",
     "linkedin",
     "mastodon",
-    "telegram",
     "vk",
     "pinterest",
     "flickr",
@@ -391,7 +390,6 @@ const SOCIAL_KEYS: &[&str] = &[
     "tiktok",
     "linkedin",
     "mastodon",
-    "telegram",
 ];
 /// Whether tag `key` names the object in another database or its page there: `wikidata`,
 /// `wikipedia` and their prefixed forms (`brand:wikidata`, `operator:wikidata`,

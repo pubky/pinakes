@@ -783,7 +783,9 @@ pub fn ids(entity: &Value) -> crate::catalogue::Ids {
             let v = v.trim_start().to_ascii_lowercase();
             v.starts_with("https://") || v.starts_with("http://")
         };
-        for value in best(entity, property, crate::catalogue::ID_VALUES_CAP * 2) {
+        // Every best-rank value (a dump line is bounded), so the sorted ones kept never depend on
+        // the order of the item's statements.
+        for value in best(entity, property, usize::MAX) {
             if let Some(value) = value.as_str() {
                 if datatype == Some("url") && !web(value) {
                     continue;

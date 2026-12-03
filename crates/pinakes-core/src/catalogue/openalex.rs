@@ -1493,7 +1493,14 @@ mod tests {
         assert_eq!(kidney.ids["issn_l"], ["0085-2538"]);
         assert_eq!(kidney.ids["issn"], ["0085-2538", "1523-1755"]);
         assert!(kidney.ids["orcid"].contains(&"0009-0002-3828-0450".to_owned()));
-        assert_eq!(row.ids, kidney.ids);
+        // Stored sorted, nothing cut.
+        assert_eq!(row.ids.len(), kidney.ids.len());
+        for (scheme, values) in &kidney.ids {
+            let mut sorted = values.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(row.ids[scheme], sorted, "{scheme}");
+        }
         let iccv = cards.iter().find(|c| c.source_id == "W3205276578").unwrap();
         assert_eq!(iccv.ids["mag"], ["3205276578"]);
         assert_eq!(iccv.ids["arxiv"], ["2104.04167"]);
