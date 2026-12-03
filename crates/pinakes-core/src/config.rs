@@ -3330,7 +3330,7 @@ limits! {
     request_timeout_secs: u64 = |c| c.api.request_timeout_secs => [|c, v| c.api.request_timeout_secs = v],
     /// Seconds a stopping daemon gives open requests, running jobs and background passes to finish.
     shutdown_grace_secs: u64 = |c| c.shutdown_grace_secs => [|c, v| c.shutdown_grace_secs = v],
-    /// Budget units a search costs for each of `reach` and `boost`.
+    /// Budget units a search costs for each of `reach` and `boost`, and a map clusters count with `reach`.
     reach_cost: usize = |c| c.api.reach_cost => [|c, v| c.api.reach_cost = v],
     /// Budget units a related search costs.
     related_cost: usize = |c| c.api.related_cost => [|c, v| c.api.related_cost = v],
