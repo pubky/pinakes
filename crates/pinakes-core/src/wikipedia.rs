@@ -284,6 +284,62 @@ const WORK: &[ItemFact] = &[
     ),
     fact("genre", &["P136"], Kind::Item, 3),
 ];
+/// The facts an OpenStreetMap object takes from the item its own `wikidata` tag names
+/// (`lookups::places`, `osm_wikidata`): when it was built or founded, its heritage designations
+/// and its architects.
+const OSM_PLACE: &[ItemFact] = &[
+    fact("inception", &["P571"], Kind::Date, 1),
+    fact("heritage", &["P1435"], Kind::Item, 2),
+    fact("architect", &["P84"], Kind::Item, 3),
+];
+/// A card of another source that takes facts from an item ([`item_extra_facts`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extra {
+    /// An OpenStreetMap object, from the item its own tag names: `inception` (P571, a date),
+    /// `heritage` (P1435, up to two) and `architect` (P84, up to three).
+    OsmPlace,
+}
+impl Extra {
+    fn table(self) -> &'static [ItemFact] {
+        match self {
+            Self::OsmPlace => OSM_PLACE,
+        }
+    }
+}
+/// The items whose labels a card's facts of `extra` name ([`item_extra_facts`]).
+pub fn extra_items(entity: &Value, extra: Extra) -> Vec<String> {
+    let mut items: Vec<String> = extra
+        .table()
+        .iter()
+        .filter(|f| f.kind == Kind::Item)
+        .flat_map(|f| fact_values(entity, f))
+        .collect();
+    items.sort();
+    items.dedup();
+    items
+}
+/// A card's facts of `extra` from `entity`, as name and value, in table order: items read as
+/// their English label (`labels`, [`extra_items`]) and left out without one, each value its own
+/// fact (an also-on source keeps several values of one name).
+pub fn item_extra_facts(
+    entity: &Value,
+    labels: &BTreeMap<String, String>,
+    extra: Extra,
+) -> Vec<(&'static str, String)> {
+    extra
+        .table()
+        .iter()
+        .flat_map(|fact| {
+            fact_values(entity, fact)
+                .into_iter()
+                .filter_map(move |v| match fact.kind {
+                    Kind::Item => labels.get(&v).cloned(),
+                    Kind::Date => Some(v),
+                })
+                .map(move |v| (fact.name, v))
+        })
+        .collect()
+}
 /// Every fact name an article's card may carry (`resolver::web::ATTRIBUTES` allows them).
 pub const FACTS: &[&str] = &[
     "born",

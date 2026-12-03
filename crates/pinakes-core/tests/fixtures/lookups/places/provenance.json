@@ -9,6 +9,26 @@
     "status": 200,
     "url": "https://api.btcmap.org/v4/places?fields=id,osm_id,osm_url,name,updated_at,deleted_at&updated_since=2026-10-10T00:12:50Z&limit=40&include_deleted=true"
   },
+  "commons-kunsthaus": {
+    "bytes": 2184,
+    "content_type": "application/json; charset=utf-8",
+    "file": "commons-kunsthaus.json",
+    "note": "Q685038's P18 on Commons.",
+    "recorded_at": "2026-12-03T06:25:51+00:00",
+    "sha256": "3f190f33fa12138f1bf0871994c3fa79696f37db11019d0d2828fef009724da5",
+    "status": 200,
+    "url": "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiurlwidth=640&iiextmetadatafilter=Artist%7CLicenseShortName%7CLicense%7CLicenseUrl%7CNonFree&iiextmetadatalanguage=en&titles=File%3AKunsthaus+Z%C3%BCrich+2011-08-06+18-44-30+ShiftN2.jpg"
+  },
+  "commons-louis-xv": {
+    "bytes": 2216,
+    "content_type": "application/json; charset=utf-8",
+    "file": "commons-louis-xv.json",
+    "note": "Q6507158's P18 on Commons.",
+    "recorded_at": "2026-12-03T06:25:51+00:00",
+    "sha256": "d815ac3f2b3cd049eb7eceb45904cff05e4c60972852a52427e9d107f76da498",
+    "status": 200,
+    "url": "https://commons.wikimedia.org/w/api.php?action=query&format=json&formatversion=2&prop=imageinfo&iiprop=url%7Cmime%7Cextmetadata&iiurlwidth=640&iiextmetadatafilter=Artist%7CLicenseShortName%7CLicense%7CLicenseUrl%7CNonFree&iiextmetadatalanguage=en&titles=File%3A2016+Hotel+de+Paris+-+Monaco+03+Restaurant+Louis+XV.jpg"
+  },
   "enwiki-pageprops-paris": {
     "bytes": 124,
     "content_type": "application/json; charset=utf-8",
@@ -19,6 +39,26 @@
     "status": 200,
     "url": "https://en.wikipedia.org/w/api.php?action=query&prop=pageprops&ppprop=wikibase_item&titles=Paris&redirects=1&format=json"
   },
+  "enwiki-summary-kunsthaus": {
+    "bytes": 2559,
+    "content_type": "application/json; charset=utf-8; profile=\"https://www.mediawiki.org/wiki/Specs/Summary/1.5.0\"",
+    "file": "enwiki-summary-kunsthaus.json",
+    "note": "English Wikipedia summary of Kunsthaus_Zürich.",
+    "recorded_at": "2026-12-03T06:25:51+00:00",
+    "sha256": "919a150cc51d86dbd76c09eba45efb4fcab4e2a96b20ab2f78d1b99e74fa4f14",
+    "status": 200,
+    "url": "https://en.wikipedia.org/api/rest_v1/page/summary/Kunsthaus%5FZ%C3%BCrich"
+  },
+  "enwiki-summary-louis-xv": {
+    "bytes": 2347,
+    "content_type": "application/json; charset=utf-8; profile=\"https://www.mediawiki.org/wiki/Specs/Summary/1.5.0\"",
+    "file": "enwiki-summary-louis-xv.json",
+    "note": "English Wikipedia summary of Le_Louis_XV_(restaurant).",
+    "recorded_at": "2026-12-03T06:25:51+00:00",
+    "sha256": "9de61e34b37165b2f91dc4faa2905f2d55a2ff1bca87bdf15c114d5d62aab043",
+    "status": 200,
+    "url": "https://en.wikipedia.org/api/rest_v1/page/summary/Le%5FLouis%5FXV%5F%28restaurant%29"
+  },
   "nominatim-places": {
     "bytes": 3616,
     "content_type": "application/json; charset=utf-8",
@@ -28,6 +68,16 @@
     "sha256": "cd46a69a5d42af09d1716e9dd3cf97492f40fc30751897159378f471dab3ed1f",
     "status": 200,
     "url": "https://nominatim.openstreetmap.org/lookup?osm_ids=R2888417,N9984134345,W70417858&format=jsonv2&extratags=1"
+  },
+  "wikidata-labels-q8274529": {
+    "bytes": 170,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-labels-q8274529.json",
+    "note": "Label of Q8274529 (heritage designation of the Kunsthaus).",
+    "recorded_at": "2026-12-03T06:25:51+00:00",
+    "sha256": "8b95506b502122e70a42d8e958b66ff558092771dc445b5a202b31e62fe39519",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q8274529&props=labels&languages=en%7Cmul&format=json"
   },
   "wikidata-q243": {
     "bytes": 32447,
@@ -48,6 +98,26 @@
     "sha256": "7f6402020a14188564daf612d1c3b281610a7651a7e568fca0d00bb086122fc4",
     "status": 200,
     "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q64&props=claims%7Csitelinks%2Furls&format=json"
+  },
+  "wikidata-q6507158": {
+    "bytes": 9496,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-q6507158.json",
+    "note": "Le Louis XV: P11693 node 4413997053, P18, P571 1987.",
+    "recorded_at": "2026-12-03T06:25:51+00:00",
+    "sha256": "128ed21946a249c05a746d95d3d20fd6fcb5cf80cd7c3ccab4fd7f1bd9d8e848",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q6507158&props=claims%7Csitelinks%2Furls&format=json"
+  },
+  "wikidata-q685038": {
+    "bytes": 59926,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-q685038.json.gz",
+    "note": "Kunsthaus Zürich: P402 relation 3768127 (tagged wikidata=Q685038), P18, P571 1819, P1435 Q8274529.",
+    "recorded_at": "2026-12-03T06:25:51+00:00",
+    "sha256": "e96c4ed3a63a4f26e4cdda2ddf54d8b3b8cab1dde90ebdf62c8e244927e5c4f5",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q685038&props=claims%7Csitelinks%2Furls&format=json"
   },
   "wikidata-q90": {
     "bytes": 465252,
