@@ -13,8 +13,8 @@ Open Library keys, the book's ISBNs and its pages on other services as
 | Rate | At most 3 requests per second on `openlibrary.org`, 200 a minute on `www.wikidata.org` and about 20 a minute on `itunes.apple.com` (the services' published limits); the shared default of 1 per second (`limits.host_requests_per_second`) applies while it is lower. Every source that asks these hosts shares the rate |
 | Rows live | 30 days; rows expire after 60 |
 | Keys | `openlibrary:edition:{OL…M}`, `openlibrary:work:{OL…W}` |
-| Links | The edition's and the work's pages on Open Library, Internet Archive, Goodreads, LibraryThing, Google Books, Amazon, Apple Books, Project Gutenberg and BookBrainz, exact |
-| Facts | `isbn`, `wikidata` |
+| Links | The edition's and the work's pages on Open Library, Internet Archive, Goodreads, LibraryThing, Google Books, Amazon, Apple Books, Project Gutenberg and BookBrainz, and the work's Wikipedia editions, exact |
+| Facts | `isbn`, `wikidata`, `wikidata_edition`, `author`, `genre`, `series`, `first_published` |
 | Switch | `[also_on.sources.books] enabled`, on by default |
 
 ## What it does
@@ -68,6 +68,22 @@ Open Library's record must be that work. When the ID was merged into another wor
 follows it (it reads at most three records) and links the work it ends on. An unknown or deleted
 work gives nothing. The source then reads the work's Wikidata item as for an edition.
 
+### The work's item: facts and Wikipedia
+
+1. The work's item is the one its Open Library work names (the `wikidata` fact). For an edition
+   without one, the source searches Wikidata once for the edition's own item by its ISBN: the
+   ISBN-13 (P212) and, for a 978 ISBN, the ISBN-10 (P957), in every hyphenation the ISBN ranges
+   allow. The hits are read back and compared exactly, and only one item may carry the ISBN. Its
+   Q-id is the `wikidata_edition` fact, and the one work it is an edition of (P629), when it names
+   exactly one, is the work's item.
+2. The work's item gives the facts `author` (P50, up to five), `genre` (P136, up to three),
+   `series` (P179) and `first_published` (P577, a date), items read as their English label.
+3. The work's Wikipedia editions are links with `kind: "work"`, the major languages first. They
+   carry no key and join nothing.
+
+When Wikidata does not answer, what Open Library gave stands, nothing recorded before is deleted,
+and the source runs again later.
+
 ### A book's page on another service
 
 1. The source finds the one Wikidata item that carries the link's value. The search index only
@@ -100,6 +116,7 @@ LibraryThing link joins its edition or work.
 | Amazon (`amazon.com/dp/{ISBN-10}`, `via: "isbn"`) | The ISBN | Edition | A 978 ISBN of an edition that is no ebook |
 | Apple Books | iTunes | Edition | An ebook edition, as above |
 | LibraryThing, Goodreads (`work/editions/{id}`), Google Books, Project Gutenberg, BookBrainz | Wikidata | Work | The work's item has exactly one valid value for the property |
+| Wikipedia editions | Wikidata | None | The work's item has them |
 
 On an edition's card, the links to its work and its work's pages have `kind: "work"`: the Open
 Library work, LibraryThing and every page from the work's Wikidata item. Such a card can list two
@@ -109,6 +126,9 @@ Goodreads pages, its own edition's and its work's editions.
 | --- | --- |
 | `isbn` | Each ISBN-13 of the edition, as Open Library lists them |
 | `wikidata` | The Q-id of the work's Wikidata item |
+| `wikidata_edition` | The Q-id of the edition's own Wikidata item, found by its ISBN |
+| `author`, `genre`, `series` | The English labels of the work item's authors (up to five), genres (up to three) and series, one fact each |
+| `first_published` | When the work was first published (P577): `1984`, `1984-07` or `1984-07-01`, as precise as Wikidata says |
 
 The Q-id is a fact only: the Open Library work key already joins the work's links.
 
