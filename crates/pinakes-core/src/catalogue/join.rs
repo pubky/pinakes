@@ -19,8 +19,10 @@
 //! joins. A card typed as an event (an event's own schedule and route decide its card) backs no
 //! link, and a link a source of people's own posts reads ([`social_link`]) is never built from a
 //! card. OpenStreetMap's cards are left out: no resource row may hold an OSM-derived value. A
-//! Podcast Index card makes its feed a related link only: the feed is fetched for its episodes.
-//! Every link also takes the group keys of the cards it is a related link of.
+//! Podcast Index card makes its feed a related link only: the feed is fetched for its episodes,
+//! and a card that holds a link only by a repository's key (`repo:`, a Wikidata item's source code
+//! repository) relates it only: the repository stays read by its own source. Every link also
+//! takes the group keys of the cards it is a related link of.
 use super::{link_key, stored_key, Catalogue, CataloguesConfig};
 use crate::{
     config::QueueConfig,
@@ -57,7 +59,9 @@ const CANDIDATES: i64 = 32;
 /// `osm:<type>/<id>`, a DOI's `doi:…`, an arXiv page's `arxiv:…`, an OpenAlex work's
 /// `openalex:W…`, a crate's `crate:…` (crates.io, docs.rs, lib.rs), an F-Droid app's
 /// `android:…`, a Flathub app's `flathub:…`, and a site's homepage (`/`, no query) as
-/// `homepage:<host without www.>`. A podcast feed and a Wikipedia article join by their link.
+/// `homepage:<host without www.>`, and a GitHub or GitLab repository's `repo:<host>/<path>` (lower
+/// case), which only relates ([`RELATING`]). A podcast feed and a Wikipedia article join by their
+/// link.
 pub fn link_keys(uri: &str) -> Vec<(String, Catalogue)> {
     use crate::lookups::{apps, packages, papers};
     let mut keys: Vec<(String, Catalogue)> = vec![];
@@ -108,6 +112,10 @@ pub fn link_keys(uri: &str) -> Vec<(String, Catalogue)> {
     }
     if let Some(host) = homepage(uri) {
         keys.push((format!("homepage:{host}"), Catalogue::Tranco));
+    }
+    // A repository on GitHub or GitLab: a [`RELATING`] key.
+    if let Some(repo) = packages::Repo::from_url(uri) {
+        keys.push((repo.key().as_str().to_owned(), Catalogue::Wikidata));
     }
     let mut seen = std::collections::BTreeSet::new();
     keys.into_iter()
@@ -203,6 +211,30 @@ pub struct CardRow {
 }
 const CARD_COLUMNS: &str = "id,catalogue,source,source_id,uri,type,name,description,labels,keys,ST_X(point) AS lon,ST_Y(point) AS lat,content_hash,details->>'wikipedia' AS article,details->'card' AS shown";
 
+/// The kinds of key by which a card relates a link without backing it: a Wikidata item's source
+/// code repository (`repo:`, P1324) is no card of the repository's own, so the link stays read by
+/// its own source and takes the item's group key, as a related link does, in any spelling its
+/// key folds (`.git`, a trailing slash, letter case).
+const RELATING: &[&str] = &["repo"];
+/// Whether a key is of a [`RELATING`] kind.
+fn relating(key: &str) -> bool {
+    key.split_once(':')
+        .is_some_and(|(kind, _)| RELATING.contains(&kind))
+}
+/// Whether `card` holds `uri` only by [`RELATING`] keys: not by its link, its `url:` key, or any
+/// other key the link names.
+fn relates_only(
+    card: &CardRow,
+    uri: &str,
+    own: Option<&str>,
+    derived: &[(String, Catalogue)],
+) -> bool {
+    card.uri != uri
+        && !own.is_some_and(|own| card.keys.iter().any(|k| k == own))
+        && !derived
+            .iter()
+            .any(|(key, _)| !relating(key) && card.keys.contains(key))
+}
 /// What a link's lookup found: the card it is built from, if any, and the group keys of the
 /// cards it is a related link of (an official website, a podcast's feed).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -303,6 +335,12 @@ pub async fn find_with_places(
     let (fetched, cards): (Vec<CardRow>, Vec<CardRow>) = cards
         .into_iter()
         .partition(|c| FETCHED.contains(&c.catalogue.as_str()));
+    // The cards that hold the link only by a relating key relate it, never back it.
+    let own = link_key(uri);
+    let derived = link_keys(uri);
+    let (relating, cards): (Vec<CardRow>, Vec<CardRow>) = cards
+        .into_iter()
+        .partition(|c| relates_only(c, uri, own.as_deref(), &derived));
     // A card typed as an event backs no link (an event keeps its own schedule and card): the next
     // card that holds it does. One that ties with another card of its catalogue still leaves the
     // link to neither.
@@ -327,6 +365,7 @@ pub async fn find_with_places(
     related.extend(
         fetched
             .iter()
+            .chain(&relating)
             .map(|c| (c.catalogue.clone(), c.source_id.clone())),
     );
     let mut related = related_keys(&related);
@@ -419,12 +458,13 @@ pub fn card_key(catalogue: &str, source_id: &str) -> Option<String> {
     crate::also_on::valid_key(&key).then_some(key)
 }
 /// The group keys of the resources built from `card`: its keys that name the thing (not the
-/// `url:` keys of the links people share for it) and its own [`card_key`].
+/// `url:` keys of the links people share for it, nor the [`RELATING`] keys of the things it
+/// relates) and its own [`card_key`].
 pub fn backed_keys(card: &CardRow) -> Vec<String> {
     let mut keys: Vec<String> = card
         .keys
         .iter()
-        .filter(|k| !k.starts_with("url:") && crate::also_on::valid_key(k))
+        .filter(|k| !k.starts_with("url:") && !relating(k) && crate::also_on::valid_key(k))
         .cloned()
         .collect();
     keys.extend(card_key(&card.catalogue, &card.source_id));
