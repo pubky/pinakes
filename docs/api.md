@@ -271,7 +271,8 @@ An occurrence's `refs` are its feed's. A gone social post's `refs` name its own 
 
 A name is plain text with control and invisible characters (zero-width characters, bidirectional
 marks, soft hyphens) removed, its white space collapsed and trimmed, cut to 64 characters. A name
-that only spells the host (`www.example.org`, `example.org`) counts as none. Pinakes never makes a
+that only spells the host as hosts are written (`www.example.org`, `example.org`) counts as none;
+a brand in its own letter case (`Crypto.com`) is a name. Pinakes never makes a
 name up: each is a service's own name or one the page gives. `site` is worked out when the card is
 served, so a change to these rules reaches every stored card at once; a page's own name changes
 only when the page is read again.

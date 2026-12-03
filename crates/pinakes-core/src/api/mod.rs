@@ -3404,7 +3404,8 @@ fn related_because(sql: &mut QueryBuilder<'_, Postgres>, item: &str, n: &str, au
 /// never answered 304. Move it when a search row gains or loses a field, a field reads otherwise
 /// for stored rows, or the same query finds other rows or the same rows in another order.
 /// 14: `site` and the host facet's `site` name the source, else the page, else the bare host.
-pub const SEARCH_SHAPE: u32 = 14;
+/// 15: a site name in its own letter case that spells its host (`Crypto.com`) is a name again.
+pub const SEARCH_SHAPE: u32 = 15;
 /// The most taggers a related row's `because` names.
 pub const BECAUSE_TAGGERS: usize = 3;
 
@@ -4570,7 +4571,7 @@ async fn search_in_turn(
             // bytes, or one with a comma (which `host=` reads as two), could not be filtered by.
             sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,host) FROM (SELECT r.host,count(DISTINCT r.unit_id) AS count,(array_agg(DISTINCT r.uri ORDER BY r.uri))[1:")
                 .push_bind(FACET_SITE_SAMPLE)
-                .push("] AS uris,(SELECT n.s FROM unnest(array_agg(CASE WHEN lower(btrim(r.doc->>'site')) NOT IN ('',r.host,regexp_replace(r.host,'^www\\.','')) THEN r.doc->>'site' END)) n(s) WHERE n.s IS NOT NULL GROUP BY n.s ORDER BY count(*) DESC,n.s COLLATE \"C\" LIMIT 1) AS site FROM ")
+                .push("] AS uris,(SELECT n.s FROM unnest(array_agg(CASE WHEN btrim(r.doc->>'site') NOT IN ('',r.host,regexp_replace(r.host,'^www\\.','')) THEN r.doc->>'site' END)) n(s) WHERE n.s IS NOT NULL GROUP BY n.s ORDER BY count(*) DESC,n.s COLLATE \"C\" LIMIT 1) AS site FROM ")
                 .push(counted)
                 .push(" r WHERE r.host IS NOT NULL AND r.host<>'' AND octet_length(r.host)<=256 AND strpos(r.host,',')=0 GROUP BY r.host HAVING bool_and(r.uri NOT LIKE 'pubky://%') ORDER BY count DESC,r.host LIMIT ")
                 .push_bind(FACET_LIST_CAP)

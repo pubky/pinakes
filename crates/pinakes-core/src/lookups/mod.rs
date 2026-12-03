@@ -208,8 +208,8 @@ pub const SITE_NAME_CAP: usize = 64;
 /// A site name as a card shows it: control and invisible characters (zero-width characters,
 /// bidirectional marks, soft hyphens, byte order marks) dropped, each run of white space one
 /// space, trimmed and cut to [`SITE_NAME_CAP`] characters. `None` when nothing is left, or when
-/// the name only spells the link's host (`www.example.org`, `example.org`, in any case): a host
-/// is no name.
+/// the name only spells the link's host as hosts are written (`www.example.org`, `example.org`):
+/// a host is no name, but a brand in its own letter case is (`Crypto.com`).
 pub fn site_name(raw: &str, host: Option<&str>) -> Option<String> {
     let mut name = String::new();
     let mut space = false;
@@ -229,12 +229,11 @@ pub fn site_name(raw: &str, host: Option<&str>) -> Option<String> {
     if name.is_empty() {
         return None;
     }
+    // The host as the host itself is written (lower case, with or without `www.`): a name a
+    // page writes in its own case (`Crypto.com`, `Mastodon.social`) is the site's brand.
     let spells = |h: &str| {
-        let h = h.trim_end_matches('.');
-        name.eq_ignore_ascii_case(h)
-            || h.get(4..).is_some_and(|b| {
-                h[..4].eq_ignore_ascii_case("www.") && name.eq_ignore_ascii_case(b)
-            })
+        let h = h.trim_end_matches('.').to_ascii_lowercase();
+        name == h || h.strip_prefix("www.").is_some_and(|b| name == b)
     };
     (!host.is_some_and(spells)).then_some(name)
 }
@@ -881,7 +880,9 @@ mod tests {
             ("https://pca.st/itunes/1200361736", None, "Pocket Casts"),
             // 6: the host without `www.`; a name that only spells the host is none.
             ("https://www.privacyguides.org/en/tools/", Some("www.privacyguides.org"), "privacyguides.org"),
-            ("https://www.privacyguides.org/en/", Some("PrivacyGuides.org"), "privacyguides.org"),
+            ("https://www.privacyguides.org/en/", Some("privacyguides.org"), "privacyguides.org"),
+            // A brand in its own letter case is a name, though it spells the host.
+            ("https://crypto.com/", Some("Crypto.com"), "Crypto.com"),
             ("https://crates.io/crates/serde", Some(""), "crates.io"),
             ("https://www.example.com/", Some("\u{200B} \u{FEFF}"), "example.com"),
         ] {
@@ -961,7 +962,7 @@ mod tests {
         for (name, host) in [
             ("www.example.org", "www.example.org"),
             ("example.org", "www.example.org"),
-            ("EXAMPLE.org", "example.org"),
+            ("example.org", "EXAMPLE.org"),
             ("example.org", "example.org."),
         ] {
             assert_eq!(site_name(name, Some(host)), None, "{name} on {host}");
@@ -1019,8 +1020,12 @@ mod tests {
             "Example"
         );
         assert_eq!(
-            host_site("www.example.org", &[], Some("Example.org")),
+            host_site("www.example.org", &[], Some("example.org")),
             "example.org"
+        );
+        assert_eq!(
+            host_site("www.example.org", &[], Some("Example.org")),
+            "Example.org"
         );
     }
 
