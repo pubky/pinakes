@@ -74,7 +74,7 @@ lines read, the cards kept, the items without an article, Wikimedia's pages and 
 | `type` | See [type](#type) |
 | `labels` | The English labels of its genres (`P136`), then of its classes (`P31`, without "human"), as tag labels; at most 16 |
 | `keys` | See [keys](#keys-and-groups) |
-| `related_uris` | Its official websites (`P856`), at most 3 |
+| `related_uris` | Its official websites (`P856`), at most 3, and its source code repository (below) |
 | `point` | Its coordinate on Earth (`P625`), the first at the best rank |
 | `fame` | The number of Wikipedia editions with an article, on a log scale: `ln(1 + editions) / ln(301)`, at most 1 |
 | `ids` | Every identifier (datatype `external-id`) and link (datatype `url`, web links only: no `mailto:` email address) property with its best-rank values, by property ID (`P846`, `P214`, `P856`, …), and every sitelink's title by its site (`enwiki`, `commonswiki`, `specieswiki`, `enwikiquote`, …) |
@@ -132,6 +132,19 @@ groups.
 A shared link that is one of these pages, or names one of these keys, gets the card. Official
 websites are not keys: they join the item's group as related links, but a homepage isn't always
 the thing itself.
+
+The item's source code repository (`P1324`) on GitHub or GitLab, when its best-rank addresses
+there all name one repository (spellings of one address, such as `.git` or `git://`, count once;
+values on other hosts are left aside; another repository or an organization's page means none), is
+a related link too, and its `repo:{host}/{path}` key (lower case) relates a shared link of the
+repository in any spelling the key folds (`.git`, a trailing slash, letter case). A repository is
+not the item's card (a programming language's item names its compiler's repository): the shared
+link keeps its own card, read by its source, and joins the item's group; the links built from the
+item's card don't carry the `repo:` key. A repository two items name joins neither. When a card is
+written, a stored link of the repository is checked again at once only in the spelling of the
+related link; one in another spelling takes, or leaves, the item's group at its next join (a
+reference, or before its next read). The same holds when a card loses or changes its repository,
+or a second item comes to name it.
 
 ## Updates
 
