@@ -2760,7 +2760,7 @@ The sources run in this order, each seeing the keys the ones before it found: `s
 `itunes_song`, `youtube_match`, `wikipedia`, `wikidata_item`, `books`, `films`, `tmdb`,
 `podcasts`, `product_keys`, `own_ids`, `open_food_facts`, `stack_exchange`, `titles`,
 `federal_register`, `mempool`, `osm_wikidata`, `wikidata_osm`, `wikidata_places`, `btcmap`,
-`unpaywall`, `ncbi`, `datacite`, `huggingface`, `crates`, `npm`, `pypi`, `software_heritage`,
+`unpaywall`, `ncbi`, `datacite`, `huggingface`, `openalex`, `crates`, `npm`, `pypi`, `software_heritage`,
 `steam`, `wikidata_stores`, `app_stores`, `wayback`, `editions`.
 `[also_on.sources.<id>] enabled = false` turns one off. Each source's page in
 [docs/sources](sources/README.md#also-on) says what it reads and finds and what it costs; the

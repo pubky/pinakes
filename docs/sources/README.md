@@ -210,7 +210,7 @@ source's page.
 | [`federal_register`](federal_register.md#also-on) | A Federal Register document's GovInfo, regulations.gov and public-inspection copies | None |
 | [`mempool`](mempool.md#also-on) | A Bitcoin block, transaction or address, or a Lightning node or channel, on the other block explorers | None |
 | [`places`](places.md) | Family `osm_wikidata`, `wikidata_osm`, `wikidata_places`, `btcmap`: OpenStreetMap objects and Wikidata items that name each other, and a place's map and review pages | None |
-| [`papers`](papers.md) | Family `unpaywall`, `ncbi`, `datacite`, `huggingface`: a paper's open copies, PubMed records and preprint | None |
+| [`papers`](papers.md) | Family `unpaywall`, `ncbi`, `datacite`, `huggingface`, `openalex`: a paper's open copies, PubMed records, preprint and OpenAlex record | None |
 | [`packages`](packages.md) | Family `crates`, `npm`, `pypi`, `software_heritage`: a package's registry pages, provenance and archive | None |
 | [`games`](games.md) | Family `steam`, `wikidata_stores`: a game's other stores | None |
 | [`apps`](apps.md) | Family `app_stores`: an app's other stores, bridged by Wikidata | None |

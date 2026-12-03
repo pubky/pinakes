@@ -1,21 +1,21 @@
-# `papers`: a paper's open copies, PubMed records and preprint
+# `papers`: a paper's open copies, PubMed records, preprint and OpenAlex record
 
 This lookup family of [also on](../api.md#also-on) runs on DOI cards and arXiv papers. It adds open
-copies, PubMed and PubMed Central records, the arXiv preprint or journal version, and the paper's
-Hugging Face page.
+copies, PubMed and PubMed Central records, the arXiv preprint or journal version, the paper's
+Hugging Face page, and what OpenAlex says of the work (authors, venue, year, citations, open access).
 
 | | |
 | --- | --- |
-| Source | `papers`, lookup family with sources `unpaywall`, `ncbi`, `datacite`, `huggingface` |
-| Runs on | `unpaywall`, `ncbi`: DOI cards. `datacite`: DOI cards and arXiv papers. `huggingface`: arXiv papers and cards with an `arxiv:` key |
-| Asks | `https://api.unpaywall.org/v2/{DOI}`; the NCBI ID Converter (`https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/`); `https://api.datacite.org/dois`; `https://api.crossref.org/works/{DOI}`; `https://huggingface.co/api/papers/{id}` |
-| Credentials | None. `unpaywall` and `ncbi` send the operator's email address (`[http] contact`) and find nothing without one |
-| Rate | At most 3 requests per second on `pmc.ncbi.nlm.nih.gov`, 10 on `api.crossref.org`, and 1.6 on `huggingface.co` (the `huggingface` official source's limit); the shared default of 1 per second applies while it is lower. The other hosts: shared per-host default, 1 request per second (`limits.host_requests_per_second`) |
+| Source | `papers`, lookup family with sources `unpaywall`, `ncbi`, `datacite`, `huggingface`, `openalex` |
+| Runs on | `unpaywall`, `ncbi`: DOI cards. `datacite`: DOI cards and arXiv papers. `huggingface`: arXiv papers and cards with an `arxiv:` key. `openalex`: DOI cards |
+| Asks | `https://api.unpaywall.org/v2/{DOI}`; the NCBI ID Converter (`https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/`); `https://api.datacite.org/dois`; `https://api.crossref.org/works/{DOI}`; `https://huggingface.co/api/papers/{id}`; `https://api.openalex.org/works/doi:{DOI}` |
+| Credentials | None. `unpaywall` and `ncbi` send the operator's email address (`[http] contact`) and find nothing without one; `openalex` sends it as `mailto` when it is set |
+| Rate | At most 3 requests per second on `pmc.ncbi.nlm.nih.gov`, 10 on `api.crossref.org` and `api.openalex.org`, and 1.6 on `huggingface.co` (the `huggingface` official source's limit); the shared default of 1 per second applies while it is lower. The other hosts: shared per-host default, 1 request per second (`limits.host_requests_per_second`) |
 | Rows live | 30 days; rows expire after twice that |
-| Keys | `doi:{DOI}`, `arxiv:{id}`, `pmid:{n}`, `pmcid:PMC{n}` |
-| Links | Repository copies, arXiv, alphaXiv, PubMed, PubMed Central, DOI, Hugging Face Papers. None is a `maybe`, and none carries a key |
-| Facts | None |
-| Switch | `[also_on.sources.<id>] enabled` for each of the four sources, on by default |
+| Keys | `doi:{DOI}`, `arxiv:{id}`, `pmid:{n}`, `pmcid:PMC{n}`, `openalex:W{n}` |
+| Links | Repository copies, arXiv, alphaXiv, PubMed, PubMed Central, DOI, Hugging Face Papers, OpenAlex and the open copy OpenAlex names. None is a `maybe`, and none carries a key |
+| Facts | `openalex`: `authors`, `author_count`, `venue`, `year`, `cited_by`, `work_type`, `open_access`, `retracted` |
+| Switch | `[also_on.sources.<id>] enabled` for each of the five sources, on by default |
 
 ## What it does
 
@@ -72,6 +72,31 @@ The source asks the Hugging Face API for the paper's arXiv ID. The card gets its
 page as a link only when the answer is for that ID. It also runs on a DOI card that already carries
 an `arxiv:` key, from this run or an earlier one.
 
+### `openalex`
+
+1. The source asks OpenAlex for the work with the card's DOI, with the operator's email address as
+   `mailto` when it is set. A DOI with a `.` or `..` path segment is not asked. A DOI OpenAlex does
+   not know (404) gives nothing.
+2. The answer must name the same DOI and an OpenAlex work ID (`W{n}`). The card gets the key
+   `openalex:W{n}` (an OpenAlex catalogue card of the work carries the same key) and the work's
+   `openalex.org/W{n}` page as a link.
+3. Facts: `authors` (the first 10 authors in the work's order, joined with `, `, at most 512
+   bytes), `author_count` (all of them), `venue` (the source of its primary location), `year`,
+   `cited_by` (citation count), `work_type` (OpenAlex's type, such as `article` or `book-chapter`),
+   `open_access` (`gold`, `green`, `hybrid`, `bronze`, `diamond` or `closed`) and `retracted`
+   (`true`, only when it is).
+4. When the work is open, its open access URL becomes a link, unless it is the DOI itself. A copy on
+   arXiv or PubMed Central gets its canonical address; any other is named after the source of
+   OpenAlex's best open location, else its host, with that location's version as `kind`
+   (`submitted`, `accepted` or `published`).
+5. A DOI card the DOI's registry typed `ScholarlyArticle` takes a more exact type from `work_type`:
+   `Book` (`book`, `edited-book`, `monograph`), `Chapter` (`book-chapter`, `book-section`,
+   `book-part`), `Dataset`, `Thesis` (`dissertation`) or `Report`. Any other type changes nothing.
+   When the type changes, the card is read again at once. When the fact goes (the source is off, or
+   its rows expire), the card's next full read types it from its registry again.
+
+OpenAlex's data is CC0: nothing is credited.
+
 ## Keys, links and facts
 
 | Key | Source | Recorded when |
@@ -79,6 +104,7 @@ an `arxiv:` key, from this run or an earlier one.
 | `doi:{DOI}` | `datacite` | It is the card's own DOI, or the journal DOI of an arXiv paper whose publisher names the paper |
 | `arxiv:{id}` | `datacite` | It is the card's own arXiv ID, or the ID of a journal article's preprint whose publisher names the preprint |
 | `pmid:{n}`, `pmcid:PMC{n}` | `ncbi` | The ID Converter's record is for the card's DOI |
+| `openalex:W{n}` | `openalex` | OpenAlex's record is for the card's DOI |
 
 Each key names one object, so a [group](../api.md#groups) holds at most one value of each. The
 journal article and its preprint therefore join one group only when the publisher names the preprint.
@@ -88,8 +114,8 @@ Unpaywall matches copies itself, so its answers are links and never keys. [`key=
 links that carry a key: `key=arxiv:2302.04668v2` drops the version, and `key=pmcid:` takes the ID
 with its `PMC` prefix.
 
-`site` is `arXiv`, `alphaXiv`, `PubMed`, `PubMed Central` or `Hugging Face Papers` only on a paper's
-own page on that service.
+`site` is `arXiv`, `alphaXiv`, `PubMed`, `PubMed Central`, `Hugging Face Papers` or `OpenAlex` only on
+a paper's own page on that service.
 
 ## Cost
 
@@ -98,12 +124,14 @@ own page on that service.
 | `unpaywall`, `ncbi` | One each |
 | `datacite` | One to DataCite, and one to Crossref when DataCite names a counterpart |
 | `huggingface` | One |
+| `openalex` | One |
 
 Answers are cached for `limits.discovery_cache_secs` (an hour by default).
 
 When DataCite or Crossref fails, the card keeps its own key and what else was found, its stored rows
 stay, and the run comes back after a failed run's backoff ([operations](../operations.md#runs)). A
-failure of Unpaywall, the ID Converter or Hugging Face fails that source's run, which is retried.
+failure of Unpaywall, the ID Converter, Hugging Face or OpenAlex fails that source's run, which is
+retried.
 
 ## Turn it off
 
@@ -120,6 +148,9 @@ enabled = false
 enabled = false
 
 [also_on.sources.huggingface]
+enabled = false
+
+[also_on.sources.openalex]
 enabled = false
 ```
 

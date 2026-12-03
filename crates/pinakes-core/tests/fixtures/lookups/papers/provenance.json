@@ -95,6 +95,36 @@
     "status": 200,
     "url": "https://pmc.ncbi.nlm.nih.gov/tools/idconv/api/v1/articles/?ids=10.1038/nature12373,10.1093/nar/gks1195,10.9999/pinakes-no-such-doi&format=json&tool=pinakes&email=info%40synonym.to"
   },
+  "openalex-chapter": {
+    "bytes": 2038,
+    "content_type": "application/json",
+    "file": "openalex-chapter.json",
+    "note": "A book chapter (type book-chapter): the card is typed Chapter.",
+    "recorded_at": "2026-12-03T01:53:00+00:00",
+    "sha256": "469bcf980908c5d7e340a7f14876c6a5b92bbcf4bc0a3d6ad4ccd364a8ef9ab8",
+    "status": 200,
+    "url": "https://api.openalex.org/works/doi:10.1007/978-3-319-24277-4_9?select=id%2Cdoi%2Cdisplay_name%2Cpublication_year%2Ctype%2Ccited_by_count%2Cauthorships%2Cprimary_location%2Copen_access%2Cbest_oa_location%2Cis_retracted&mailto=info%40synonym.to"
+  },
+  "openalex-missing": {
+    "bytes": 78,
+    "content_type": "application/json",
+    "file": "openalex-missing.json",
+    "note": "A DOI OpenAlex does not know: 404.",
+    "recorded_at": "2026-12-03T01:53:00+00:00",
+    "sha256": "693f57b3dc12d7c28ab731634677f8cd7ab257a90687711d9b1462135ab99080",
+    "status": 404,
+    "url": "https://api.openalex.org/works/doi:10.1038/nature99999999?select=id%2Cdoi%2Cdisplay_name%2Cpublication_year%2Ctype%2Ccited_by_count%2Cauthorships%2Cprimary_location%2Copen_access%2Cbest_oa_location%2Cis_retracted&mailto=info%40synonym.to"
+  },
+  "openalex-nature12373": {
+    "bytes": 10313,
+    "content_type": "application/json",
+    "file": "openalex-nature12373.json",
+    "note": "A journal article: 8 authors, green open access (PubMed Central copy), venue Nature.",
+    "recorded_at": "2026-12-03T01:53:00+00:00",
+    "sha256": "99567696bde6dedceb3d1b06fa410602b8f07c731fbed881d8187a3464333fa2",
+    "status": 200,
+    "url": "https://api.openalex.org/works/doi:10.1038/nature12373?select=id%2Cdoi%2Cdisplay_name%2Cpublication_year%2Ctype%2Ccited_by_count%2Cauthorships%2Cprimary_location%2Copen_access%2Cbest_oa_location%2Cis_retracted&mailto=info%40synonym.to"
+  },
   "unpaywall-missing": {
     "bytes": 207,
     "content_type": "text/html; charset=utf-8",
