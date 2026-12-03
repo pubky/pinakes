@@ -34,6 +34,33 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const DATE: &str = "20261123";
+/// A directory the mock lists (as the newest, by default) that holds no dump: dated after every
+/// day a test runs, so no date a test takes relative to today (`days_ago`) is ever it.
+const EMPTY_DIR: &str = "29991231";
+
+/// The dumps directory's date `n` days before today (UTC).
+fn days_ago(n: i64) -> String {
+    day_before(chrono::Utc::now().date_naive(), n)
+}
+fn day_before(today: chrono::NaiveDate, n: i64) -> String {
+    (today - chrono::Duration::days(n))
+        .format("%Y%m%d")
+        .to_string()
+}
+
+/// No date a month either way of the day a test runs, on any day of thirty years from 2026-11,
+/// is the mock's empty directory: a test listing a date relative to today never finds it empty.
+/// (A fixed date in the past met `days_ago(7)` on one day and failed the test that listed it.)
+#[test]
+fn no_day_meets_the_mock_s_empty_directory() {
+    let first = chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
+    for day in 0..366 * 30 {
+        let today = first + chrono::Duration::days(day);
+        for n in -31..=31 {
+            assert_ne!(day_before(today, n), EMPTY_DIR, "{today}, {n} days before");
+        }
+    }
+}
 const ETAG: &str = "\"fixture-1\"";
 
 fn fixture() -> Vec<u8> {
@@ -55,9 +82,6 @@ fn sha1_hex(bytes: &[u8]) -> String {
 #[derive(Default)]
 struct Mock {
     dump: Mutex<Vec<u8>>,
-    /// A listed directory that holds no dump file (`mock` lists the newest one so); a test that
-    /// lists dates of its own, relative to today, clears it so no day can meet it.
-    empty_dir: Mutex<Option<String>>,
     /// Ranges starting at or after this byte answer 400 while set.
     fail_ranges_from: Mutex<Option<u64>>,
     /// The first open-ended range (a stream) breaks after this many bytes, and the ranges after
@@ -153,9 +177,7 @@ async fn dated(
     method: axum::http::Method,
     headers: HeaderMap,
 ) -> Response {
-    if !m.dates.lock().unwrap().contains(&date)
-        || m.empty_dir.lock().unwrap().as_deref() == Some(date.as_str())
-    {
+    if !m.dates.lock().unwrap().contains(&date) || date == EMPTY_DIR {
         return StatusCode::NOT_FOUND.into_response();
     }
     if file == format!("wikidata-{date}-sha1sums.txt") {
@@ -468,8 +490,7 @@ fn mock() -> Arc<Mock> {
     .collect();
     Arc::new(Mock {
         dump: Mutex::new(dump),
-        dates: Mutex::new(vec!["20261116".into(), DATE.into(), "20261125".into()]),
-        empty_dir: Mutex::new(Some("20261125".into())),
+        dates: Mutex::new(vec!["20261116".into(), DATE.into(), EMPTY_DIR.into()]),
         sha1: Mutex::new(Some(sha1)),
         labels: Mutex::new(labels),
         ..Mock::default()
@@ -1000,11 +1021,8 @@ async fn a_limited_catalogue_under_its_limit_fills_up_to_it(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_long_gap_waits_for_the_next_dump(pool: PgPool) {
     let m = mock();
-    let yesterday = (chrono::Utc::now() - chrono::Duration::days(1))
-        .format("%Y%m%d")
-        .to_string();
+    let yesterday = days_ago(1);
     *m.dates.lock().unwrap() = vec![yesterday.clone()];
-    *m.empty_dir.lock().unwrap() = None;
     let base = serve(m.clone()).await;
     let (ctx, _dir) = context(&pool, Some(3));
     let Once::Finished(state) = import(&pool, &ctx, &base).await.unwrap() else {
@@ -1024,7 +1042,7 @@ async fn a_long_gap_waits_for_the_next_dump(pool: PgPool) {
     };
     assert_eq!(state.position.unwrap()["time"], old.as_str());
     assert!(m.api.lock().unwrap().is_empty(), "no change is read");
-    let today = chrono::Utc::now().format("%Y%m%d").to_string();
+    let today = days_ago(0);
     m.dates.lock().unwrap().push(today.clone());
     // The update asks for a full import of the newer dump, which the run then makes.
     let Once::Finished(state) = once(importer(&base), &ctx, Run::Update).await.unwrap() else {
@@ -1042,16 +1060,14 @@ async fn a_long_gap_imports_no_dump_older_than_the_position(pool: PgPool) {
     let base = serve(m.clone()).await;
     let (ctx, _dir) = context(&pool, Some(3));
     import(&pool, &ctx, &base).await.unwrap();
-    let days_ago = |n| chrono::Utc::now() - chrono::Duration::days(n);
-    let old = days_ago(6).to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let old = (chrono::Utc::now() - chrono::Duration::days(6))
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     sqlx::query("UPDATE catalogue_state SET upstream_version='20200101',position=jsonb_build_object('time',$1::text) WHERE catalogue='wikidata'")
         .bind(&old)
         .execute(&pool)
         .await
         .unwrap();
-    *m.dates.lock().unwrap() = vec![days_ago(7).format("%Y%m%d").to_string()];
-    // Seven days ago may be the date the mock's empty directory has (it was on 2026-12-02).
-    *m.empty_dir.lock().unwrap() = None;
+    *m.dates.lock().unwrap() = vec![days_ago(7)];
     m.ranges.lock().unwrap().clear();
     let Once::Finished(state) = once(importer(&base), &ctx, Run::Update).await.unwrap() else {
         panic!()
