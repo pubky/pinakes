@@ -97,6 +97,68 @@ pub fn isbn_of_page(uri: &str) -> Option<String> {
         .ok()?;
     isbn(&format!("isbn:{number}"))
 }
+/// An arXiv id without its version: `2101.00001` (new style) or `hep-th/9901001` (old style). A
+/// trailing `.pdf` and a version (`v2`) are dropped.
+pub fn arxiv_id(value: &str) -> Option<String> {
+    use crate::forms::plain;
+    let value = value.strip_suffix(".pdf").unwrap_or(value);
+    let base = match value.rfind('v') {
+        Some(at) if at > 0 && plain(&value[at + 1..], 3, |c| c.is_ascii_digit()) => &value[..at],
+        _ => value,
+    };
+    let new_style = base.split_once('.').is_some_and(|(ym, n)| {
+        plain(ym, 4, |c| c.is_ascii_digit())
+            && ym.len() == 4
+            && (4..=5).contains(&n.len())
+            && n.bytes().all(|b| b.is_ascii_digit())
+    });
+    let old_style = base.split_once('/').is_some_and(|(archive, n)| {
+        plain(archive, 20, |c| {
+            c.is_ascii_lowercase() || c == '-' || c == '.'
+        }) && n.len() == 7
+            && n.bytes().all(|b| b.is_ascii_digit())
+    });
+    (new_style || old_style).then(|| base.to_owned())
+}
+
+/// The abstract page an arXiv paper link names, its version kept: an `abs`, `pdf` or `html` link
+/// (`/{kind}/{id}`, `{id}v{n}`, a PDF's `.pdf`, a trailing slash) on `arxiv.org`, `www.arxiv.org`
+/// or `export.arxiv.org`, over http or https, is `https://arxiv.org/abs/{id}` or
+/// `https://arxiv.org/abs/{id}v{n}`: the same paper (that version of it) in another format. A link
+/// with a query other than tracking parameters is none (the alias rule `arxiv`).
+pub fn arxiv_page(uri: &str) -> Option<String> {
+    // Tracking parameters go first (`alias::untracked`), as for every rule; any other query stays.
+    let url =
+        url::Url::parse(&crate::alias::untracked(uri).unwrap_or_else(|| uri.to_owned())).ok()?;
+    if !matches!(url.scheme(), "https" | "http")
+        || !matches!(
+            url.host_str()?,
+            "arxiv.org" | "www.arxiv.org" | "export.arxiv.org"
+        )
+        || url.port().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+    {
+        return None;
+    }
+    let path = url.path().strip_prefix('/')?;
+    let (kind, rest) = path.split_once('/')?;
+    let rest = rest.strip_suffix('/').unwrap_or(rest);
+    let rest = match kind {
+        "pdf" => rest.strip_suffix(".pdf").unwrap_or(rest),
+        "abs" | "html" => rest,
+        _ => return None,
+    };
+    let id = arxiv_id(rest)?;
+    let version = rest.get(id.len()..)?;
+    let versioned = version.is_empty()
+        || version.strip_prefix('v').is_some_and(|n| {
+            crate::forms::plain(n, 3, |c| c.is_ascii_digit()) && !n.starts_with('0')
+        });
+    (rest.starts_with(id.as_str()) && versioned).then(|| format!("https://arxiv.org/abs/{rest}"))
+}
+
 /// A DOI's page on the DOI proxy, `https://doi.org/{DOI}`: an alias of the `doi:` card. A `%`,
 /// `?` or `#` in the DOI is percent-encoded, so the page's path reads back as the DOI ([`doi`]).
 pub fn doi_page(number: &str) -> String {

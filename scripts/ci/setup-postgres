@@ -2,6 +2,9 @@
 # A disposable GitHub-hosted Ubuntu 24.04 cluster, never a developer database.
 set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && -n "${RUNNER_TEMP:-}" ]]
+# The PostgreSQL major version: 16 unless the job names another supported one.
+major="${PINAKES_POSTGRES:-16}"
+[[ "$major" =~ ^(16|17|18)$ ]]
 # shellcheck source=/dev/null
 . /etc/os-release
 [[ "$ID" == ubuntu && "$VERSION_ID" == 24.04 ]]
@@ -55,14 +58,14 @@ printf '%s\n' \
   sudo tee /etc/apt/sources.list.d/pinakes-pgdg.list >/dev/null
 sudo apt-get update
 sudo apt-get install -y --no-install-recommends \
-  postgresql-16 postgresql-client-16 postgresql-16-postgis-3 postgresql-contrib-16 \
+  "postgresql-$major" "postgresql-client-$major" "postgresql-$major-postgis-3" "postgresql-contrib-$major" \
   ripgrep prometheus shellcheck python3-venv
 # This cluster's local socket accepts the disposable CI role from test containers too.
 # TCP remains on loopback and password-authenticated. No production credentials exist here.
 # Keep the name free of dashes: systemd's %I turns them into path separators.
-sudo pg_createcluster 16 pinakesci --port=55432 --start -- --auth-local=trust --auth-host=scram-sha-256
-sudo -u postgres /usr/lib/postgresql/16/bin/createuser -p 55432 --superuser pinakes_ci
-/usr/lib/postgresql/16/bin/psql -X -v ON_ERROR_STOP=1 -p 55432 -U pinakes_ci -d postgres <<'SQL'
+sudo pg_createcluster "$major" pinakesci --port=55432 --start -- --auth-local=trust --auth-host=scram-sha-256
+sudo -u postgres "/usr/lib/postgresql/$major/bin/createuser" -p 55432 --superuser pinakes_ci
+"/usr/lib/postgresql/$major/bin/psql" -X -v ON_ERROR_STOP=1 -p 55432 -U pinakes_ci -d postgres <<'SQL'
 CREATE EXTENSION postgis;
 CREATE EXTENSION pg_trgm;
 -- Versions compare as numbers (as text, '3.10' sorts before '3.4'); a missing one fails.
@@ -73,5 +76,11 @@ DO $$ BEGIN
 END $$;
 SELECT version(), postgis_lib_version();
 SQL
+# The server that answers is the major version asked for.
+server=$("/usr/lib/postgresql/$major/bin/psql" -XAt -p 55432 -U pinakes_ci -d postgres -c 'SHOW server_version_num')
+if [[ "$server" != "$major"[0-9][0-9][0-9][0-9] ]]; then
+  echo "::error::PostgreSQL $major was asked for; server_version_num is $server"
+  exit 1
+fi
 # Use the matching client tools, even when the runner has other PG majors installed.
-printf '%s\n' /usr/lib/postgresql/16/bin >> "$GITHUB_PATH"
+printf '%s\n' "/usr/lib/postgresql/$major/bin" >> "$GITHUB_PATH"

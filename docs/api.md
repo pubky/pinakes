@@ -1794,6 +1794,11 @@ Aliases follow these rules:
   on `musicbrainz.org`, `www.` or `beta.`, over http or https, its web service record
   (`/ws/2/…`), the MBID in any letter case, a trailing slash and parameters are aliases of
   `https://musicbrainz.org/{kind}/{mbid}` or `https://musicbrainz.org/isrc/{ISRC}`.
+- **arXiv papers**: an `abs`, `pdf` or `html` link of a paper on `arxiv.org`, `www.arxiv.org` or
+  `export.arxiv.org`, over http or https (`/{kind}/{id}`, with or without a version `v{n}`, a
+  PDF's `.pdf` or a trailing slash), is an alias of its abstract page,
+  `https://arxiv.org/abs/{id}` or `https://arxiv.org/abs/{id}v{n}`: the version stays. Tracking
+  parameters are dropped first; a link with any other query is not folded, nor an alphaXiv page (a group member by its `arxiv:` key).
 - **Homeserver gateway links**: `https://{homeserver}/pub/{path}?pubky-host={owner}`, a Pubky
   object as a browser reads it from a homeserver, is an alias of `pubky://{owner}/pub/{path}`, on
   any host and port ([Pubky apps](pubky-apps.md#gateway-links)).
@@ -1878,7 +1883,7 @@ Pinakes answers for it:
 | `link` | The link as written |
 | `root` | The URI of the card Pinakes answers for it |
 | `basis` | The alias basis: `tracking`, `osm`, `identifier`, `service` or `cursor`; `null` when the link is no alias |
-| `rule` | The rule that names the root: `tracking`, `osm`, `cursor`, `isbn`, `doi`, `wikipedia`, `wikidata`, `musicbrainz`, `homeserver`, `music/{service}` or `source/{name}` (an official source's addresses); `identity` when only normalization changes the link ([IDs and URIs](#ids-and-uris)), `none` when nothing does |
+| `rule` | The rule that names the root: `tracking`, `osm`, `cursor`, `isbn`, `doi`, `wikipedia`, `wikidata`, `musicbrainz`, `homeserver`, `arxiv`, `music/{service}` or `source/{name}` (an official source's addresses); `identity` when only normalization changes the link ([IDs and URIs](#ids-and-uris)), `none` when nothing does |
 
 - A test runs every vector through the code that roots links, so the file says what the build
   does: a rule change that changes an answer fails it until the file says the same. Every rule
@@ -2760,7 +2765,7 @@ The sources run in this order, each seeing the keys the ones before it found: `s
 `itunes_song`, `youtube_match`, `wikipedia`, `wikidata_item`, `books`, `films`, `tmdb`,
 `podcasts`, `product_keys`, `own_ids`, `open_food_facts`, `stack_exchange`, `titles`,
 `federal_register`, `mempool`, `osm_wikidata`, `wikidata_osm`, `wikidata_places`, `btcmap`,
-`unpaywall`, `ncbi`, `datacite`, `huggingface`, `crates`, `npm`, `pypi`, `software_heritage`,
+`unpaywall`, `ncbi`, `datacite`, `huggingface`, `openalex`, `crates`, `npm`, `pypi`, `software_heritage`,
 `steam`, `wikidata_stores`, `app_stores`, `wayback`, `editions`.
 `[also_on.sources.<id>] enabled = false` turns one off. Each source's page in
 [docs/sources](sources/README.md#also-on) says what it reads and finds and what it costs; the
