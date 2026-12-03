@@ -426,6 +426,8 @@ fn read(
         .map_err(|_| failure())?;
     let found = found.ok_or_else(failure)?;
     // A plain table: no virtual table, no generated column, and no view or trigger in the file.
+    // The text checks first; then SQLite itself says which columns are hidden (`hidden` 2 or 3:
+    // generated; 1: a virtual table's), however the table's SQL spells them.
     let upper = found.to_ascii_uppercase();
     let others: i64 = db
         .query_row(
@@ -440,6 +442,16 @@ fn read(
         || upper.contains(" AS (")
         || others > 0
     {
+        anyhow::bail!(Failure::new("schema").at(at.to_owned()));
+    }
+    let hidden: i64 = db
+        .query_row(
+            "SELECT count(*) FROM pragma_table_xinfo('podcasts') WHERE hidden<>0",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| failure())?;
+    if hidden > 0 {
         anyhow::bail!(Failure::new("schema").at(at.to_owned()));
     }
     if stop.stopped() {
@@ -962,6 +974,82 @@ mod tests {
         }
         let failed = read(&path, 0, "t", &Stop::default(), FEEDS_CAP, &mut |_| true).unwrap_err();
         assert_eq!(failed.downcast_ref::<Failure>().unwrap().class, "schema");
+    }
+
+    /// A generated column is refused however its `AS` is spelled, with no `GENERATED` and no
+    /// space before the bracket (`AS(`, `AS` and a new line, `AS/**/(`), computed when read or
+    /// stored: SQLite says the column is hidden. The file as published still imports.
+    #[test]
+    fn a_generated_column_is_refused_however_spelled() {
+        let fixture = format!(
+            "{}/tests/fixtures/catalogue/podcastindex/podcastindex_feeds.db",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let plain = dir.path().join("plain.db");
+        std::fs::copy(&fixture, &plain).unwrap();
+        let mut cards = Vec::new();
+        read(&plain, 0, "t", &Stop::default(), FEEDS_CAP, &mut |part| {
+            cards.extend(part);
+            true
+        })
+        .unwrap();
+        assert!(!cards.is_empty());
+        for (n, column) in [
+            "description TEXT AS(title)",
+            "description TEXT AS\n(title)",
+            "description TEXT AS/**/(title)",
+            "description TEXT AS(title) STORED",
+            "description TEXT AS\n(title) STORED",
+            "description TEXT AS/**/(title) STORED",
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let path = dir.path().join(format!("{n}.db"));
+            std::fs::copy(&fixture, &path).unwrap();
+            {
+                // The table built again with `description` generated, its rows copied.
+                let c = rusqlite::Connection::open(&path).unwrap();
+                let sql: String = c
+                    .query_row(
+                        "SELECT sql FROM sqlite_master WHERE name='podcasts'",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                let names: Vec<String> = c
+                    .prepare(
+                        "SELECT name FROM pragma_table_info('podcasts') WHERE name<>'description'",
+                    )
+                    .unwrap()
+                    .query_map([], |r| r.get(0))
+                    .unwrap()
+                    .map(Result::unwrap)
+                    .collect();
+                let names = names.join(",");
+                c.execute_batch(&format!(
+                    "ALTER TABLE podcasts RENAME TO old; {}; INSERT INTO podcasts({names}) SELECT {names} FROM old; DROP TABLE old;",
+                    sql.replace("description TEXT NOT NULL", column)
+                ))
+                .unwrap();
+                let generated: i64 = c
+                    .query_row(
+                        "SELECT count(*) FROM pragma_table_xinfo('podcasts') WHERE hidden IN (2,3)",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .unwrap();
+                assert_eq!(generated, 1, "{column:?}");
+            }
+            let failed =
+                read(&path, 0, "t", &Stop::default(), FEEDS_CAP, &mut |_| true).expect_err(column);
+            assert_eq!(
+                failed.downcast_ref::<Failure>().unwrap().class,
+                "schema",
+                "{column:?}"
+            );
+        }
     }
 
     /// Private feeds make no card: on a private-feed host, or with a credential in the query;
