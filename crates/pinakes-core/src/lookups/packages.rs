@@ -261,6 +261,66 @@ impl Repo {
     pub fn url(&self) -> String {
         format!("https://{}/{}", self.host, self.path)
     }
+    /// What a Wikidata source code repository URL (P1324) names on a forge: `None` for a value
+    /// on another host (a project's own git server) or no URL; `Some(None)` for a GitHub or
+    /// GitLab address that is no repository (an organization's page, a page under a
+    /// repository); `Some(Some(repo))` for a repository, in any scheme editors write (`https:`,
+    /// `http:`, `git:`, `ssh:`, `git+https:`), with or without `www.`, `.git`, a trailing slash,
+    /// a query or a fragment. A value that is no URL but names GitHub or GitLab (scp-style
+    /// `git@github.com:owner/name.git`) is a forge address that can't be read: `Some(None)`.
+    pub fn of_value(value: &str) -> Option<Option<Self>> {
+        let forge = || {
+            let lower = value.to_ascii_lowercase();
+            (lower.contains("github.com") || lower.contains("gitlab.com")).then_some(None)
+        };
+        let Some(url) = url::Url::parse(value.trim())
+            .ok()
+            .filter(|u| u.host_str().is_some())
+        else {
+            return forge();
+        };
+        let host = url.host_str()?.to_ascii_lowercase();
+        let host = host.strip_prefix("www.").unwrap_or(&host);
+        if !matches!(host, "github.com" | "gitlab.com") {
+            return None;
+        }
+        let scheme_ok = matches!(url.scheme(), "https" | "http" | "git" | "ssh" | "git+https");
+        Some(Self::new(host, url.path()).filter(|_| scheme_ok))
+    }
+    /// The one repository a Wikidata item's best-rank P1324 values name on GitHub or GitLab
+    /// ([`Repo::of_value`]): spellings of one address are one value, values on other hosts are
+    /// left aside, and a forge address that is another repository or no repository at all (an
+    /// organization's page) means the item is not one repository's.
+    pub fn of_values<'a>(values: impl IntoIterator<Item = &'a str>) -> Option<Self> {
+        let mut one: Option<Self> = None;
+        for value in values {
+            match Self::of_value(value) {
+                None => {}
+                Some(None) => return None,
+                Some(Some(repo)) => match &one {
+                    Some(seen) if seen.key() != repo.key() => return None,
+                    Some(_) => {}
+                    None => one = Some(repo),
+                },
+            }
+        }
+        one
+    }
+    /// How Wikidata's editors write the repository's URL (P1324), all asked for in one search:
+    /// over `https:` and `http:`, with and without `www.`, as the forge shows it, with `.git`, a
+    /// trailing slash or both. The search ignores letter case.
+    pub fn spellings(&self) -> Vec<String> {
+        let (host, path) = (self.host, &self.path);
+        let mut out = vec![];
+        for scheme in ["https", "http"] {
+            for www in ["", "www."] {
+                for end in ["", ".git", "/", ".git/"] {
+                    out.push(format!("{scheme}://{www}{host}/{path}{end}"));
+                }
+            }
+        }
+        out
+    }
     /// Forges treat repository names without regard to case.
     pub fn key(&self) -> Key {
         Key::new(
@@ -276,6 +336,19 @@ impl Repo {
         };
         Link::new(site, self.url(), via).kind("source")
     }
+}
+
+/// The one item of `items` (raw `wbgetentities` entities by Q-id) whose source code
+/// repository (P1324, best rank) is `repo` ([`Repo::of_values`]): an item whose best-rank values
+/// name another forge address as well is not this one's (an organization's, a project of several
+/// repositories), and two items that name it are ambiguous (a fork, a monorepo's projects).
+pub fn repo_item(items: &std::collections::BTreeMap<String, Value>, repo: &Repo) -> Option<String> {
+    let own = repo.key();
+    let mut matching = items.iter().filter(|(_, raw)| {
+        Repo::of_values(super::wikidata::best_values(raw, "P1324")).is_some_and(|r| r.key() == own)
+    });
+    let (qid, _) = matching.next()?;
+    matching.next().is_none().then(|| qid.clone())
 }
 
 /// One release of a package and the repository its provenance names, if any.
@@ -857,8 +930,56 @@ pub mod also_on {
         }
     }
 
-    /// A repository on GitHub or GitLab that Software Heritage archives: its archive page.
+    /// A repository on GitHub or GitLab that Software Heritage archives: its archive page; and
+    /// the Wikidata item whose source code repository it is ([`repo_wikidata`]).
     pub struct SoftwareHeritage;
+
+    /// The Wikidata item whose source code repository (P1324) is `repo`
+    /// (`packages::repo_item`): one search for the ways editors write its address
+    /// (`Repo::spellings`), the items it proposes read back in one request and their claims
+    /// compared. `None` when no item or several are the repository's, when more items than one
+    /// search returns carry it, or when the items' read is over its cap.
+    async fn repo_wikidata(
+        cx: &Context,
+        repo: &crate::lookups::packages::Repo,
+    ) -> Result<Option<crate::hubs::wikidata::Item>> {
+        use crate::hubs::wikidata;
+        let Some(mut hits) = wikidata::search_any(&cx.egress, "P1324", &repo.spellings()).await?
+        else {
+            return Ok(None);
+        };
+        hits.sort();
+        hits.dedup();
+        if hits.is_empty() {
+            return Ok(None);
+        }
+        // The proposed items in one read; over its cap together, each alone (as `item_with` reads
+        // them). An item over the cap alone can't be compared, so the search has no answer.
+        let answers = match wikidata::entities_answer(&cx.egress, &hits).await {
+            Err(error) if hits.len() > 1 && crate::resolver::egress::over_cap(&error) => {
+                let mut answers = vec![];
+                for qid in &hits {
+                    match wikidata::entities_answer(&cx.egress, std::slice::from_ref(qid)).await {
+                        Err(error) if crate::resolver::egress::over_cap(&error) => return Ok(None),
+                        answer => answers.extend(answer?),
+                    }
+                }
+                answers
+            }
+            Err(error) if crate::resolver::egress::over_cap(&error) => return Ok(None),
+            answer => answer?.into_iter().collect(),
+        };
+        let mut hubs = vec![];
+        let mut raw = std::collections::BTreeMap::new();
+        for answer in answers {
+            hubs.extend(wikidata::parse_entities(&answer));
+            raw.extend(crate::lookups::wikidata::entities(answer)?);
+        }
+        let Some(qid) = crate::lookups::packages::repo_item(&raw, repo) else {
+            return Ok(None);
+        };
+        Ok(hubs.into_iter().find(|i| i.qid == qid))
+    }
 
     #[async_trait]
     impl Source for SoftwareHeritage {
@@ -927,14 +1048,27 @@ pub mod also_on {
                 }
                 .await,
             );
-            Ok(with_retry(
-                crate::lookups::Found {
-                    keys: vec![repo.key()],
-                    links: archived.flatten().into_iter().collect(),
+            let item = secondary("wikidata", &mut retry, repo_wikidata(cx, &repo).await).flatten();
+            let mut found = crate::lookups::Found {
+                keys: vec![repo.key()],
+                links: archived.flatten().into_iter().collect(),
+            }
+            .into_also_on("software_heritage");
+            // The item's Q-id is an exact key (its statement names this repository), with its
+            // Wikidata page, official website and encyclopedia entries.
+            // The page and website as a Wikipedia article's item gives them (`item_pages`).
+            if let Some(hub) = item {
+                if let Some(key) = crate::hubs::key::wikidata(&hub.qid) {
+                    found.keys.push(also_on::Key {
+                        key,
+                        via: "wikidata".into(),
+                    });
                 }
-                .into_also_on("software_heritage"),
-                retry,
-            ))
+                found.links.extend(crate::wikipedia::item_pages(&hub));
+                found.links.extend(crate::wikipedia::encyclopedias(&hub));
+                found.links.extend(crate::wikipedia::editions(&hub, None));
+            }
+            Ok(with_retry(found, retry))
         }
     }
 
@@ -995,14 +1129,72 @@ pub mod also_on {
             let repo = at("https://github.com/rust-random/rand");
             assert!(SoftwareHeritage.applies(&repo));
             let archived = SoftwareHeritage.lookup(&cx, &repo).await.unwrap();
-            assert_eq!(keys(&archived), ["repo:github.com/rust-random/rand"]);
-            assert_eq!(archived.links.len(), 1);
+            // Its Wikidata item names it as its one source code repository (P1324): the item's
+            // Q-id is a key, its page and official website are links.
+            assert_eq!(
+                keys(&archived),
+                ["repo:github.com/rust-random/rand", "wikidata:Q111101657"]
+            );
+            assert_eq!(
+                sites(&archived)[1..],
+                [
+                    "Wikidata https://www.wikidata.org/wiki/Q111101657",
+                    "Official website https://rust-random.github.io/book"
+                ]
+            );
+            assert!(sites(&archived)[0].starts_with("Software Heritage "));
             tokio::time::advance(std::time::Duration::from_secs(31)).await;
             let missing = SoftwareHeritage
                 .lookup(&cx, &at("https://github.com/pubky/pinakes-no-such-repo"))
                 .await
                 .unwrap();
             assert!(missing.links.is_empty());
+        }
+
+        /// A repository's Wikidata item: the one item whose source code repository (P1324) is
+        /// the repository, found by one search for every way editors write its address. ripgrep's
+        /// item writes it with `.git` (and a `git://` copy, no forge page); react/react is named by
+        /// more items than one search returns, and a repository no item names has none.
+        #[tokio::test(start_paused = true)]
+        async fn a_repository_takes_the_one_item_naming_it_its_source_code() {
+            let cx = recorded(vec![]);
+            let ripgrep = SoftwareHeritage
+                .lookup(&cx, &at("https://github.com/BurntSushi/ripgrep"))
+                .await
+                .unwrap();
+            assert_eq!(
+                keys(&ripgrep),
+                ["repo:github.com/burntsushi/ripgrep", "wikidata:Q91665055"]
+            );
+            assert_eq!(ripgrep.retry_after, None);
+            let links = sites(&ripgrep);
+            assert!(
+                links.contains(&"Wikidata https://www.wikidata.org/wiki/Q91665055".to_owned())
+                    && links.contains(
+                        &"Official website https://github.com/BurntSushi/ripgrep".to_owned()
+                    )
+                    && links.iter().any(|l| l.starts_with("Wikipedia (cs) ")),
+                "{links:?}"
+            );
+            for (uri, own) in [
+                (
+                    "https://github.com/react/react",
+                    "repo:github.com/react/react",
+                ),
+                (
+                    "https://github.com/pubky/pinakes-no-such-repo",
+                    "repo:github.com/pubky/pinakes-no-such-repo",
+                ),
+            ] {
+                let found = SoftwareHeritage.lookup(&cx, &at(uri)).await.unwrap();
+                assert_eq!(keys(&found), [own], "{uri}");
+                // Wikidata answered (no retry): the search's own answer gave no item.
+                assert_eq!(found.retry_after, None, "{uri}");
+                assert!(
+                    !sites(&found).iter().any(|s| s.contains("wikidata.org")),
+                    "{uri}"
+                );
+            }
         }
 
         /// No link or ID check of this family slices a string inside a multibyte character, and no
@@ -1521,6 +1713,120 @@ mod tests {
             Some(repo("a/b"))
         );
         assert_eq!(one_repository(vec![repo("a/b"), repo("a/c")]), None);
+    }
+
+    /// What a Wikidata P1324 value names on a forge, in the spellings and schemes editors use: a
+    /// repository, no repository (an organization's page, a page under a repository), or
+    /// nothing on a forge. Its search asks for 16 spellings at once.
+    #[test]
+    fn a_wikidata_repository_value_and_its_spellings() {
+        let key = |v: &str| Repo::of_value(v).map(|r| r.map(|r| r.key().as_str().to_owned()));
+        for v in [
+            "https://github.com/BurntSushi/ripgrep",
+            "https://github.com/BurntSushi/ripgrep.git",
+            "https://github.com/burntsushi/ripgrep/",
+            "http://www.github.com/BurntSushi/ripgrep",
+            "git://github.com/BurntSushi/ripgrep.git",
+            "https://github.com/BurntSushi/ripgrep?tab=readme-ov-file#readme",
+        ] {
+            assert_eq!(
+                key(v),
+                Some(Some("repo:github.com/burntsushi/ripgrep".to_owned())),
+                "{v}"
+            );
+        }
+        for v in [
+            "https://github.com/BurntSushi/ripgrep/tree/master",
+            "https://github.com/BurntSushi",
+            "https://github.com/orgs/rust-lang",
+            "ftp://github.com/BurntSushi/ripgrep",
+            "git@github.com:BurntSushi/other.git",
+        ] {
+            assert_eq!(key(v), Some(None), "{v}");
+        }
+        for v in ["https://code.videolan.org/videolan/vlc", "not a url"] {
+            assert_eq!(key(v), None, "{v}");
+        }
+        // An item's values: one repository in several spellings beside another host's copy is
+        // that repository; another forge address beside it, or none, is no repository.
+        let of = |values: &[&str]| Repo::of_values(values.iter().copied()).map(|r| r.url());
+        assert_eq!(
+            of(&[
+                "https://github.com/BurntSushi/ripgrep.git",
+                "git://github.com/burntsushi/ripgrep",
+                "https://code.example/ripgrep",
+            ])
+            .as_deref(),
+            Some("https://github.com/BurntSushi/ripgrep")
+        );
+        assert_eq!(
+            of(&[
+                "https://github.com/BurntSushi/ripgrep",
+                "https://github.com/BurntSushi"
+            ]),
+            None
+        );
+        assert_eq!(
+            of(&["https://github.com/a/b", "https://gitlab.com/a/b"]),
+            None
+        );
+        assert_eq!(of(&["https://code.example/ripgrep"]), None);
+        // An scp-style address of a second repository: not this repository's item alone.
+        assert_eq!(
+            of(&["https://github.com/a/b", "git@github.com:a/other.git"]),
+            None
+        );
+        let repo = Repo::from_url("https://github.com/BurntSushi/ripgrep").unwrap();
+        assert_eq!(repo.spellings().len(), 16);
+        assert!(repo
+            .spellings()
+            .iter()
+            .all(|v| Repo::of_value(v).flatten() == Some(repo.clone())));
+        assert_eq!(
+            crate::hubs::wikidata::search_any_lookup("P1324", &repo.spellings()).unwrap(),
+            "https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=haswbstatement%3AP1324%3Dhttps%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep.git%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep%2F%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep.git%2F%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep.git%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep%2F%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep.git%2F%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep.git%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep%2F%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep.git%2F%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep.git%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep%2F%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep.git%2F&srlimit=5&format=json"
+        );
+    }
+
+    /// Of the items a search proposes, the one whose best-rank source code repositories on a
+    /// forge are this repository alone: not one that names another forge repository too (an
+    /// organization's), not a deprecated or outranked value, and not when two items name it.
+    #[test]
+    fn the_one_item_whose_source_code_is_the_repository() {
+        let claim = |v: &str, rank: &str| serde_json::json!({"rank": rank, "mainsnak": {"snaktype": "value", "datavalue": {"value": v}}});
+        let item = |claims: Vec<Value>| serde_json::json!({"claims": {"P1324": claims}});
+        let items = |list: Vec<(&str, Value)>| -> std::collections::BTreeMap<String, Value> {
+            list.into_iter().map(|(q, v)| (q.to_owned(), v)).collect()
+        };
+        let repo = Repo::from_url("https://github.com/BurntSushi/ripgrep").unwrap();
+        let one = item(vec![
+            claim("https://github.com/BurntSushi/ripgrep.git", "normal"),
+            claim("https://code.example/ripgrep", "normal"),
+        ]);
+        assert_eq!(
+            repo_item(&items(vec![("Q1", one.clone())]), &repo).as_deref(),
+            Some("Q1")
+        );
+        // Another forge repository beside it, two items, an outranked or deprecated value.
+        let org = item(vec![
+            claim("https://github.com/BurntSushi/ripgrep", "normal"),
+            claim("https://github.com/BurntSushi/xsv", "normal"),
+        ]);
+        assert_eq!(repo_item(&items(vec![("Q2", org)]), &repo), None);
+        assert_eq!(
+            repo_item(&items(vec![("Q1", one.clone()), ("Q3", one)]), &repo),
+            None
+        );
+        let outranked = item(vec![
+            claim("https://github.com/BurntSushi/ripgrep", "normal"),
+            claim("https://code.example/ripgrep", "preferred"),
+        ]);
+        assert_eq!(repo_item(&items(vec![("Q4", outranked)]), &repo), None);
+        let deprecated = item(vec![claim(
+            "https://github.com/BurntSushi/ripgrep",
+            "deprecated",
+        )]);
+        assert_eq!(repo_item(&items(vec![("Q5", deprecated)]), &repo), None);
     }
 
     #[test]

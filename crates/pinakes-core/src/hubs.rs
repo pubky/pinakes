@@ -1219,6 +1219,49 @@ pub mod wikidata {
             .append_pair("format", "json");
         Some(url.into())
     }
+    /// One search for the items carrying any of `values` for `property`
+    /// (`haswbstatement:P1=a|P1=b`): a value written several ways (a repository's address with
+    /// and without `.git`) asks once. `None` when a value is no exact value the search can carry.
+    pub fn search_any_lookup(property: &str, values: &[String]) -> Option<String> {
+        let query = values
+            .iter()
+            .map(|v| statement(property, v).map(|s| s["haswbstatement:".len()..].to_owned()))
+            .collect::<Option<Vec<String>>>()?
+            .join("|");
+        if values.is_empty() {
+            return None;
+        }
+        let mut url = url::Url::parse(API).expect("constant URL");
+        url.query_pairs_mut()
+            .append_pair("action", "query")
+            .append_pair("list", "search")
+            .append_pair("srsearch", &format!("haswbstatement:{query}"))
+            .append_pair("srlimit", &SEARCH_LIMIT.to_string())
+            .append_pair("format", "json");
+        Some(url.into())
+    }
+    /// The items the search index proposes for any of `values` of `property`
+    /// ([`search_any_lookup`]), at most [`SEARCH_LIMIT`]; `None` when more carry them (whichever
+    /// one the caller verifies, others went unread). The index only proposes: the caller reads
+    /// each item back and compares its claims.
+    pub async fn search_any(
+        egress: &Egress,
+        property: &str,
+        values: &[String],
+    ) -> Result<Option<Vec<String>>> {
+        let Some(lookup) = search_any_lookup(property, values) else {
+            return Ok(Some(vec![]));
+        };
+        let answer = get(egress, &lookup, "wikidata").await?;
+        let total = answer
+            .as_ref()
+            .and_then(|v| v["query"]["searchinfo"]["totalhits"].as_u64())
+            .unwrap_or(0);
+        if total > SEARCH_LIMIT as u64 {
+            return Ok(None);
+        }
+        Ok(Some(answer.map(|v| parse_search(&v)).unwrap_or_default()))
+    }
     /// The value a page's link holds for a property whose formatter is `template` (`$1` for the
     /// value): the inverse of the URL a property table builds, so a page any table links to is
     /// also a starting point (`item_with`). Host case, `www.` and the scheme never matter. In the
