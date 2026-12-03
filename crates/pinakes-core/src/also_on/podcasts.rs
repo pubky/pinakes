@@ -1091,6 +1091,9 @@ impl Source for Podcasts {
     fn id(&self) -> &'static str {
         "podcasts"
     }
+    fn link_site(&self, uri: &str) -> Option<&'static str> {
+        player(uri).map(|(_, site)| site)
+    }
     fn applies(&self, subject: &Subject) -> bool {
         podcast(subject).is_some()
     }

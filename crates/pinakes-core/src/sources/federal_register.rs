@@ -400,6 +400,9 @@ impl Source for FederalRegister {
     fn name(&self) -> &'static str {
         "federal_register"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("Federal Register")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {
