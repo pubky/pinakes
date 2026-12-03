@@ -1,0 +1,153 @@
+{
+ "en:breakfasts": {
+  "name": {
+   "en": "Breakfasts",
+   "fr": "Petit-déjeuners"
+  }
+ },
+ "en:canned-foods": {
+  "name": {
+   "en": "Canned foods",
+   "fr": "Conserves"
+  },
+  "wikidata": {
+   "en": "Q18396746"
+  }
+ },
+ "en:canned-plant-based-foods": {
+  "name": {
+   "en": "Canned plant-based foods",
+   "fr": "Aliments à base de plantes en conserve"
+  }
+ },
+ "en:canned-vegetables": {
+  "name": {
+   "en": "Canned vegetables",
+   "fr": "Légumes en conserve"
+  }
+ },
+ "en:chocolate-spreads": {
+  "name": {
+   "en": "Chocolate spreads",
+   "fr": "Pâtes à tartiner au chocolat"
+  },
+  "wikidata": {
+   "en": "Q1754566"
+  }
+ },
+ "en:cocoa-and-hazelnuts-spreads": {
+  "agribalyse_food_code": {
+   "en": "31032"
+  },
+  "ciqual_food_code": {
+   "en": "31032"
+  },
+  "name": {
+   "en": "Cocoa and hazelnuts spreads",
+   "fr": "Pâtes à tartiner aux noisettes et au cacao"
+  }
+ },
+ "en:fruits-and-vegetables-based-foods": {
+  "name": {
+   "en": "Fruits and vegetables based foods",
+   "fr": "Aliments à base de fruits et de légumes"
+  }
+ },
+ "en:hazelnut-spreads": {
+  "name": {
+   "en": "Hazelnut spreads",
+   "fr": "Pâtes à tartiner aux noisettes"
+  }
+ },
+ "en:pickled-cucumbers": {
+  "name": {
+   "en": "Pickled cucumbers",
+   "fr": "Pickles de concombres"
+  },
+  "wikidata": {
+   "en": "Q1365891"
+  }
+ },
+ "en:pickled-vegetables": {
+  "name": {
+   "en": "Pickled vegetables",
+   "fr": "Pickles de légumes"
+  }
+ },
+ "en:pickles": {
+  "name": {
+   "en": "Pickles",
+   "fr": "Pickles"
+  }
+ },
+ "en:plant-based-foods": {
+  "name": {
+   "en": "Plant-based foods",
+   "fr": "Aliments d'origine végétale"
+  }
+ },
+ "en:plant-based-foods-and-beverages": {
+  "name": {
+   "en": "Plant-based foods and beverages",
+   "fr": "Aliments et boissons à base de végétaux"
+  }
+ },
+ "en:plant-based-pickles": {
+  "name": {
+   "en": "Plant-based pickles",
+   "fr": "Pickles d'origine végétale"
+  }
+ },
+ "en:prepared-vegetables": {
+  "name": {
+   "en": "Prepared vegetables",
+   "fr": "Légumes préparés"
+  }
+ },
+ "en:processed-vegetables": {
+  "name": {
+   "en": "Processed vegetables",
+   "fr": "Légumes transformés"
+  }
+ },
+ "en:spreads": {
+  "name": {
+   "en": "Spreads",
+   "fr": "Produits à tartiner"
+  }
+ },
+ "en:sweet-spreads": {
+  "name": {
+   "en": "Sweet spreads",
+   "fr": "Produits à tartiner sucrés"
+  }
+ },
+ "en:vegetable-based-foods-and-beverages": {
+  "name": {
+   "en": "Vegetable-based foods and beverages",
+   "fr": "Aliments et boissons à base de légumes"
+  }
+ },
+ "en:vegetables-based-foods": {
+  "name": {
+   "en": "Vegetables based foods",
+   "fr": "Légumes et dérivés"
+  },
+  "wikidata": {
+   "en": "Q11004"
+  }
+ },
+ "es:binissalem": {
+  "wikidata": {
+   "en": "Q4914390"
+  }
+ },
+ "fr:pates-a-tartiner": {
+  "name": {
+   "fr": "Pâtes à tartiner"
+  },
+  "wikidata": {
+   "en": "Q1472481"
+  }
+ }
+}

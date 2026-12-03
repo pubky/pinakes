@@ -377,6 +377,12 @@ enabled = true
 # catalogues.dir, 0.6 GB of files a month and a few MB three times a day, about 21 minutes and
 # 0.5 GB of memory for a full import (measured on a third of the file).
 enabled = true
+[catalogues.openfoodfacts]
+# Every food product with a name or a brand on Open Food Facts (docs/sources/openfoodfacts_catalogue.md).
+# Settings: enabled (always whole). About 3.8 million cards, about 8.5 GB of database, nothing under
+# catalogues.dir, 1.6 GB of files a month and about 40 MB a day, about 30 minutes and 0.13 GB of
+# memory for a full import (measured on the first tenth of the file).
+enabled = true
 
 [api]
 # Applied to every public route (/v1, the agents' guide and /mcp) per client address.
