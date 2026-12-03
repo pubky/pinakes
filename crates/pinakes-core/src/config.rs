@@ -893,6 +893,14 @@ pub struct SearchConfig {
     /// The resources a page's prefix holds before its ties (`api::rank_prefix`).
     #[serde(skip)]
     pub prefix_rows: usize,
+    /// The resources a filtered page's second prefix holds before its ties, read when its first
+    /// (`prefix_rows`) missed; none when it is not larger, or larger than `prefix_ties`.
+    #[serde(skip)]
+    pub prefix_filtered_rows: usize,
+    /// The scored resources (`resource_score`'s row count, as Postgres' statistics have it) from
+    /// which a filtered page reads prefixes too and a bounded page reads its rows by ID.
+    #[serde(skip)]
+    pub prefix_filtered_from: u64,
     /// The scores updated after a page's instant a prefix takes in; with more, the page reads
     /// every match.
     #[serde(skip)]
@@ -944,6 +952,8 @@ impl Default for SearchConfig {
             heavy_wait_ms: 1000,
             plain_reads: 6,
             prefix_rows: 1000,
+            prefix_filtered_rows: 10_000,
+            prefix_filtered_from: 20_000,
             prefix_late: 1000,
             prefix_ties: 11_000,
             reach_timeout_secs: 5,
@@ -1539,6 +1549,12 @@ impl Config {
         if !(501..=100_000).contains(&self.search.prefix_rows) {
             bail!("limits.search_prefix_rows must be 501 to 100000");
         }
+        if self.search.prefix_filtered_from > 1_000_000_000 {
+            bail!("limits.search_prefix_filtered_from must be 0 to 1000000000");
+        }
+        if !(501..=100_000).contains(&self.search.prefix_filtered_rows) {
+            bail!("limits.search_prefix_filtered_rows must be 501 to 100000");
+        }
         if self.search.prefix_late > 100_000 {
             bail!("limits.search_prefix_late must be 0 to 100000");
         }
@@ -1735,10 +1751,11 @@ mod tests {
             (
                 search.plain_reads,
                 search.prefix_rows,
+                search.prefix_filtered_rows,
                 search.prefix_late,
                 search.prefix_ties
             ),
-            (6, 1000, 1000, 11_000)
+            (6, 1000, 10_000, 1000, 11_000)
         );
         for (limits, ok) in [
             (serde_json::json!({"search_plain_reads": 0}), false),
@@ -1747,6 +1764,28 @@ mod tests {
             (serde_json::json!({"search_prefix_rows": 500}), false),
             (serde_json::json!({"search_prefix_rows": 501}), true),
             (serde_json::json!({"search_prefix_rows": 100_001}), false),
+            (
+                serde_json::json!({"search_prefix_filtered_rows": 500}),
+                false,
+            ),
+            (
+                serde_json::json!({"search_prefix_filtered_rows": 501}),
+                true,
+            ),
+            (
+                serde_json::json!({"search_prefix_filtered_rows": 100_001}),
+                false,
+            ),
+            // Not larger than the first prefix: valid, no larger one is read.
+            (
+                serde_json::json!({"search_prefix_rows": 20_000, "search_prefix_ties": 30_000}),
+                true,
+            ),
+            (serde_json::json!({"search_prefix_filtered_from": 0}), true),
+            (
+                serde_json::json!({"search_prefix_filtered_from": 1_000_000_001}),
+                false,
+            ),
             (serde_json::json!({"search_prefix_late": 0}), true),
             (serde_json::json!({"search_prefix_late": 100_001}), false),
             (serde_json::json!({"search_prefix_ties": 999}), false),
@@ -3320,6 +3359,10 @@ limits! {
     search_plain_reads: usize = |c| c.search.plain_reads => [|c, v| c.search.plain_reads = v],
     /// The best ranked resources a search page reads first, before their ties (501–100000).
     search_prefix_rows: usize = |c| c.search.prefix_rows => [|c, v| c.search.prefix_rows = v],
+    /// The best ranked resources a filtered search page reads when its first prefix missed, before their ties; only when larger than search_prefix_rows and at most search_prefix_ties (501–100000).
+    search_prefix_filtered_rows: usize = |c| c.search.prefix_filtered_rows => [|c, v| c.search.prefix_filtered_rows = v],
+    /// The scored resources from which a filtered search page reads prefixes too and a bounded page reads its rows by ID (0–1000000000; 0: always).
+    search_prefix_filtered_from: u64 = |c| c.search.prefix_filtered_from => [|c, v| c.search.prefix_filtered_from = v],
     /// The scores updated after a page's instant its prefix takes in; past it the page reads every match (0–100000).
     search_prefix_late: usize = |c| c.search.prefix_late => [|c, v| c.search.prefix_late = v],
     /// The most resources a page's prefix takes in with its last one's ties; past it the page reads every match (search_prefix_rows–1000000).

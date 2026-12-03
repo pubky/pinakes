@@ -3540,9 +3540,15 @@ searches) gets its facet, trending and related units back: it costs its reach an
 (their Nexus reads ran first), or one. One answered 503 after its reads began costs in full, a text
 search that found no heavy turn after the text index read its candidates included.
 
-A search whose page Postgres reads whole outside a text-search turn (a filtered page that lists
-no catalogue card, such as `category` or `sort=recent`; a page with no filter whose best ranked
-resources did not hold the page; a facet, trending or related search read that way) also takes one of
+A page by activity or newest reference without text (no facets, `related`, `boost` or
+`collapse`; filtered too in a catalogue of `limits.search_prefix_filtered_from` scored resources or
+more) is read from the best ranked resources first, and from a larger set of them for a filtered
+page whose first did not hold; it stands when its last row outranks every resource
+left out, so it is the page the whole read gives. A search whose page Postgres reads whole outside
+a text-search turn (one whose best ranked resources did not hold the page, or a filtered page's
+larger set of them; `sort=start` or `sort=distance`; a page with `boost` or `collapse`; a text
+search the text index does not serve, such as one with `author`; a facet, trending or related
+search read that way) also takes one of
 `limits.search_plain_reads` (6) turns, waited for the same way and within the same
 `limits.search_heavy_wait_ms` as a heavy turn (one wait for both, from the first): with none, it
 answers 503 with `Retry-After: 1` and gets its facet, trending and related units back (none of

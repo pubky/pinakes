@@ -1821,26 +1821,42 @@ fn text_query(
         labels: false,
     })
 }
-/// `{unit}` has a reference that counts, in the author and reach scope.
+/// `{unit}` has a reference that counts, in the author and reach scope. With `per_row` (a page
+/// of a bounded set of resources) the test is a probe of each row's own references, by index
+/// ([`per_row_end`]).
 fn push_referenced(
     sql: &mut QueryBuilder<'_, Postgres>,
     unit: &str,
     q: &SearchQuery,
     reach: &Option<crate::nexus::ReachSet>,
+    per_row: bool,
 ) {
     sql.push(format!(
         " AND EXISTS (SELECT 1 FROM effective_reference f WHERE f.resource_id={unit}.id"
     ));
     scope(sql, q, reach);
-    sql.push(")");
+    sql.push(per_row_end(per_row));
 }
-/// `{unit}` carries the tags (any, or all with `match=all`), in the author and reach scope.
+/// The end of a test over `effective_reference` by row: with `per_row`, `OFFSET 0` keeps it a
+/// subplan, which reads each row's references through the view's branches by index. As a join
+/// (Postgres' plan for a plain `EXISTS`) the view's branches can only be read whole: every
+/// reference, for a page of a thousand resources as for one of every match.
+fn per_row_end(per_row: bool) -> &'static str {
+    if per_row {
+        " OFFSET 0)"
+    } else {
+        ")"
+    }
+}
+/// `{unit}` carries the tags (any, or all with `match=all`), in the author and reach scope; with
+/// `per_row`, probed per row ([`per_row_end`]).
 fn push_tags(
     sql: &mut QueryBuilder<'_, Postgres>,
     unit: &str,
     q: &SearchQuery,
     reach: &Option<crate::nexus::ReachSet>,
     tags: &[String],
+    per_row: bool,
 ) {
     if tags.is_empty() {
         return;
@@ -1852,7 +1868,7 @@ fn push_tags(
             ))
             .push_bind(tag.clone());
             scope(sql, q, reach);
-            sql.push(")");
+            sql.push(per_row_end(per_row));
         }
     } else {
         sql.push(format!(
@@ -1861,13 +1877,14 @@ fn push_tags(
         .push_bind(tags.to_vec())
         .push(")");
         scope(sql, q, reach);
-        sql.push(")");
+        sql.push(per_row_end(per_row));
     }
 }
 /// [`push_tags`], where the labels a card built from a catalogue card of `labelled` shows count as
 /// its tags too (none: exactly [`push_tags`]). Each condition is one set of IDs, so Postgres reads it
 /// as it reads people's tags alone: the links tagged so (in scope), and the few built from a card
-/// with such a label (`resource_catalogue_card_idx`).
+/// with such a label (`resource_catalogue_card_idx`). With `per_row`, each row is probed instead:
+/// its own tags ([`per_row_end`]), then whether it is built from such a card.
 fn push_tags_or_labels(
     sql: &mut QueryBuilder<'_, Postgres>,
     unit: &str,
@@ -1875,15 +1892,33 @@ fn push_tags_or_labels(
     reach: &Option<crate::nexus::ReachSet>,
     tags: &[String],
     labelled: &[String],
+    per_row: bool,
 ) {
     if tags.is_empty() {
         return;
     }
     if labelled.is_empty() {
-        push_tags(sql, unit, q, reach, tags);
+        push_tags(sql, unit, q, reach, tags, per_row);
         return;
     }
+    let probe = |sql: &mut QueryBuilder<'_, Postgres>, value: Vec<String>, any: bool| {
+        sql.push(format!(
+            " AND (EXISTS (SELECT 1 FROM effective_reference f WHERE f.resource_id={unit}.id AND f.label=ANY("
+        ))
+        .push_bind(value.clone())
+        .push(")");
+        scope(sql, q, reach);
+        sql.push(format!(" OFFSET 0) OR EXISTS (SELECT 1 FROM resource x WHERE x.id={unit}.id AND x.catalogue_card IS NOT NULL AND x.doc->'catalogue'->>'catalogue'=ANY("))
+            .push_bind(labelled.to_vec())
+            .push(") AND x.doc->'labels'")
+            .push(if any { " ?| " } else { " ?& " })
+            .push_bind(value)
+            .push("::text[]))");
+    };
     let one = |sql: &mut QueryBuilder<'_, Postgres>, value: Vec<String>, any: bool| {
+        if per_row {
+            return probe(sql, value, any);
+        }
         sql.push(format!(
             " AND {unit}.id IN (SELECT f.resource_id FROM effective_reference f WHERE f.label=ANY("
         ))
@@ -2158,6 +2193,20 @@ const CARD_BRANCHES: usize = 64;
 thread_local! {
     /// Tests: the plans of the card reads without text this thread ran, while recorded.
     static CARD_READ_PLANS: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
+    /// Tests: the plans of the search pages' statements this thread ran, while recorded.
+    static PAGE_PLANS: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
+}
+/// Tests: record the plan (`EXPLAIN (ANALYZE, FORMAT JSON)`) of each search page's statement this
+/// thread runs from now on (a page whose prefix missed runs more than one), until [`page_plans`]
+/// takes them.
+#[doc(hidden)]
+pub fn record_page_plans() {
+    PAGE_PLANS.with(|p| *p.borrow_mut() = Some(vec![]));
+}
+/// Tests: the plans recorded since [`record_page_plans`]; recording stops.
+#[doc(hidden)]
+pub fn page_plans() -> Vec<Value> {
+    PAGE_PLANS.with(|p| p.borrow_mut().take().unwrap_or_default())
 }
 /// Tests: record the plan (`EXPLAIN (ANALYZE, FORMAT JSON)`) of each card read without text this
 /// thread runs from now on, until [`card_read_plans`] takes them.
@@ -3466,7 +3515,8 @@ enum PrefixOrder {
 /// (`score · 2^(-(at - updated_at)/30 d)` = `2^(key - at/30 d)`), for scores updated before it.
 const RANK_KEY: &str = "(ln(score)/ln(2.0::float8)+extract(epoch FROM (updated_at-'1970-01-01 00:00:00+00'::timestamptz))/2592000.0)";
 /// Whether `q` asks for every unit in its order: no text, filter, related seed, boost or
-/// grouping (a page of these may read a prefix, [`rank_prefix`]). `closed` and `referenced` let
+/// grouping. A page ranked alone that does not reads a larger prefix after its first missed
+/// ([`prefix_order`]). `closed` and `referenced` let
 /// in more rows or leave out only catalogue cards, which no prefix holds; `viewer`, `match`
 /// and `window` act only with a filter or an order that has none. Every field is named, so a
 /// new one is decided here.
@@ -3534,6 +3584,8 @@ struct RankPrefix {
     ids: Vec<String>,
     /// Every resource left out ranks below this.
     bound: f64,
+    /// It holds every score below the cursor: a larger prefix would hold the same.
+    whole: bool,
 }
 impl RankPrefix {
     /// Whether the page read from the prefix is the page: a row past the page (there are more)
@@ -3545,6 +3597,31 @@ impl RankPrefix {
                 .as_f64()
                 .is_some_and(|rank| rank > self.bound + self.bound.abs() * 1e-9))
     }
+    /// Whether a prefix `ratio` times this one's size could hold the page: its rows (the matches
+    /// among this prefix's resources), as many again in each further share of the larger prefix,
+    /// are a page and the row past it.
+    fn could_fill(
+        &self,
+        row: &sqlx::postgres::PgRow,
+        limit: usize,
+        ratio: f64,
+    ) -> Result<bool, ApiError> {
+        let items: Vec<Value> = serde_json::from_value(row.try_get("items")?)?;
+        Ok(items.len() as f64 * ratio >= (limit + 1) as f64)
+    }
+}
+/// Whether `resource_score` holds about `most` rows or more (Postgres' own count, `reltuples`,
+/// kept by its statistics; none taken yet counts as none).
+async fn scored_at_least(pool: &PgPool, most: u64) -> Result<bool, ApiError> {
+    if most == 0 {
+        return Ok(true);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT coalesce((SELECT reltuples::float8 FROM pg_class WHERE oid='resource_score'::regclass),0)>=$1",
+    )
+    .bind(most as f64)
+    .fetch_one(pool)
+    .await?)
 }
 /// The statements of a prefix in `order` ([`rank_prefix`]), each read through its index
 /// (`resource_score_rank_idx`, `resource_score_newest_idx`; a test holds them to it): the best
@@ -3580,7 +3657,8 @@ fn prefix_statements(order: PrefixOrder) -> [String; 3] {
 /// The `size` resources best ranked in `order` below a page's cursor (its last rank), every
 /// resource tied with the last of them, and `late` (the scores updated after the page's instant
 /// `at`, which rank as undecayed); `None` when the cursor is past every score, or those with the
-/// ties are more than `most` (`limits.search_prefix_rows` and `limits.search_prefix_ties`).
+/// ties are more than `most` (`limits.search_prefix_rows`, or `limits.search_prefix_filtered_rows`
+/// for a filtered page's larger one, and `limits.search_prefix_ties`).
 /// Read in the page's own snapshot (`conn`).
 async fn rank_prefix(
     conn: &mut sqlx::PgConnection,
@@ -3612,7 +3690,11 @@ async fn rank_prefix(
     let Some((_, last)) = top.last().filter(|_| top.len() as i64 == size) else {
         // Every score below the cursor is in: a resource left out has none (rank 0).
         ids.extend(top.into_iter().map(|(id, _)| id));
-        return Ok(Some(RankPrefix { ids, bound: 0.0 }));
+        return Ok(Some(RankPrefix {
+            ids,
+            bound: 0.0,
+            whole: true,
+        }));
     };
     // The last one's ties, so the resources left out rank strictly lower. A newest reference read
     // back as seconds may lose its last microsecond: its edge is taken 10 µs early (more ties in,
@@ -3638,6 +3720,7 @@ async fn rank_prefix(
     Ok(Some(RankPrefix {
         ids,
         bound: next.map_or(0.0, |next| rank_at(next, at_key)),
+        whole: next.is_none(),
     }))
 }
 #[utoipa::path(get,tag="Search",path="/v1/search",params(SearchQuery),responses((status=200,body=SearchResponse,description="A page of cards"),(status=304,description="ETag unchanged"),(status=400,description="Invalid or unavailable filter"),(status=501,description="wot_2 asked of an instance whose Nexus serves no reach set"),(status=502,description="Nexus reach unavailable"),(status=503,description="Search is busy: the text index had no turn for a text search, the search ran past its time (`limits.search_index_budget_ms`), or its client runs its share of turns already; or a facet, trending or related search found none of its turns (`limits.search_heavy_searches`) within `limits.search_heavy_wait_ms`; or a search Postgres reads whole outside a text turn found none of `limits.search_plain_reads` within it, or its read ran past the statement timeout",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))))]
@@ -3705,6 +3788,9 @@ struct SearchPage<'a> {
     /// Some resource is built from a catalogue card.
     backed: bool,
     asked: FacetsAsked,
+    /// The catalogue is large enough (`limits.search_prefix_filtered_from`) that a bounded page
+    /// reads its rows by their resources' IDs ([`bounded_resources`]).
+    by_id: bool,
 }
 /// [`search`] itself, run in its own task.
 async fn search_in_turn(
@@ -3897,10 +3983,31 @@ async fn search_in_turn(
     let asked = facets_asked(q.facet.as_deref())?;
     let mut snapshot = None;
     let mut prefix = None;
-    if let Some(order) = prefix_order(&q, sort, candidates.as_ref(), asked) {
+    // A filtered page whose prefix missed reads a larger one (`limits.search_prefix_filtered_rows`,
+    // when it is larger and within `limits.search_prefix_ties`) once, before it reads every match:
+    // a narrow filter holds few of a prefix's resources.
+    // From a catalogue of `limits.search_prefix_filtered_from` scored resources on, a filtered page
+    // reads prefixes too, and a page of a prefix's or the text index's resources reads them by ID:
+    // below it the whole read (one hash of every reference and occurrence) costs less than reading
+    // a thousand resources one by one, and a narrow filter would pay for its prefixes and the whole
+    // read.
+    let by_id = (candidates.is_some() || prefix_order(&q, sort, None, asked).is_some())
+        && scored_at_least(&state.pool, state.config.search.prefix_filtered_from).await?;
+    let prefix_plan = prefix_order(&q, sort, candidates.as_ref(), asked)
+        .filter(|(_, filtered)| !filtered || by_id);
+    let mut larger = prefix_plan
+        .filter(|(_, filtered)| *filtered)
+        .map(|(order, _)| order)
+        .filter(|_| {
+            let search = &state.config.search;
+            search.prefix_rows < search.prefix_filtered_rows
+                && search.prefix_filtered_rows <= search.prefix_ties
+        });
+    if let Some((order, _)) = prefix_plan {
         match read_prefix(
             &state,
             order,
+            state.config.search.prefix_rows,
             at,
             cursor.as_ref().map(|c| c.score),
             postgres_deadline,
@@ -3915,12 +4022,13 @@ async fn search_in_turn(
             ControlFlow::Continue(None) => {}
         }
     }
-    // A page Postgres reads whole outside a text turn (a filtered page, one whose prefix missed,
-    // a heavy search) takes one of `limits.search_plain_reads` turns first, so such reads never
+    // A page Postgres reads whole outside a text turn (one whose prefixes missed, one ranked
+    // otherwise, a heavy search) or from a filtered page's larger prefix takes one of
+    // `limits.search_plain_reads` turns first, so such reads never
     // hold the whole API pool and the reads under a text turn (catalogue cards) keep connections:
     // with none free within `limits.search_heavy_wait_ms` of its first wait for a turn (a heavy
-    // search's included; or its client past its share while others wait) it answers 503. A held
-    // prefix page reads about its own rows and takes none; a
+    // search's included; or its client past its share while others wait) it answers 503. A page
+    // read from its first prefix reads about its own rows and takes none; a
     // read under a text turn is bounded by those turns, one restricted to the text index's
     // candidates by them. Held to the end of the search (a binding, not `_`).
     let plain = _postgres_turn.is_none() && candidates.is_none();
@@ -3946,6 +4054,7 @@ async fn search_in_turn(
         with_cards,
         backed,
         asked,
+        by_id,
     };
     let row = loop {
         if plain && prefix.is_none() && _plain_turn.is_none() {
@@ -3970,6 +4079,12 @@ async fn search_in_turn(
             }
         }
         let sql = page_statement(&page, prefix.as_ref())?;
+        let explain = PAGE_PLANS
+            .with(|p| p.borrow().is_some())
+            .then(|| {
+                page_statement_after(&page, prefix.as_ref(), "EXPLAIN (ANALYZE, FORMAT JSON) ")
+            })
+            .transpose()?;
         // A related page, and a page read from a prefix, is planned for its own parameters every
         // time: a cached generic plan guesses its sets hold a row or two and nests loops over
         // thousands (a prefix page's: the references of every resource read again per row, for
@@ -3978,6 +4093,7 @@ async fn search_in_turn(
         let row = match read_page_row(
             &state.pool,
             sql,
+            explain,
             persistent,
             &mut snapshot,
             postgres_deadline,
@@ -3988,10 +4104,59 @@ async fn search_in_turn(
             ControlFlow::Continue(row) => row,
         };
 
-        // Missed: the whole statement, once (in the same snapshot under a text turn).
+        // Missed: a filtered page's larger prefix once, else the whole statement once (in the
+        // same snapshot under a text turn).
         match prefix.take() {
-            Some(prefix) if !prefix.holds(&row, q.limit.unwrap_or(50))? => {
+            Some(missed) if !missed.holds(&row, q.limit.unwrap_or(50))? => {
                 crate::telemetry::search_prefix("missed");
+                // Not when the first held every score below the cursor (the larger would hold the
+                // same), nor when its matches, as dense in the larger one, would not fill the page.
+                let fills = missed.could_fill(
+                    &row,
+                    q.limit.unwrap_or(50),
+                    state.config.search.prefix_filtered_rows as f64
+                        / state.config.search.prefix_rows as f64,
+                )?;
+                if let Some(order) = larger.take().filter(|_| !missed.whole && fills) {
+                    // In a snapshot of its own, which the page reads in too; outside a text turn
+                    // after a plain-read turn, as a whole read (the wait holds no connection).
+                    if let Some(tx) = snapshot.take() {
+                        tx.commit().await?;
+                    }
+                    if plain && _plain_turn.is_none() {
+                        match take_turn(
+                            &state.plain_reads,
+                            client_ip,
+                            &mut turns_wait_until,
+                            turns_wait,
+                        )
+                        .await
+                        {
+                            Ok(turn) => _plain_turn = Some(turn),
+                            Err(reason) => {
+                                crate::telemetry::search_plain_busy(reason);
+                                return Ok(search_busy());
+                            }
+                        }
+                    }
+                    match read_prefix(
+                        &state,
+                        order,
+                        state.config.search.prefix_filtered_rows,
+                        at,
+                        cursor.as_ref().map(|c| c.score),
+                        postgres_deadline,
+                    )
+                    .await?
+                    {
+                        ControlFlow::Break(answer) => return Ok(answer),
+                        ControlFlow::Continue(Some((tx, read))) => {
+                            snapshot = Some(tx);
+                            prefix = Some(read);
+                        }
+                        ControlFlow::Continue(None) => {}
+                    }
+                }
                 continue;
             }
             Some(_) => {
@@ -4253,30 +4418,26 @@ async fn catalogue_backed(
         None => Ok(ControlFlow::Break(text_search_busy())),
     }
 }
-/// The order a page reads a prefix of `resource_score` in ([`read_prefix`]), if it reads one.
-///
-/// A page by activity or by newest reference with no filter (no text, facet or other ranking)
-/// reads the `limits.search_prefix_rows` (1,000) resources best ranked by `resource_score`'s
-/// indexes first (`rank_prefix`):
-/// the page stands when its last row outranks every resource left out, else the whole
-/// statement runs. So such a page reads about its own rows, not the catalogue. A filtered page
-/// reads every match at once: a prefix would hold too few of its matches, the more often the
-/// narrower the filter, and a miss costs the prefix's page and the whole read.
+/// The order a page reads a prefix of `resource_score` in ([`rank_prefix`]), and whether it is
+/// filtered: a page ranked by activity or by newest reference alone (no text, related seed,
+/// boost or grouping) whose matches the text index does not choose and that asks for no facets.
+/// A filter is any per-unit condition (type, place, time, host, tags, author, reach, ...): a
+/// prefix's page with it holds when its last row outranks every resource left out, as an
+/// unfiltered one does, and the prefix bounds every read of that page.
 fn prefix_order(
     q: &SearchQuery,
     sort: Option<&str>,
     candidates: Option<&crate::search_index::Candidates>,
     asked: FacetsAsked,
-) -> Option<PrefixOrder> {
-    if candidates.is_none() && lists_everything(q) && !asked.any() {
-        match sort {
-            None | Some("relevance") | Some("activity") => Some(PrefixOrder::Activity),
-            Some("recent") => Some(PrefixOrder::Recent),
-            _ => None,
-        }
-    } else {
-        None
-    }
+) -> Option<(PrefixOrder, bool)> {
+    let order = match sort {
+        None | Some("relevance") | Some("activity") => PrefixOrder::Activity,
+        Some("recent") => PrefixOrder::Recent,
+        _ => return None,
+    };
+    let ranked_alone =
+        query_text(q).is_none() && q.related.is_none() && q.boost.is_none() && q.collapse.is_none();
+    (candidates.is_none() && ranked_alone && !asked.any()).then(|| (order, !lists_everything(q)))
 }
 /// The prefix a page in `order` reads ([`rank_prefix`], below `cursor`'s rank) and the
 /// REPEATABLE READ snapshot it was read in, which the page reads in too; `None` (the snapshot
@@ -4285,6 +4446,7 @@ fn prefix_order(
 async fn read_prefix(
     state: &AppState,
     order: PrefixOrder,
+    rows: usize,
     at: DateTime<Utc>,
     cursor: Option<f64>,
     postgres_deadline: Option<std::time::Instant>,
@@ -4314,10 +4476,7 @@ async fn read_prefix(
         rank_prefix(
             &mut tx,
             order,
-            (
-                state.config.search.prefix_rows as i64,
-                state.config.search.prefix_ties as i64,
-            ),
+            (rows as i64, state.config.search.prefix_ties as i64),
             at,
             cursor,
             &late,
@@ -4350,7 +4509,15 @@ fn page_statement(
     page: &SearchPage<'_>,
     prefix: Option<&RankPrefix>,
 ) -> Result<QueryBuilder<'static, Postgres>, ApiError> {
-    let mut sql = QueryBuilder::<Postgres>::new("WITH ");
+    page_statement_after(page, prefix, "")
+}
+/// [`page_statement`] after `head` (the plan a test records: `EXPLAIN ...`).
+fn page_statement_after(
+    page: &SearchPage<'_>,
+    prefix: Option<&RankPrefix>,
+    head: &str,
+) -> Result<QueryBuilder<'static, Postgres>, ApiError> {
+    let mut sql = QueryBuilder::<Postgres>::new(format!("{head}WITH "));
     if page.with_cards {
         push_card_units(&mut sql, &page.card_units.units, page.catalogues);
     }
@@ -4368,8 +4535,9 @@ fn page_statement(
     // after them.
     let related_groups = page.related.is_some() && page.q.collapse.is_some();
     push_ranked_rows(&mut sql, page, related_groups);
-    push_from(&mut sql, page, prefix, related_groups);
-    push_filters(&mut sql, page, prefix)?;
+    let bounded = bounded_resources(page, prefix);
+    push_from(&mut sql, page, prefix, bounded.as_deref(), related_groups);
+    push_filters(&mut sql, page, prefix, bounded.is_some())?;
     push_collapse(&mut sql, page, related_groups);
     push_page_cte(&mut sql, page);
     let counted = push_counted(&mut sql, page);
@@ -4567,6 +4735,7 @@ fn push_from(
     sql: &mut QueryBuilder<'_, Postgres>,
     page: &SearchPage<'_>,
     prefix: Option<&RankPrefix>,
+    bounded: Option<&[String]>,
     related_groups: bool,
 ) {
     let q = page.q;
@@ -4581,7 +4750,9 @@ fn push_from(
         // (their tags) on the cards.
         sql.push(" FROM (SELECT su.*,CASE WHEN su.doc->'catalogue'->>'catalogue'=ANY(")
             .push_bind(page.labelled.clone())
-            .push(") AND jsonb_typeof(su.doc->'labels')='array' THEN ARRAY(SELECT jsonb_array_elements_text(su.doc->'labels')) ELSE '{}'::text[] END AS labels,NULL::real AS fame,NULL::text[] AS hidden_by FROM search_unit su WHERE true");
+            .push(") AND jsonb_typeof(su.doc->'labels')='array' THEN ARRAY(SELECT jsonb_array_elements_text(su.doc->'labels')) ELSE '{}'::text[] END AS labels,NULL::real AS fame,NULL::text[] AS hidden_by");
+        push_units(sql, "su", bounded);
+        sql.push(" WHERE true");
         if let Some(found) = page.candidates {
             sql.push(" AND su.id=ANY(")
                 .push_bind(candidate_resources(&found.units))
@@ -4594,8 +4765,16 @@ fn push_from(
                 .push_bind(prefix.ids.clone())
                 .push(")");
         }
-        push_referenced(sql, "su", q, page.reach);
-        push_tags_or_labels(sql, "su", q, page.reach, page.tags, page.labelled);
+        push_referenced(sql, "su", q, page.reach, bounded.is_some());
+        push_tags_or_labels(
+            sql,
+            "su",
+            q,
+            page.reach,
+            page.tags,
+            page.labelled,
+            bounded.is_some(),
+        );
         sql.push(" UNION ALL SELECT * FROM card_unit cu WHERE true");
         if !page.tags.is_empty() {
             sql.push(if q.match_mode.as_deref() == Some("all") {
@@ -4607,7 +4786,7 @@ fn push_from(
         }
         sql.push(") r");
     } else {
-        sql.push(" FROM search_unit r");
+        push_units(sql, "r", bounded);
     }
     if let Some(found) = page.candidates {
         push_candidate_join(sql, found, page.card_units);
@@ -4621,6 +4800,39 @@ fn push_from(
     }
     if page.trending {
         sql.push(" JOIN trend t ON t.resource_id=r.id");
+    }
+}
+/// The resources a page's rows are read from one by one: the text index's candidates', or the
+/// prefix's, each once; `None` for a page of every match, or of a catalogue too small to pay
+/// (`by_id`).
+fn bounded_resources(page: &SearchPage<'_>, prefix: Option<&RankPrefix>) -> Option<Vec<String>> {
+    if !page.by_id {
+        return None;
+    }
+    if let Some(found) = page.candidates {
+        return Some(candidate_resources(&found.units));
+    }
+    prefix.map(|prefix| {
+        let mut ids = prefix.ids.clone();
+        ids.sort();
+        ids.dedup();
+        ids
+    })
+}
+/// `search_unit` as `{alias}`: with `bounded`, only the units of those resources, each resource's
+/// read by its ID (its row, its feed's occurrences, by index); else every unit. The view's
+/// branches cannot be read by a list of IDs or a join: an occurrence's resource is behind its own
+/// view, so a page of a thousand resources would read every occurrence.
+fn push_units(sql: &mut QueryBuilder<'_, Postgres>, alias: &str, bounded: Option<&[String]>) {
+    match bounded {
+        Some(ids) => {
+            sql.push(" FROM unnest(")
+                .push_bind(ids.to_vec())
+                .push(format!("::text[]) bounded(id) CROSS JOIN LATERAL (SELECT * FROM search_unit u WHERE u.id=bounded.id OFFSET 0) {alias}"));
+        }
+        None => {
+            sql.push(format!(" FROM search_unit {alias}"));
+        }
     }
 }
 /// The join of the rows with the text index's candidates (`found`) by unit, each with its
@@ -4678,6 +4890,7 @@ fn push_filters(
     sql: &mut QueryBuilder<'_, Postgres>,
     page: &SearchPage<'_>,
     prefix: Option<&RankPrefix>,
+    per_row: bool,
 ) -> Result<(), ApiError> {
     let (q, at) = (page.q, page.at);
     sql.push(" WHERE true");
@@ -4786,12 +4999,12 @@ fn push_filters(
     }
     if page.related.is_none() && !page.with_cards {
         // (A related row is referenced by a sampled tagger, who is in scope.)
-        push_referenced(sql, "r", q, page.reach);
+        push_referenced(sql, "r", q, page.reach, per_row);
     }
     if !page.with_cards {
         // People's tags, and the labels of the cards built from a catalogue card when there are any.
         let labelled: &[String] = if page.backed { page.labelled } else { &[] };
-        push_tags_or_labels(sql, "r", q, page.reach, page.tags, labelled);
+        push_tags_or_labels(sql, "r", q, page.reach, page.tags, labelled, per_row);
     }
     Ok(())
 }
@@ -4985,6 +5198,7 @@ fn push_facets(sql: &mut QueryBuilder<'_, Postgres>, page: &SearchPage<'_>, coun
 async fn read_page_row(
     pool: &PgPool,
     mut sql: QueryBuilder<'_, Postgres>,
+    explain: Option<QueryBuilder<'_, Postgres>>,
     persistent: bool,
     snapshot: &mut Option<sqlx::Transaction<'static, Postgres>>,
     postgres_deadline: Option<std::time::Instant>,
@@ -4998,6 +5212,18 @@ async fn read_page_row(
         own = Some(pool.begin().await?);
     }
     let read = async {
+        // A test's plan first, where the page reads (`record_page_plans`).
+        if let Some(mut explain) = explain {
+            let plan: Value = match snapshot.as_mut().or(own.as_mut()) {
+                Some(tx) => explain.build_query_scalar().fetch_one(&mut **tx).await?,
+                None => explain.build_query_scalar().fetch_one(pool).await?,
+            };
+            PAGE_PLANS.with(|p| {
+                if let Some(plans) = p.borrow_mut().as_mut() {
+                    plans.push(plan);
+                }
+            });
+        }
         let read = match snapshot.as_mut().or(own.as_mut()) {
             Some(tx) => {
                 keep_to_deadline(tx, postgres_deadline).await?;
@@ -5705,8 +5931,8 @@ pub async fn map_clusters(
             )?)
             .push(",false)");
     }
-    push_referenced(&mut sql, "r", &q, &reach);
-    push_tags_or_labels(&mut sql, "r", &q, &reach, &tags, &labelled);
+    push_referenced(&mut sql, "r", &q, &reach, false);
+    push_tags_or_labels(&mut sql, "r", &q, &reach, &tags, &labelled, false);
     // A job posting past its end is closed: search leaves it out, and so does its cell.
     sql.push(" AND NOT coalesce(r.type_path @> ARRAY['JobPosting'] AND r.end_at<=")
         .push_bind(at)

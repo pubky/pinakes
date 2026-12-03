@@ -1024,13 +1024,14 @@ pub fn search_plain_busy(reason: &'static str) {
 pub fn search_plain_busy_count(reason: &'static str) -> u64 {
     SEARCH_PLAIN_BUSY.with_label_values(&[reason]).get()
 }
-/// Search pages read from a prefix of the best ranked resources (`api::rank_prefix`), by whether
-/// the prefix held the page (`held`) or the whole read followed (`missed`).
+/// Search pages read from a prefix of the best ranked resources (`api::rank_prefix`), per prefix
+/// read, by whether it held the page (`held`) or a larger prefix or the whole read followed
+/// (`missed`).
 static SEARCH_PREFIX: std::sync::LazyLock<IntCounterVec> = std::sync::LazyLock::new(|| {
     IntCounterVec::new(
         Opts::new(
             "pinakes_search_prefix_total",
-            "Search pages tried on a prefix of the best ranked resources, by whether it held the page (held) or the whole read followed (missed)",
+            "Search pages tried on a prefix of the best ranked resources, per prefix, by whether it held the page (held) or a larger prefix or the whole read followed (missed)",
         ),
         &["result"],
     )
