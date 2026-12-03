@@ -414,6 +414,7 @@ the column's stored size, compressed where PostgreSQL compresses it; the column 
 | `podcastindex` | All | 3.1 (`podcastGuid`, `itunesId`, `link`, `originalUrl`) | 187 B | About 0.9 GB (estimate) |
 | `software` | 88% (crates.io), all (F-Droid, Flathub) | 1.5-4.7 (links and licence) | 102-303 B | About 0.05 GB (estimate) |
 | `tranco` | None | 0 | 0 | 0 |
+| `gleif` | All | About 7 (its registers' numbers, BIC, ISIN, MIC, OpenCorporates, QCC) | 122 B (measured on 1,070,043 cards) | About 0.4 GB for 3.5 million (estimate) |
 | All | | | | About 26 GB (estimate), so 216-256 GB with the cards above |
 
 The text index takes 360-380 B a catalogue card (measured on 1.3 million real cards): about 48 GB
