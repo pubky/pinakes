@@ -299,7 +299,10 @@ async fn a_tmdb_movie_gets_its_wikidata_key_and_wikipedia_editions() {
     assert!(found.links[first..]
         .iter()
         .all(|l| l.key.as_deref() == Some("wikidata:Q83495")));
-    assert!(!sites(&found).contains(&"TMDB"), "never the card's own service");
+    assert!(
+        !sites(&found).contains(&"TMDB"),
+        "never the card's own service"
+    );
 }
 
 /// An item that names two TMDB movie IDs is not either title's: the TMDB link gets no Q-id key,
@@ -321,7 +324,10 @@ async fn an_item_with_two_tmdb_ids_keys_no_edition() {
         Config::default(),
     );
     let found = Films
-        .lookup(&cx, &subject("https://www.themoviedb.org/movie/603", None, None))
+        .lookup(
+            &cx,
+            &subject("https://www.themoviedb.org/movie/603", None, None),
+        )
         .await
         .unwrap();
     assert_eq!(keys(&found), ["imdb:tt0133093"]);

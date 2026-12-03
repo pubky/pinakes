@@ -991,7 +991,9 @@ mod tests {
         assert!(all.contains(&("P957", "0-441-00746-5".into())));
         assert!(all.iter().all(|(_, v)| v.split('-').count() >= 4));
         let search = wikidata::search_lookup_any(
-            &all.iter().map(|(p, v)| (*p, v.as_str())).collect::<Vec<_>>(),
+            &all.iter()
+                .map(|(p, v)| (*p, v.as_str()))
+                .collect::<Vec<_>>(),
         )
         .unwrap();
         assert!(search.contains("%7CP957%3D0-441-00746-5"));

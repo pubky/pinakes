@@ -306,5 +306,8 @@ async fn an_isbn_reaches_its_editions_item_and_work() {
         .iter()
         .all(|l| l.key.is_none() && l.kind.as_deref() == Some("work")));
     assert_eq!(found.keep_stored, pinakes_core::also_on::Keep::Nothing);
-    assert!(recorded.seen().iter().any(|u| u.contains("P212%3D978-0-441-00746-2")));
+    assert!(recorded
+        .seen()
+        .iter()
+        .any(|u| u.contains("P212%3D978-0-441-00746-2")));
 }
