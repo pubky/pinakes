@@ -527,6 +527,47 @@ async fn an_isrc_on_two_recordings_keys_neither(pool: PgPool) {
     assert_eq!(backing(&pool, &page).await, None);
 }
 
+/// A music video of one song (`music video` relation from a recording that is no video): the
+/// pages MusicBrainz relates to the video stand for the song, so the video's card keys none of
+/// them (a link keyed by both recordings would join no group). A video of two songs keeps them.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_music_video_of_one_song_keys_no_pages(pool: PgPool) {
+    let s = setup(&pool, None);
+    let video = |n: &str, songs: &[&str]| {
+        let mut r = lines("recording")[0].clone();
+        r["id"] = json!(format!("00000000-0000-4000-8000-0000000000{n}"));
+        r["title"] = json!(format!("Video {n}"));
+        r["video"] = json!(true);
+        r["isrcs"] = json!([]);
+        let mut relations = vec![json!({"type": "free streaming", "target-type": "url",
+            "ended": false, "direction": "forward",
+            "url": {"resource": format!("https://www.youtube.com/watch?v=zzzzzzzzz{n}")}})];
+        relations.extend(songs.iter().map(|song| {
+            json!({"type": "music video", "target-type": "recording", "ended": false,
+                "direction": "backward", "recording": {"id": song, "video": false}})
+        }));
+        r["relations"] = json!(relations);
+        r
+    };
+    let dir = dump(s.root.path(), B, |entity, lines| {
+        if entity == "recording" {
+            lines.push(video("b1", &[SINGLE]));
+            lines.push(video("b2", &[SINGLE, MIX]));
+        }
+    });
+    run(&s, &dir, Run::Import).await.unwrap();
+    let rows = rows(&pool).await;
+    let youtube =
+        |n: &str| link_key(&format!("https://www.youtube.com/watch?v=zzzzzzzzz{n}")).unwrap();
+    let one = row(&rows, "recording/00000000-0000-4000-8000-0000000000b1");
+    assert!(!one.keys.contains(&youtube("b1")), "{:?}", one.keys);
+    assert!(one
+        .keys
+        .contains(&"mb:recording:00000000-0000-4000-8000-0000000000b1".to_owned()));
+    let two = row(&rows, "recording/00000000-0000-4000-8000-0000000000b2");
+    assert!(two.keys.contains(&youtube("b2")), "{:?}", two.keys);
+}
+
 /// `limit` imports the first releases whose recordings, release groups and artists fit, then only
 /// those release groups and artists (the reads stop once they have them all: the garbage after
 /// them is never read); recordings on no release are not read.

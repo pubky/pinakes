@@ -314,6 +314,10 @@ YouTube is not only music:
   "Title · Artist" line. This holds whichever spelling of the link was read; `music.youtube.com`
   alone does not make a video a song, because an official music video plays there too. Its
   `embed` stays YouTube's video player.
+- A video MusicBrainz relates to an official music video stays a `VideoObject` too, but joins
+  its song: when MusicBrainz names the one song the video is the music video of, the video gets
+  that song's keys and its pages on other services in Also on
+  ([`musicbrainz`](sources/musicbrainz.md#a-music-video)).
 
 Any other YouTube or Vimeo video has its channel as the fact `author`. A video's `duration` fact
 (seconds) is there when Pinakes read its length: from the page, or from the watch page read to
@@ -1374,7 +1378,7 @@ else is a 400.
 
 | Key | Matches |
 | --- | --- |
-| `mbid:{uuid}` | A MusicBrainz recording, release, release group or artist; also the MBID a MusicBrainz page was merged from (its `mbid_was` fact). With `type=MusicEvent`, an artist's events, by their performers. |
+| `mbid:{uuid}` | A MusicBrainz recording, release, release group or artist; also the MBID a MusicBrainz page was merged from (its `mbid_was` fact) and a music video's own MBID when it is keyed by its song (its `video_mbid` fact). With `type=MusicEvent`, an artist's events, by their performers. |
 | `wikidata:{Q-id}` | A Wikidata item |
 | `isrc:{code}` | A recording, in any letter case, hyphens allowed |
 | `upc:{barcode}` | A UPC, EAN or GTIN in any of its lengths, check digit verified |

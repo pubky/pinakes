@@ -103,6 +103,25 @@ impl MusicBrainzEntitySource {
                     }
                 }
             }
+            // A music video's page keeps its own recording's key, but the pages MusicBrainz relates
+            // to the video (its YouTube video) are keyed by its song's, as the `musicbrainz` source
+            // keys such a link (`song_of_video`): one link never gets both recordings' keys.
+            if kind == MbKind::Recording && !found.links.is_empty() {
+                if let Some((song, _)) = song_of_video(&cx.egress, base, &mbid).await? {
+                    let song = recording_key(&cx.egress, base, &song).await?;
+                    if let Some(song) = hubs::key::mb(MbKind::Recording, &song) {
+                        for link in &mut found.links {
+                            if link
+                                .key
+                                .as_deref()
+                                .is_some_and(|k| k.starts_with("mb:recording:"))
+                            {
+                                link.key = Some(song.clone());
+                            }
+                        }
+                    }
+                }
+            }
             // A merged entity answers its old MBID with the one it was merged into: the page keys
             // that one, and keeps the old as a fact, so `key=mbid:{old}` still finds it.
             if found

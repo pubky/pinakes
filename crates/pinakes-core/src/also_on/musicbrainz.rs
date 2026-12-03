@@ -88,6 +88,7 @@ impl MusicBrainzSource {
         // is on, the duplicates that agree as one recording, or the one of several its length
         // picks (`isrc_match`). A picked recording's shared ISRC stays a fact: it names the
         // other recordings too.
+        let by_url = !ids.is_empty();
         let mut shared = vec![];
         if kind == MbKind::Recording && ids.is_empty() {
             if let Some(isrc) = own_isrc(subject) {
@@ -132,7 +133,23 @@ impl MusicBrainzSource {
         {
             return Ok(Found::default());
         }
-        let mut found = entities_found(
+        // A music video: the one recording MusicBrainz relates the link to (by its URL, not by an
+        // ISRC) is a video, and MusicBrainz names the one song it is the music video of
+        // (`song_of_video`). The link then counts as that song's recording (its keys, ISRCs, facts
+        // and service pages, as a link to the song has them); the video's own MBID stays a fact
+        // (`video_mbid`, searchable as `key=mbid:`) and its length the `duration`. The card keeps
+        // its type. A song that can't be read (no keys, or a read over the cap) leaves the link its
+        // video's recording.
+        let mut video = None;
+        if let (MbKind::Recording, [one], true) =
+            (kind, ids.as_slice(), shared.is_empty() && by_url)
+        {
+            if let Some((song, entity)) = song_of_video(&cx.egress, base, one).await? {
+                video = Some(entity);
+                ids = vec![song];
+            }
+        }
+        let read = entities_found(
             cx,
             base,
             kind,
@@ -141,7 +158,35 @@ impl MusicBrainzSource {
             discogs == Some(discogs::Kind::Release),
             &shared,
         )
-        .await?;
+        .await;
+        // The song's read over MusicBrainz's cap is a song that can't be read (below).
+        let mut found = if video.is_some() {
+            secondary(read)?.unwrap_or_default()
+        } else {
+            read?
+        };
+        if let Some(video) = video {
+            if found.keys.is_empty() {
+                found = entities_found(
+                    cx,
+                    base,
+                    kind,
+                    std::slice::from_ref(&video.mbid),
+                    level,
+                    false,
+                    &shared,
+                )
+                .await?;
+            } else {
+                found.facts.retain(|f| f.name != "duration");
+                found.facts.extend(video.length_ms.map(|ms| {
+                    crate::also_on::Fact::new("duration", ((ms + 500) / 1000).to_string())
+                }));
+                found
+                    .facts
+                    .push(crate::also_on::Fact::new("video_mbid", &video.mbid));
+            }
+        }
         // A Discogs master is a release group, whose MusicBrainz entry names no service pages
         // (its editions have them): the one Wikidata item MusicBrainz relates it to names the
         // album's, when the item names this release group back. The entity is the read above.
