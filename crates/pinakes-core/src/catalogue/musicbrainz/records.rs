@@ -129,13 +129,26 @@ struct Relation {
     #[serde(deserialize_with = "nullable")]
     ended: bool,
     #[serde(deserialize_with = "nullable")]
+    direction: String,
+    #[serde(deserialize_with = "nullable")]
     url: UrlTarget,
+    #[serde(deserialize_with = "nullable")]
+    recording: RecordingTarget,
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct UrlTarget {
     #[serde(deserialize_with = "nullable")]
     resource: String,
+}
+/// The recording a recording-recording relation names (a `music video` relation's song).
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct RecordingTarget {
+    #[serde(deserialize_with = "nullable")]
+    id: String,
+    #[serde(deserialize_with = "nullable")]
+    video: bool,
 }
 
 #[derive(Deserialize, Default)]
@@ -444,6 +457,29 @@ fn music_links(relations: &[Relation], level: Level, kind: MbKind) -> Vec<String
     }
     out.into_iter().collect()
 }
+/// The song a video recording is the music video of, as the also-on sources read it
+/// (`hubs::musicbrainz::parse_song_of_video`): the one recording that is no video and names it
+/// as its current `music video` relation. `None` for none or several.
+fn song_of_video(own: &str, relations: &[Relation]) -> Option<String> {
+    let mut songs: Vec<String> = relations
+        .iter()
+        .filter(|r| {
+            r.kind == "music video"
+                && r.direction == "backward"
+                && r.target_type == "recording"
+                && !r.ended
+                && !r.recording.video
+        })
+        .filter_map(|r| hubs::mbid(&r.recording.id))
+        .filter(|id| id != own)
+        .collect();
+    songs.sort();
+    songs.dedup();
+    match songs.as_slice() {
+        [one] => Some(one.clone()),
+        _ => None,
+    }
+}
 /// The Wikidata items a `wikidata` relation names.
 fn wikidata(relations: &[Relation]) -> Vec<String> {
     let mut out: Vec<String> = urls(relations)
@@ -561,7 +597,15 @@ fn track(
         artists,
         aliases: aliases(&recording.aliases),
         genres: genres(&recording.genres),
-        links: music_links(&recording.relations, Level::Track, MbKind::Recording),
+        // A music video of one song: the pages MusicBrainz relates to the video (its YouTube
+        // video) stand for that song, as the also-on sources key them
+        // (`music_sources::song_of_video`), so the video's card doesn't key them by its own
+        // recording too (a link with two recordings' keys joins no group).
+        links: if recording.video && song_of_video(&id, &recording.relations).is_some() {
+            vec![]
+        } else {
+            music_links(&recording.relations, Level::Track, MbKind::Recording)
+        },
         ..TrackRec::default()
     };
     if let Some((release, release_id)) = release {

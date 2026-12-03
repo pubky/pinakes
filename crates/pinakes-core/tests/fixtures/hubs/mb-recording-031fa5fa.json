@@ -1,0 +1,126 @@
+{
+ "rating": {
+  "votes-count": 0,
+  "value": null
+ },
+ "video": true,
+ "id": "031fa5fa-05a1-4fa8-87e0-ac9978dea987",
+ "title": "Introit / Prophecy at 1420 Mhz",
+ "artist-credit": [
+  {
+   "name": "Boards of Canada",
+   "artist": {
+    "genres": [
+     {
+      "count": 21,
+      "id": "608b0471-7531-4854-a348-e698c69cb699",
+      "disambiguation": "",
+      "name": "ambient"
+     },
+     {
+      "count": 5,
+      "id": "1c6e4eae-915d-4662-a7ff-038920b67d9e",
+      "disambiguation": "",
+      "name": "ambient techno"
+     },
+     {
+      "disambiguation": "",
+      "name": "chillout",
+      "id": "7232e5df-8466-421f-ad5a-ce2048e5522d",
+      "count": 1
+     },
+     {
+      "count": 17,
+      "disambiguation": "",
+      "name": "downtempo",
+      "id": "cc38aba3-48ed-439a-83b9-f81a34a66598"
+     },
+     {
+      "count": 25,
+      "id": "89255676-1f14-4dd8-bbad-fca839d6aff4",
+      "name": "electronic",
+      "disambiguation": ""
+     },
+     {
+      "count": 2,
+      "disambiguation": "",
+      "name": "electronica",
+      "id": "53a3cea3-17af-4421-a07a-5824b540aeb5"
+     },
+     {
+      "name": "experimental",
+      "disambiguation": "",
+      "id": "68c81274-5770-4e7b-a4bf-ab0d7d425d99",
+      "count": 1
+     },
+     {
+      "disambiguation": "",
+      "name": "folktronica",
+      "id": "ec5a14c7-7793-46dc-b858-470183eb63f7",
+      "count": 6
+     },
+     {
+      "count": 11,
+      "disambiguation": "",
+      "name": "hauntology",
+      "id": "05039e37-4520-4d1e-8173-92a7915a452b"
+     },
+     {
+      "id": "8eb583f1-4fd7-460c-8246-dcdccc0e3ef9",
+      "disambiguation": "",
+      "name": "idm",
+      "count": 25
+     },
+     {
+      "name": "techno",
+      "disambiguation": "",
+      "id": "41fe3260-fcc1-450b-bd5a-803886c56912",
+      "count": 1
+     },
+     {
+      "count": 3,
+      "name": "trip hop",
+      "disambiguation": "",
+      "id": "45eb1d9c-588c-4dc8-9394-a14b7c8f02bc"
+     }
+    ],
+    "sort-name": "Boards of Canada",
+    "name": "Boards of Canada",
+    "country": "GB",
+    "disambiguation": "Scottish electronic duo",
+    "type": "Group",
+    "type-id": "e431f5f6-b5d2-343d-8b36-72607fffb74b",
+    "id": "69158f97-4c07-4c4e-baf8-4e4ab1ed666e"
+   },
+   "joinphrase": ""
+  }
+ ],
+ "disambiguation": "",
+ "isrcs": [],
+ "relations": [
+  {
+   "target-credit": "",
+   "type": "free streaming",
+   "attribute-values": {},
+   "type-id": "7e41ef12-a124-4324-afdb-fdbae687a89c",
+   "direction": "forward",
+   "url": {
+    "id": "e7a9f5b4-5a7a-46be-a976-cb8dfd8565b3",
+    "resource": "https://www.youtube.com/watch?v=74NluS3jzTo"
+   },
+   "ended": false,
+   "target-type": "url",
+   "attribute-ids": {
+    "video": "112054d5-e706-4dd8-99ea-09aabee36cd6"
+   },
+   "begin": null,
+   "attributes": [
+    "video"
+   ],
+   "source-credit": "",
+   "end": null
+  }
+ ],
+ "genres": [],
+ "length": 346000
+}

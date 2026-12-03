@@ -624,8 +624,8 @@ pub struct SearchQuery {
     /// host are ignored.
     pub host: Option<String>,
     /// Links carrying one exact identifier, on any service and in any spelling:
-    /// `mbid:{uuid}` (a MusicBrainz recording, release, release group or artist, or the MBID a
-    /// MusicBrainz page was merged from),
+    /// `mbid:{uuid}` (a MusicBrainz recording, release, release group or artist, the MBID a
+    /// MusicBrainz page was merged from, or a music video's own MBID when it is keyed by its song),
     /// `wikidata:{Q-id}`, `isrc:{code}`, `upc:{barcode}`, `isbn:{ISBN-10 or ISBN-13}`,
     /// `imdb:{tt…}` (an IMDb title), `podcast:{GUID}` (a podcast's `podcast:guid`),
     /// `osm:{type}/{id}`, `doi:{DOI}`, `gtin:{barcode}` (a product, in any of its lengths), any
@@ -3286,7 +3286,8 @@ pub(crate) fn trend_window(window: Option<&str>) -> Result<chrono::Duration, Api
 #[derive(Debug, PartialEq)]
 pub(crate) struct KeyFilter {
     keys: Vec<String>,
-    fact: Option<(&'static str, String)>,
+    /// Facts of these names with this value.
+    fact: Option<(Vec<&'static str>, String)>,
 }
 pub(crate) fn key_filter(key: &str) -> Result<KeyFilter, ApiError> {
     let bad = || {
@@ -3297,12 +3298,13 @@ pub(crate) fn key_filter(key: &str) -> Result<KeyFilter, ApiError> {
     // ISRCs and barcodes are keys and facts alike.
     let both = |name: &'static str, value: String| KeyFilter {
         keys: vec![format!("{name}:{value}")],
-        fact: Some((name, value)),
+        fact: Some((vec![name], value)),
     };
     match kind {
         "mbid" => {
             let id = crate::hubs::mbid(value).ok_or_else(bad)?;
-            // A merged MusicBrainz page keeps the MBID it was merged from as `mbid_was`.
+            // A merged MusicBrainz page keeps the MBID it was merged from as `mbid_was`, a music
+            // video keyed by its song its own MBID as `video_mbid`.
             Ok(KeyFilter {
                 keys: [
                     crate::hubs::MbKind::Recording,
@@ -3313,7 +3315,7 @@ pub(crate) fn key_filter(key: &str) -> Result<KeyFilter, ApiError> {
                 .into_iter()
                 .filter_map(|k| crate::hubs::key::mb(k, &id))
                 .collect(),
-                fact: Some(("mbid_was", id)),
+                fact: Some((vec!["mbid_was", "video_mbid"], id)),
             })
         }
         "wikidata" => Ok(keys(vec![
@@ -4394,9 +4396,10 @@ async fn search_in_turn(
                 .push(") AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off) UNION SELECT link_id FROM derived_link WHERE key=ANY(")
                 .push_bind(keys.clone())
                 .push(") AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off)");
-            if let Some((name, value)) = fact {
-                sql.push(" UNION SELECT resource_id FROM resource_fact WHERE name=")
-                    .push_bind(*name)
+            if let Some((names, value)) = fact {
+                sql.push(" UNION SELECT resource_id FROM resource_fact WHERE name=ANY(")
+                    .push_bind(names.clone())
+                    .push(")")
                     .push(" AND value=")
                     .push_bind(value.clone())
                     .push(" AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off)");

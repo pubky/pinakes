@@ -591,6 +591,51 @@ pub mod musicbrainz {
             .pop()
             .flatten())
     }
+    /// The recording relations of a recording (`inc=recording-rels`): what [`song_of_video`]
+    /// reads.
+    pub fn recording_rels_lookup(base: &str, mbid: &str) -> String {
+        format!("{base}/recording/{mbid}?inc=recording-rels&fmt=json")
+    }
+    /// The song a video recording is the music video of: the one recording that is no video and
+    /// names it as its current `music video` relation. MusicBrainz states it as an editor's
+    /// relation between the two recordings (no title or length is compared). `None` for a
+    /// recording that is no video, and for one that is the music video of none or of several
+    /// (a video of two songs).
+    pub async fn song_of_video(egress: &Egress, base: &str, video: &str) -> Result<Option<String>> {
+        let Some(video) = mbid(video) else {
+            return Ok(None);
+        };
+        Ok(
+            get(egress, &recording_rels_lookup(base, &video), "musicbrainz")
+                .await?
+                .and_then(|v| parse_song_of_video(&v)),
+        )
+    }
+    pub fn parse_song_of_video(v: &Value) -> Option<String> {
+        if v["video"].as_bool() != Some(true) {
+            return None;
+        }
+        let own = mbid(v["id"].as_str()?)?;
+        let mut songs: Vec<String> = v["relations"]
+            .as_array()?
+            .iter()
+            .filter(|r| {
+                r["type"] == "music video"
+                    && r["direction"] == "backward"
+                    && r["target-type"] == "recording"
+                    && r["ended"].as_bool() != Some(true)
+                    && r["recording"]["video"].as_bool() != Some(true)
+            })
+            .filter_map(|r| r["recording"]["id"].as_str().and_then(mbid))
+            .filter(|id| *id != own)
+            .collect();
+        songs.sort();
+        songs.dedup();
+        match songs.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        }
+    }
     /// A recording's original album: of its official albums, the earliest release of a release
     /// group that is an Album with no secondary type (not a compilation, live or remix album);
     /// the release group's title.
@@ -2110,6 +2155,52 @@ mod tests {
             "https://open.spotify.com/track/x?si=1&a=b"
         )
         .contains("resource=https%3A%2F%2Fopen.spotify.com%2Ftrack%2Fx%3Fsi%3D1%26a%3Db"));
+    }
+
+    /// A video recording's song: the one recording that names it its music video, never one of
+    /// two, an ended relation, another video, another relation type or direction, nor any song
+    /// of a recording that is no video.
+    #[test]
+    fn a_music_video_names_its_one_song() {
+        use musicbrainz::parse_song_of_video as song;
+        let queen = fixture("mb-recording-rels-3eea5cf7.json");
+        assert_eq!(
+            song(&queen).as_deref(),
+            Some("b1a9c0e9-d987-4042-ae91-78d6a3267d69")
+        );
+        assert_eq!(song(&fixture("mb-recording-rels-031fa5fa.json")), None);
+        let with = |edit: &dyn Fn(&mut Value)| {
+            let mut v = queen.clone();
+            edit(&mut v);
+            song(&v)
+        };
+        assert_eq!(with(&|v| v["video"] = false.into()), None);
+        assert_eq!(with(&|v| v["relations"][0]["ended"] = true.into()), None);
+        assert_eq!(
+            with(&|v| v["relations"][0]["recording"]["video"] = true.into()),
+            None
+        );
+        assert_eq!(
+            with(&|v| v["relations"][0]["direction"] = "forward".into()),
+            None
+        );
+        assert_eq!(with(&|v| v["relations"][0]["type"] = "remix".into()), None);
+        // The video itself, or a target that is no recording, is no song.
+        assert_eq!(
+            with(&|v| v["relations"][0]["recording"]["id"] =
+                "3eea5cf7-feba-49bc-be94-1b155dbcb165".into()),
+            None
+        );
+        assert_eq!(
+            with(&|v| v["relations"][0]["target-type"] = "work".into()),
+            None
+        );
+        // The same song named twice is still one song.
+        assert!(with(&|v| {
+            let again = v["relations"][0].clone();
+            v["relations"].as_array_mut().unwrap().push(again);
+        })
+        .is_some());
     }
 
     #[test]

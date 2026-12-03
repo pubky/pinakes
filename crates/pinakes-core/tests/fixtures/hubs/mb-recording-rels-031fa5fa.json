@@ -1,0 +1,51 @@
+{
+ "id": "031fa5fa-05a1-4fa8-87e0-ac9978dea987",
+ "relations": [
+  {
+   "target-type": "recording",
+   "direction": "backward",
+   "end": null,
+   "recording": {
+    "id": "bf9120ad-3bad-45a3-acc7-7f8ff4ce9466",
+    "disambiguation": "",
+    "length": 36000,
+    "video": false,
+    "title": "Introit"
+   },
+   "attribute-values": {},
+   "source-credit": "",
+   "type-id": "ce3de655-7451-44d1-9224-87eb948c205d",
+   "ended": false,
+   "attribute-ids": {},
+   "type": "music video",
+   "target-credit": "",
+   "begin": null,
+   "attributes": []
+  },
+  {
+   "source-credit": "",
+   "attribute-values": {},
+   "recording": {
+    "id": "5ce7e73e-07e8-43c2-b26b-f8cd4a02b135",
+    "disambiguation": "",
+    "length": 304000,
+    "title": "Prophecy at 1420 MHz",
+    "video": false
+   },
+   "type-id": "ce3de655-7451-44d1-9224-87eb948c205d",
+   "direction": "backward",
+   "target-type": "recording",
+   "end": null,
+   "begin": null,
+   "target-credit": "",
+   "attributes": [],
+   "attribute-ids": {},
+   "ended": false,
+   "type": "music video"
+  }
+ ],
+ "disambiguation": "",
+ "length": 346000,
+ "title": "Introit / Prophecy at 1420 Mhz",
+ "video": true
+}
