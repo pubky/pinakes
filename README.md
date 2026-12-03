@@ -94,8 +94,8 @@ a backup. [How Pinakes works](docs/design.md) explains every step and its rules.
 You need:
 
 - Rust 1.100.0 (`rust-toolchain.toml` selects it);
-- PostgreSQL 16 (tested in CI; 17.12 with PostGIS 3.7 passed the full test suite once, run by
-  hand; 18 expected to work, untested) with PostGIS 3.4 or newer and `pg_trgm`. On Ubuntu, install
+- PostgreSQL 16, 17 or 18 (all tested in CI: 16 on every change, 17 and 18 weekly and on schema
+  changes) with PostGIS 3.4 or newer and `pg_trgm`. On Ubuntu, install
   `postgresql-16 postgresql-16-postgis-3 postgresql-contrib-16`, from the
   [PGDG repository](https://www.postgresql.org/download/linux/ubuntu/) if your distribution lacks
   version 16;

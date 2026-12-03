@@ -1,0 +1,62 @@
+name: PostgreSQL versions
+
+# The full test gate on the newer PostgreSQL majors Pinakes supports. ci.yml runs it on 16 for
+# every change; this runs 17 and 18 weekly, by hand, and on changes to the schema or to this
+# setup. Not a required check.
+on:
+  schedule:
+    - cron: '17 4 * * 1'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - 'migrations/**'
+      - '.github/workflows/postgres-versions.yml'
+      - 'scripts/ci/setup-postgres'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: postgres-versions-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUSTUP_TOOLCHAIN: 1.100.0
+  CARGO_PROFILE_DEV_DEBUG: '0'
+  CARGO_PROFILE_TEST_DEBUG: '0'
+  CARGO_INCREMENTAL: '0'
+  DATABASE_URL: postgresql:///postgres?host=/var/run/postgresql&port=55432&user=pinakes_ci
+
+jobs:
+  gate:
+    name: Full test gate and mock e2e on PostgreSQL ${{ matrix.postgres }}
+    strategy:
+      fail-fast: false
+      matrix:
+        postgres: ['17', '18']
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Provision PostgreSQL and PostGIS
+        env:
+          PINAKES_POSTGRES: ${{ matrix.postgres }}
+        run: scripts/ci/setup-postgres
+      - name: Install Rust
+        run: rustup toolchain install 1.100.0 --profile minimal --component rustfmt,clippy
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: e2e/package-lock.json
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          # Reads the build cache ci.yml's quality job saves on main; saves none of its own.
+          shared-key: quality
+          save-if: 'false'
+      - name: Full existing test gate
+        run: scripts/test
+      - name: Deterministic mock e2e
+        run: scripts/e2e --mock
