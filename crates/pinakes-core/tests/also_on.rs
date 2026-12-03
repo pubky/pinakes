@@ -4336,6 +4336,118 @@ impl pinakes_core::resolver::Resolver for Scripted {
     }
 }
 
+/// One MCP tool call to `POST /mcp`, as a client sends it: whether it is a tool error, and its
+/// JSON answer.
+async fn mcp_tool(app: &axum::Router, tool: &str, arguments: Value) -> (bool, Value) {
+    let message = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": tool, "arguments": arguments}});
+    let mut request = Request::builder()
+        .method("POST")
+        .uri("/mcp")
+        .header("content-type", "application/json")
+        .header("accept", "application/json, text/event-stream")
+        .header("host", "pinakes.example")
+        .header("mcp-protocol-version", "2025-06-18")
+        .body(Body::from(message.to_string()))
+        .unwrap();
+    request.extensions_mut().insert(axum::extract::ConnectInfo(
+        "127.0.0.2:1234".parse::<std::net::SocketAddr>().unwrap(),
+    ));
+    let response = app.clone().oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 200, "{tool}");
+    let event_stream = response
+        .headers()
+        .get("content-type")
+        .is_some_and(|t| t.to_str().unwrap().starts_with("text/event-stream"));
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    let text = String::from_utf8(bytes.to_vec()).unwrap();
+    let answer: Value = if event_stream {
+        text.lines()
+            .filter_map(|l| l.strip_prefix("data:"))
+            .filter_map(|d| serde_json::from_str(d.trim()).ok())
+            .next_back()
+            .unwrap_or_else(|| panic!("{tool}: no JSON-RPC answer in {text}"))
+    } else {
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("{tool}: {e}: {text}"))
+    };
+    let result = &answer["result"];
+    let text = result["content"][0]["text"]
+        .as_str()
+        .expect("a tool answer");
+    (
+        result["isError"] == true,
+        serde_json::from_str(text).unwrap(),
+    )
+}
+/// What every route answers for `id` (`uri`), a dead-lettered card with no name: the card, read
+/// by ID and by link and looked up, and its search row answer it as the public document says
+/// (checked against it), with no `name` and with its link and type; MCP's compact card leaves
+/// `name` out and keeps its link and type, and an MCP search lists it by its host without one.
+async fn a_nameless_card_on_every_route(pool: &PgPool, id: &str, uri: &str) {
+    let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
+    let link = url::form_urlencoded::byte_serialize(uri.as_bytes()).collect::<String>();
+    let by_id = get(&app, &format!("/v1/resources/{id}")).await;
+    let by_uri = get(&app, &format!("/v1/resources/by-uri?uri={link}")).await;
+    let looked_up = lookup_card(&app, id).await;
+    // A search lists referenced links: the tag that once brought the card in, written without
+    // the triggers (nothing is queued or marked by it) and taken out the same way at the end.
+    let reference = |sql: &'static str| {
+        let (pool, id) = (pool.clone(), id.to_owned());
+        async move {
+            let mut tx = pool.begin().await.unwrap();
+            sqlx::query("SET LOCAL session_replication_role = replica")
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            sqlx::query(sql).bind(id).execute(&mut *tx).await.unwrap();
+            tx.commit().await.unwrap();
+        }
+    };
+    reference("INSERT INTO reference(resource_id,author,kind,object_path,label,created_at) VALUES ($1,repeat('a',52),'tag','/pub/test/tags/nameless','show',now()-interval '1 day')").await;
+    let search = get(&app, "/v1/search?host=www.netflix.com&limit=50").await;
+    let rows = search["items"].as_array().unwrap();
+    let row = rows
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap_or_else(|| panic!("the nameless card is a search row: {search}"));
+    for (route, card) in [
+        ("by id", &by_id),
+        ("by uri", &by_uri),
+        ("lookup", &looked_up),
+        ("search row", row),
+    ] {
+        assert_eq!(card["id"], id, "{route}: {card}");
+        assert_eq!(card["uri"], uri, "{route}: {card}");
+        assert!(card["name"].is_null(), "{route}: {card}");
+        assert_eq!(card["type"], "CreativeWork", "{route}: {card}");
+    }
+    let (error, read) = mcp_tool(&app, "card", json!({"uri": uri})).await;
+    assert!(!error, "{read}");
+    let compact = read["card"].as_object().unwrap();
+    assert_eq!(compact["id"], id, "{read}");
+    assert!(!compact.contains_key("name"), "{read}");
+    assert_eq!(compact["uri"], uri, "{read}");
+    assert_eq!(compact["type"], "CreativeWork", "{read}");
+    assert_eq!(
+        compact["url"],
+        format!("https://pinakes.example/v1/resources/{id}")
+    );
+    let (error, found) = mcp_tool(&app, "search", json!({"host": "www.netflix.com"})).await;
+    assert!(!error, "{found}");
+    let listed = found["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["id"] == id)
+        .unwrap_or_else(|| panic!("an MCP search lists the nameless card: {found}"));
+    assert!(listed.get("name").is_none(), "{found}");
+    assert_eq!(listed["uri"], uri, "{found}");
+    reference(
+        "DELETE FROM reference WHERE resource_id=$1 AND object_path='/pub/test/tags/nameless'",
+    )
+    .await;
+}
+
 /// A card no refresh reads keeps nothing a switched-off source wrote into it (here the `titles`
 /// source's name for a Netflix title), once the daemon has started (`configure`, then `unhint`
 /// after the listeners): a final one is read once, and takes its page's own name; a
@@ -4474,6 +4586,8 @@ async fn a_switched_off_source_s_name_leaves_a_card_no_read_reaches(pool: PgPool
                 "the switched-off source's name leaves the dead-lettered card"
             );
             assert_eq!((dead, fin, due), (true, false, false));
+            // Served with no name until a new reference reads it: valid on every route.
+            a_nameless_card_on_every_route(&pool, &id, &uri).await;
             let name_back = || {
                 let (pool, id) = (pool.clone(), id.clone());
                 async move {
