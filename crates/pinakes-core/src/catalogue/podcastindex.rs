@@ -758,6 +758,7 @@ pub fn card(feed: &Feed, shared: impl Fn(&str) -> bool) -> Option<Card> {
     if feed.explicit {
         details.insert("explicit".into(), json!(true));
     }
+    let ids = ids(feed, &uri);
     Some(Card {
         source_id: feed.id.to_string(),
         uri,
@@ -768,8 +769,29 @@ pub fn card(feed: &Feed, shared: impl Fn(&str) -> bool) -> Option<Card> {
         keys,
         fame: (feed.popularity.clamp(0, 9) as f32) / 9.0,
         details,
+        ids,
         ..Card::default()
     })
+}
+/// A feed's identifiers, kept as data under Podcast Index's column names: its Apple Podcasts ID
+/// (`itunesId`), its GUID (`podcastGuid`), its original URL where it is not the feed's own
+/// (`originalUrl`) and the podcast's site (`link`), whether or not other feeds name it.
+fn ids(feed: &Feed, uri: &str) -> crate::catalogue::Ids {
+    let mut ids = crate::catalogue::Ids::new();
+    if feed.itunes_id > 0 {
+        crate::catalogue::add_id(&mut ids, "itunesId", feed.itunes_id.to_string());
+    }
+    let guid = feed.guid.trim();
+    if !guid.is_empty() {
+        crate::catalogue::add_id(&mut ids, "podcastGuid", guid);
+    }
+    if let Some(original) = web(&feed.original_url).filter(|o| o != uri) {
+        crate::catalogue::add_id(&mut ids, "originalUrl", original);
+    }
+    if let Some(site) = web(&feed.link) {
+        crate::catalogue::add_id(&mut ids, "link", site);
+    }
+    ids
 }
 
 #[cfg(test)]
@@ -812,6 +834,16 @@ mod tests {
             row.keys
         );
         assert!(row.keys.contains(&"podcast:apple:1200361736".to_owned()));
+        // Its identifiers as data, the site even where several feeds name it.
+        let ids = |shared: bool| card(&feed(), move |_| shared).unwrap().ids;
+        assert_eq!(row.ids["itunesId"], ["1200361736"]);
+        assert_eq!(
+            row.ids["podcastGuid"],
+            ["AEAD4C23-6BF5-58C6-A2C6-A6B28D128CB6"]
+        );
+        assert_eq!(row.ids["originalUrl"], ["http://rss.art19.com/the-daily"]);
+        assert_eq!(ids(true), ids(false));
+        assert_eq!(ids(true)["link"], ["https://www.nytimes.com/the-daily"]);
         for link in [
             "https://podcastindex.org/podcast/920666",
             "http://rss.art19.com/the-daily",

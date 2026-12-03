@@ -144,6 +144,7 @@ async fn info_the_openapi_document_a_card_read_and_lookup(pool: PgPool) {
         keys,
         [
             "api_shape",
+            "catalogues",
             "limits",
             "osm_licence",
             "resolves",

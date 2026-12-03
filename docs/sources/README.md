@@ -171,6 +171,7 @@ of it is fetched link by link ([catalogues](../operations.md#catalogues)).
 | [`podcastindex`](podcastindex_catalogue.md) | Every live podcast feed, from Podcast Index's weekly database | None |
 | [`software`](software_catalogue.md) | Every crate on crates.io, app on F-Droid and application on Flathub, from their catalogue files | None |
 | [`tranco`](tranco_catalogue.md) | The homepages of Tranco's top million sites that answer with a page | None |
+| [`gleif`](gleif_catalogue.md) | Every legal entity with a LEI, from GLEIF's golden copy, with its relationships and mapped identifiers | None |
 | [`wikidata`](wikidata_catalogue.md) | Every item with a Wikipedia article, from the weekly JSON dump, kept current from the recent changes | None |
 
 ## Also on
@@ -211,7 +212,7 @@ source's page.
 | [`mempool`](mempool.md#also-on) | A Bitcoin block, transaction or address, or a Lightning node or channel, on the other block explorers | None |
 | [`places`](places.md) | Family `osm_wikidata`, `wikidata_osm`, `wikidata_places`, `btcmap`: OpenStreetMap objects and Wikidata items that name each other, and a place's map and review pages | None |
 | [`papers`](papers.md) | Family `unpaywall`, `ncbi`, `datacite`, `huggingface`, `openalex`: a paper's open copies, PubMed records, preprint and OpenAlex record | None |
-| [`packages`](packages.md) | Family `crates`, `npm`, `pypi`, `software_heritage`: a package's registry pages, provenance and archive | None |
+| [`packages`](packages.md) | Family `crates`, `npm`, `pypi`, `software_heritage`: a package's registry pages, provenance and archive, and a repository's Wikidata item | None |
 | [`games`](games.md) | Family `steam`, `wikidata_stores`: a game's other stores | None |
 | [`apps`](apps.md) | Family `app_stores`: an app's other stores, bridged by Wikidata | None |
 | [`archive`](archive.md) | Family `wayback`: an archived copy of a gone page | None |

@@ -10,11 +10,16 @@
 //!   (MusicBrainz at the item's own level, OpenStreetMap, IMDb, ISBN, DOI); a `url:` key for each
 //!   Wikipedia article and each page of a service the item's identifiers name as the item itself
 //!   (maps, stores, film, book and music services), with the keys those pages name.
-//! - **Related:** the official websites (P856).
+//! - **Related:** the official websites (P856), and the item's one source code repository on
+//!   GitHub or GitLab (P1324), also kept as its `repo:` key, which relates a shared link of the
+//!   repository in the spellings the key folds ([`crate::catalogue::join`]) and never backs it.
 //! - **Type** from the direct `P31` ([`TYPES`]), music by its identifiers, else `Place` with an
 //!   Earth coordinate, else `Thing`; **fame** from the number of Wikipedia editions.
 //! - **Labels:** the items its genres (P136) and classes (P31) name, resolved to their English
 //!   labels through [`Labels`].
+//! - **Ids** ([`ids`]): every best-rank value of each identifier (datatype `external-id`) and
+//!   link (datatype `url`) property, by property, and every sitelink's title by its site, kept as
+//!   data.
 use crate::catalogue::Card;
 use crate::hubs::wikidata as hub;
 use serde_json::Value;
@@ -329,20 +334,19 @@ fn best<'a>(entity: &'a Value, property: &str, cap: usize) -> Vec<&'a Value> {
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let ranked = |rank: &str| -> Vec<&'a Value> {
-        claims
-            .iter()
-            .filter(|c| c["rank"] == rank && c["mainsnak"]["snaktype"] == "value")
-            .map(|c| &c["mainsnak"]["datavalue"]["value"])
-            .take(cap)
-            .collect()
-    };
-    let preferred = ranked("preferred");
-    if preferred.is_empty() {
-        ranked("normal")
+    // The rank is chosen over every statement, as Wikidata's own best rank is: a preferred
+    // "no value" or "unknown value" statement leaves the normal ones out too.
+    let rank = if claims.iter().any(|c| c["rank"] == "preferred") {
+        "preferred"
     } else {
-        preferred
-    }
+        "normal"
+    };
+    claims
+        .iter()
+        .filter(|c| c["rank"] == rank && c["mainsnak"]["snaktype"] == "value")
+        .map(|c| &c["mainsnak"]["datavalue"]["value"])
+        .take(cap)
+        .collect()
 }
 /// The items a property names at its best rank, in order, each once.
 fn best_items(entity: &Value, property: &str) -> Vec<String> {
@@ -579,6 +583,7 @@ fn card(
     articles: &[Article],
 ) -> Option<(Card, Vec<u32>)> {
     let (item, entity) = hub_item(entity, qid);
+    let ids = ids(&entity);
     // English first, then the biggest editions: `wikipedia_articles` ranks them so.
     let canonical = &articles[0];
     let labels = &entity["labels"];
@@ -657,6 +662,12 @@ fn card(
     }) {
         keys.push(doi);
     }
+    // Its Legal Entity Identifier: the key a GLEIF card holds.
+    if let Some(lei) = one_text(&entity, "P1278", |v| {
+        crate::catalogue::stored_key(&format!("lei:{v}"))
+    }) {
+        keys.push(lei);
+    }
     // Pages of the item on other services, by its identifiers.
     use crate::lookups::wikidata::{self as lookup, APP, GAME, PLACE};
     for table in [PLACE, APP, GAME] {
@@ -714,7 +725,19 @@ fn card(
         );
         keys.extend(crate::catalogue::link_key(&link));
     }
-    let related_uris: Vec<String> = best(&entity, "P856", RELATED_SITES * 2)
+    // The item's one source code repository on a forge (P1324, `Repo::of_values`: spellings of
+    // one address are one value, other hosts are left aside, another forge address means none):
+    // a related link and its `repo:` key.
+    // The same best-rank reader the on-demand step uses (`packages::repo_item`), so both agree.
+    let repo = crate::lookups::packages::Repo::of_values(
+        crate::lookups::wikidata::best_values(&entity, "P1324")
+            .into_iter()
+            .take(64),
+    );
+    if let Some(repo) = &repo {
+        keys.push(repo.key().as_str().to_owned());
+    }
+    let mut related_uris: Vec<String> = best(&entity, "P856", RELATED_SITES * 2)
         .into_iter()
         .filter_map(Value::as_str)
         .filter(|u| {
@@ -724,6 +747,7 @@ fn card(
         .take(RELATED_SITES)
         .map(str::to_owned)
         .collect();
+    related_uris.extend(repo.map(|r| r.url()));
     let editions = articles.len() as f64;
     let fame = ((1.0 + editions).ln() / (1.0 + FAME_EDITIONS).ln()).min(1.0) as f32;
     let genres = best_items(&entity, "P136");
@@ -753,9 +777,61 @@ fn card(
             point: point(&entity),
             fame,
             details: serde_json::Map::new(),
+            ids,
         },
         label_items,
     ))
+}
+
+/// The item's identifiers as the card keeps them ([`crate::catalogue::Ids`]): each property of
+/// datatype `external-id` or `url` with its best-rank values (preferred if any, else normal; never
+/// deprecated; no qualifiers or references), under the property's ID, a `url` value only as a web
+/// link (never a `mailto:` or `tel:` address, as the email address P968 holds); and each
+/// sitelink's title under its site's name (`enwiki`, `commonswiki`, `specieswiki`).
+/// `Card::checked` bounds and sorts them.
+pub fn ids(entity: &Value) -> crate::catalogue::Ids {
+    let mut ids = crate::catalogue::Ids::new();
+    for (property, claims) in entity["claims"].as_object().into_iter().flatten() {
+        let Some(claims) = claims.as_array() else {
+            continue;
+        };
+        // A property's datatype is the same in each of its claims.
+        let datatype = claims
+            .iter()
+            .find_map(|c| c["mainsnak"]["datatype"].as_str());
+        if !matches!(datatype, Some("external-id" | "url")) || !valid_property(property) {
+            continue;
+        }
+        let web = |v: &str| {
+            let v = v.trim_start().to_ascii_lowercase();
+            v.starts_with("https://") || v.starts_with("http://")
+        };
+        // Every best-rank value (a dump line is bounded), so the sorted ones kept never depend on
+        // the order of the item's statements.
+        for value in best(entity, property, usize::MAX) {
+            if let Some(value) = value.as_str() {
+                if datatype == Some("url") && !web(value) {
+                    continue;
+                }
+                crate::catalogue::add_id(&mut ids, property, value);
+            }
+        }
+    }
+    for (site, link) in entity["sitelinks"].as_object().into_iter().flatten() {
+        if let Some(title) = link["title"].as_str() {
+            crate::catalogue::add_id(&mut ids, site, title);
+        }
+    }
+    ids
+}
+/// A property ID: `P` and a number without leading zeros.
+fn valid_property(p: &str) -> bool {
+    p.strip_prefix('P').is_some_and(|d| {
+        !d.is_empty()
+            && d.len() <= 10
+            && !d.starts_with('0')
+            && d.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 /// The item's coordinate on Earth (P625 with globe Q2), the first at the best rank.
@@ -891,6 +967,52 @@ mod tests {
         );
     }
 
+    /// The item's one source code repository on a forge (P1324, best rank, its spellings one
+    /// value) is its `repo:` key and a related link; another forge address beside it (a
+    /// repository, an organization's page), or none, gives neither, and values on other hosts
+    /// are left aside.
+    #[test]
+    fn a_source_code_repository_is_a_repo_key_and_a_related_link() {
+        let labels = Labels::new();
+        let card = |claims: Value| parse_entity(entity(claims), &labels).card.unwrap();
+        let mut outranked = claim("https://github.com/BurntSushi/other".into());
+        outranked["rank"] = "deprecated".into();
+        let one = card(serde_json::json!({"P1324": [
+            claim("https://github.com/BurntSushi/ripgrep.git".into()),
+            claim("https://github.com/burntsushi/ripgrep/".into()),
+            claim("git://github.com/BurntSushi/ripgrep.git".into()),
+            claim("https://code.example/ripgrep".into()),
+            outranked,
+        ]}));
+        assert!(
+            one.keys
+                .contains(&"repo:github.com/burntsushi/ripgrep".to_owned()),
+            "{:?}",
+            one.keys
+        );
+        assert_eq!(one.related_uris, ["https://github.com/BurntSushi/ripgrep"]);
+        let two = card(serde_json::json!({"P1324": [
+            claim("https://github.com/BurntSushi/ripgrep".into()),
+            claim("https://gitlab.com/burntsushi/ripgrep".into()),
+        ]}));
+        assert!(
+            !two.keys.iter().any(|k| k.starts_with("repo:")),
+            "{:?}",
+            two.keys
+        );
+        assert!(two.related_uris.is_empty());
+        // An organization's page beside the repository: no repository of its own.
+        let org = card(serde_json::json!({"P1324": [
+            claim("https://github.com/BurntSushi/ripgrep".into()),
+            claim("https://github.com/BurntSushi".into()),
+        ]}));
+        assert!(
+            !org.keys.iter().any(|k| k.starts_with("repo:")),
+            "{:?}",
+            org.keys
+        );
+    }
+
     /// A key comes only from a property with one best-rank valid value: two values (or two
     /// spellings) are no key, a deprecated one doesn't count, a preferred one wins.
     #[test]
@@ -922,6 +1044,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["wikidata:Q7"]
         );
+        // A LEI (P1278) with valid check digits, in any letter case; one that fails them is none.
+        let lei = keys(serde_json::json!({"P1278": [claim("ky37lus27qqx7bb93l28".into())]}));
+        assert!(
+            lei.contains(&"lei:KY37LUS27QQX7BB93L28".to_owned()),
+            "{lei:?}"
+        );
+        let lei = keys(serde_json::json!({"P1278": [claim("KY37LUS27QQX7BB93L29".into())]}));
+        assert!(!lei.iter().any(|k| k.starts_with("lei:")), "{lei:?}");
         let isbn = keys(
             serde_json::json!({"P212": [claim("978-0-14-032872-1".into())], "P957": [claim("0-14-032872-6".into())], "P356": [claim("10.1038/Nature12373".into())]}),
         );
@@ -1154,6 +1284,92 @@ mod tests {
                 assert_eq!(card.source_id, *id);
             }
         }
+    }
+
+    /// Every identifier and link property is kept at its best rank (all its values, never a
+    /// deprecated one, none when the best rank says "no value"), with every sitelink; other
+    /// datatypes are not, nor a link that is no web page (an email address).
+    #[test]
+    fn ids_keep_every_identifier_link_and_sitelink() {
+        let labels = Labels::new();
+        let snak = |datatype: &str, value: Value, rank: &str| {
+            serde_json::json!({"rank": rank, "mainsnak": {"snaktype": "value", "datatype": datatype,
+                "datavalue": {"value": value}}})
+        };
+        let mut e = entity(serde_json::json!({
+            "P846": [snak("external-id", "2435099".into(), "normal"), snak("external-id", "999".into(), "deprecated")],
+            "P214": [snak("external-id", "113230702".into(), "normal"), snak("external-id", "1".into(), "preferred"),
+                     snak("external-id", "2".into(), "preferred")],
+            "P856": [snak("url", "https://example.org/".into(), "normal")],
+            "P968": [snak("url", "mailto:someone@example.org".into(), "normal")],
+            "P227": [snak("external-id", "4".into(), "normal"),
+                     serde_json::json!({"rank": "preferred", "mainsnak": {"snaktype": "novalue", "datatype": "external-id"}})],
+            "P31": [snak("wikibase-item", serde_json::json!({"id": "Q5"}), "normal")],
+            "P1476": [snak("monolingualtext", serde_json::json!({"text": "x", "language": "en"}), "normal")],
+            "P0": [snak("external-id", "bad property".into(), "normal")]
+        }));
+        e["sitelinks"]["commonswiki"] =
+            serde_json::json!({"site": "commonswiki", "title": "Category:Seven"});
+        e["sitelinks"]["specieswiki"] =
+            serde_json::json!({"site": "specieswiki", "title": "Septem"});
+        let card = parse_entity(e, &labels).card.unwrap();
+        let want: crate::catalogue::Ids = [
+            ("P846", vec!["2435099"]),
+            ("P214", vec!["1", "2"]),
+            ("P856", vec!["https://example.org/"]),
+            ("enwiki", vec!["Seven"]),
+            ("commonswiki", vec!["Category:Seven"]),
+            ("specieswiki", vec!["Septem"]),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_iter().map(str::to_owned).collect()))
+        .collect();
+        assert_eq!(card.ids, want);
+        // Stored as they are, and part of the content hash.
+        let row = card.checked(crate::catalogue::Catalogue::Wikidata).unwrap();
+        assert_eq!(row.ids, want);
+        // Sorted when stored: a reorder at the source is no change.
+        let mut reordered = card.clone();
+        reordered.ids.get_mut("P214").unwrap().reverse();
+        assert_eq!(
+            reordered
+                .checked(crate::catalogue::Catalogue::Wikidata)
+                .unwrap()
+                .content_hash,
+            row.content_hash
+        );
+        let mut less = card.clone();
+        less.ids.remove("P846");
+        assert_ne!(
+            less.checked(crate::catalogue::Catalogue::Wikidata)
+                .unwrap()
+                .content_hash,
+            row.content_hash
+        );
+    }
+
+    /// The real Douglas Adams (Q42): his GBIF-less person item keeps his VIAF, ISNI, GND, IMDb and
+    /// MusicBrainz identifiers and his articles, in a few kilobytes.
+    #[test]
+    fn a_real_item_keeps_its_identifiers() {
+        let lines = fixture();
+        let adams = parse_line(&lines["Q42"], &Labels::new()).card.unwrap();
+        for p in ["P214", "P213", "P227", "P345", "P434", "enwiki", "dewiki"] {
+            assert!(adams.ids.contains_key(p), "{p}: {:?}", adams.ids.keys());
+        }
+        assert_eq!(adams.ids["P345"], ["nm0010930"]);
+        let row = adams
+            .checked(crate::catalogue::Catalogue::Wikidata)
+            .unwrap();
+        for (scheme, values) in &adams.ids {
+            let mut sorted = values.clone();
+            sorted.sort();
+            sorted.dedup();
+            assert_eq!(row.ids[scheme], sorted, "nothing cut: {scheme}");
+        }
+        assert_eq!(row.ids.len(), adams.ids.len(), "no scheme cut");
+        let size = crate::catalogue::jsonb_text_len(&serde_json::to_value(&row.ids).unwrap());
+        assert!(size < crate::catalogue::IDS_CAP, "{size}");
     }
 
     #[test]

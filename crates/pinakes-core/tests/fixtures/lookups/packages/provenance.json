@@ -108,5 +108,65 @@
     "sha256": "94276ac6763af6661cb914b018a1bfc7e19c570a8aa15655945ad1690ea3b689",
     "status": 200,
     "url": "https://archive.softwareheritage.org/api/1/origin/https://github.com/rust-random/rand/get/"
+  },
+  "wikidata-entities-Q111101657": {
+    "bytes": 131287,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-entities-Q111101657.json.gz",
+    "note": "rand (Q111101657): claims and sitelink URLs, CC0",
+    "recorded_at": "2026-12-03T02:45:57+00:00",
+    "sha256": "d6ca7c87bebf39d5a8cac357cff139e96d5cf6fe4e1291f3fc9b479bd1d30e4f",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q111101657&props=claims%7Csitelinks%2Furls&format=json"
+  },
+  "wikidata-entities-Q91665055": {
+    "bytes": 157048,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-entities-Q91665055.json.gz",
+    "note": "ripgrep (Q91665055): claims and sitelink URLs, CC0",
+    "recorded_at": "2026-12-03T02:45:28+00:00",
+    "sha256": "bbda368208edb8a462bf7033b9fda87d6f186693e7b178a6e10f6057e0ea1e08",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q91665055&props=claims%7Csitelinks%2Furls&format=json"
+  },
+  "wikidata-search-repo-missing": {
+    "bytes": 71,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-search-repo-missing.json",
+    "note": "Wikidata search for a repository no item names",
+    "recorded_at": "2026-12-03T03:06:07+00:00",
+    "sha256": "688d401ed6447a04b61b8b5aea327e975f2f69ec5596d800d49a0b230236ea4b",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=haswbstatement%3AP1324%3Dhttps%3A%2F%2Fgithub.com%2Fpubky%2Fpinakes-no-such-repo%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2Fpubky%2Fpinakes-no-such-repo.git%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2Fpubky%2Fpinakes-no-such-repo%2F%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2Fpubky%2Fpinakes-no-such-repo.git%2F%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Fpubky%2Fpinakes-no-such-repo%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Fpubky%2Fpinakes-no-such-repo.git%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Fpubky%2Fpinakes-no-such-repo%2F%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Fpubky%2Fpinakes-no-such-repo.git%2F%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Fpubky%2Fpinakes-no-such-repo%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Fpubky%2Fpinakes-no-such-repo.git%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Fpubky%2Fpinakes-no-such-repo%2F%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Fpubky%2Fpinakes-no-such-repo.git%2F%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Fpubky%2Fpinakes-no-such-repo%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Fpubky%2Fpinakes-no-such-repo.git%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Fpubky%2Fpinakes-no-such-repo%2F%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Fpubky%2Fpinakes-no-such-repo.git%2F&srlimit=5&format=json"
+  },
+  "wikidata-search-repo-rand": {
+    "bytes": 345,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-search-repo-rand.json",
+    "note": "Wikidata search for rust-random/rand: one item, Q111101657",
+    "recorded_at": "2026-12-03T03:06:13+00:00",
+    "sha256": "c1b6d6d59393dfa5b84da5ee72257a759fe35ee37de725497cf80cf8e9756a1a",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=haswbstatement%3AP1324%3Dhttps%3A%2F%2Fgithub.com%2Frust-random%2Frand%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2Frust-random%2Frand.git%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2Frust-random%2Frand%2F%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2Frust-random%2Frand.git%2F%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Frust-random%2Frand%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Frust-random%2Frand.git%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Frust-random%2Frand%2F%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Frust-random%2Frand.git%2F%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Frust-random%2Frand%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Frust-random%2Frand.git%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Frust-random%2Frand%2F%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Frust-random%2Frand.git%2F%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Frust-random%2Frand%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Frust-random%2Frand.git%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Frust-random%2Frand%2F%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Frust-random%2Frand.git%2F&srlimit=5&format=json"
+  },
+  "wikidata-search-repo-react": {
+    "bytes": 1510,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-search-repo-react.json",
+    "note": "Wikidata search for react/react: more items than one search returns name it",
+    "recorded_at": "2026-12-03T03:06:11+00:00",
+    "sha256": "65b265223cbf39845cebedac0cd09c4a5eb586e657f59c0d149ed47d5d622952",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=haswbstatement%3AP1324%3Dhttps%3A%2F%2Fgithub.com%2Freact%2Freact%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2Freact%2Freact.git%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2Freact%2Freact%2F%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2Freact%2Freact.git%2F%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Freact%2Freact%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Freact%2Freact.git%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Freact%2Freact%2F%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2Freact%2Freact.git%2F%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Freact%2Freact%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Freact%2Freact.git%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Freact%2Freact%2F%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2Freact%2Freact.git%2F%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Freact%2Freact%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Freact%2Freact.git%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Freact%2Freact%2F%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2Freact%2Freact.git%2F&srlimit=5&format=json"
+  },
+  "wikidata-search-repo-ripgrep": {
+    "bytes": 432,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-search-repo-ripgrep.json",
+    "note": "Wikidata search for the items whose source code repository (P1324) is BurntSushi/ripgrep, in 16 spellings",
+    "recorded_at": "2026-12-03T03:06:09+00:00",
+    "sha256": "730abfb601b7680c9dbdc267e06a8e9336db5ccb7993b3a7199e3d5c2ba9b054",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=haswbstatement%3AP1324%3Dhttps%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep.git%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep%2F%7CP1324%3Dhttps%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep.git%2F%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep.git%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep%2F%7CP1324%3Dhttps%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep.git%2F%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep.git%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep%2F%7CP1324%3Dhttp%3A%2F%2Fgithub.com%2FBurntSushi%2Fripgrep.git%2F%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep.git%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep%2F%7CP1324%3Dhttp%3A%2F%2Fwww.github.com%2FBurntSushi%2Fripgrep.git%2F&srlimit=5&format=json"
   }
 }

@@ -2225,7 +2225,8 @@ fn the_daemon_registers_these_importers_only_with_a_contact() {
             "openalex",
             "podcastindex",
             "tranco",
-            "software"
+            "software",
+            "gleif"
         ]
     );
 }
