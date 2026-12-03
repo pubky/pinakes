@@ -10,7 +10,9 @@
 //!   (MusicBrainz at the item's own level, OpenStreetMap, IMDb, ISBN, DOI); a `url:` key for each
 //!   Wikipedia article and each page of a service the item's identifiers name as the item itself
 //!   (maps, stores, film, book and music services), with the keys those pages name.
-//! - **Related:** the official websites (P856).
+//! - **Related:** the official websites (P856), and the item's one source code repository on
+//!   GitHub or GitLab (P1324), also kept as its `repo:` key, which relates a shared link of the
+//!   repository in the spellings the key folds ([`crate::catalogue::join`]) and never backs it.
 //! - **Type** from the direct `P31` ([`TYPES`]), music by its identifiers, else `Place` with an
 //!   Earth coordinate, else `Thing`; **fame** from the number of Wikipedia editions.
 //! - **Labels:** the items its genres (P136) and classes (P31) name, resolved to their English
@@ -714,7 +716,19 @@ fn card(
         );
         keys.extend(crate::catalogue::link_key(&link));
     }
-    let related_uris: Vec<String> = best(&entity, "P856", RELATED_SITES * 2)
+    // The item's one source code repository on a forge (P1324, `Repo::of_values`: spellings of
+    // one address are one value, other hosts are left aside, another forge address means none):
+    // a related link and its `repo:` key.
+    // The same best-rank reader the on-demand step uses (`packages::repo_item`), so both agree.
+    let repo = crate::lookups::packages::Repo::of_values(
+        crate::lookups::wikidata::best_values(&entity, "P1324")
+            .into_iter()
+            .take(64),
+    );
+    if let Some(repo) = &repo {
+        keys.push(repo.key().as_str().to_owned());
+    }
+    let mut related_uris: Vec<String> = best(&entity, "P856", RELATED_SITES * 2)
         .into_iter()
         .filter_map(Value::as_str)
         .filter(|u| {
@@ -724,6 +738,7 @@ fn card(
         .take(RELATED_SITES)
         .map(str::to_owned)
         .collect();
+    related_uris.extend(repo.map(|r| r.url()));
     let editions = articles.len() as f64;
     let fame = ((1.0 + editions).ln() / (1.0 + FAME_EDITIONS).ln()).min(1.0) as f32;
     let genres = best_items(&entity, "P136");
@@ -888,6 +903,52 @@ mod tests {
         assert_eq!(
             card(serde_json::json!({"commonswiki": {"site": "commonswiki", "title": "x"}})),
             None
+        );
+    }
+
+    /// The item's one source code repository on a forge (P1324, best rank, its spellings one
+    /// value) is its `repo:` key and a related link; another forge address beside it (a
+    /// repository, an organization's page), or none, gives neither, and values on other hosts
+    /// are left aside.
+    #[test]
+    fn a_source_code_repository_is_a_repo_key_and_a_related_link() {
+        let labels = Labels::new();
+        let card = |claims: Value| parse_entity(entity(claims), &labels).card.unwrap();
+        let mut outranked = claim("https://github.com/BurntSushi/other".into());
+        outranked["rank"] = "deprecated".into();
+        let one = card(serde_json::json!({"P1324": [
+            claim("https://github.com/BurntSushi/ripgrep.git".into()),
+            claim("https://github.com/burntsushi/ripgrep/".into()),
+            claim("git://github.com/BurntSushi/ripgrep.git".into()),
+            claim("https://code.example/ripgrep".into()),
+            outranked,
+        ]}));
+        assert!(
+            one.keys
+                .contains(&"repo:github.com/burntsushi/ripgrep".to_owned()),
+            "{:?}",
+            one.keys
+        );
+        assert_eq!(one.related_uris, ["https://github.com/BurntSushi/ripgrep"]);
+        let two = card(serde_json::json!({"P1324": [
+            claim("https://github.com/BurntSushi/ripgrep".into()),
+            claim("https://gitlab.com/burntsushi/ripgrep".into()),
+        ]}));
+        assert!(
+            !two.keys.iter().any(|k| k.starts_with("repo:")),
+            "{:?}",
+            two.keys
+        );
+        assert!(two.related_uris.is_empty());
+        // An organization's page beside the repository: no repository of its own.
+        let org = card(serde_json::json!({"P1324": [
+            claim("https://github.com/BurntSushi/ripgrep".into()),
+            claim("https://github.com/BurntSushi".into()),
+        ]}));
+        assert!(
+            !org.keys.iter().any(|k| k.starts_with("repo:")),
+            "{:?}",
+            org.keys
         );
     }
 

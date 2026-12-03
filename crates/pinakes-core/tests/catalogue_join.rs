@@ -1027,6 +1027,82 @@ async fn a_link_related_to_two_items_of_one_catalogue_joins_neither(pool: PgPool
     assert!(catalogue_keys(&pool, &site).await.is_empty());
 }
 
+/// A Wikidata item's source code repository (P1324, its `repo:` key and related link) relates a
+/// shared link of the repository in any spelling the key folds: the link joins the item's group,
+/// is never built from the item's card and stays read by its own source. Two items naming one
+/// repository relate it to neither.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_repository_an_item_names_as_its_source_code_joins_its_group(pool: PgPool) {
+    let ripgrep = Card {
+        source_id: "Q91665055".into(),
+        uri: "https://cs.wikipedia.org/wiki/Ripgrep".into(),
+        r#type: "SoftwareApplication".into(),
+        name: "ripgrep".into(),
+        keys: vec![
+            "wikidata:Q91665055".into(),
+            "repo:github.com/burntsushi/ripgrep".into(),
+        ],
+        related_uris: vec!["https://github.com/BurntSushi/ripgrep".into()],
+        ..Default::default()
+    };
+    import(&pool, Catalogue::Wikidata, std::slice::from_ref(&ripgrep)).await;
+    let cfg = queue_cfg();
+    for link in [
+        "https://github.com/BurntSushi/ripgrep",
+        "https://github.com/burntsushi/ripgrep.git",
+        "https://github.com/BurntSushi/ripgrep/",
+    ] {
+        let id = tagged(&pool, link).await;
+        assert_eq!(
+            join::join(&pool, &cfg, &id, None).await.unwrap(),
+            join::Outcome::Related,
+            "{link}"
+        );
+        let row = backed(&pool, &id).await;
+        assert_eq!(row.catalogue_card, None, "{link}");
+        assert!(row.due, "{link}");
+        assert_eq!(
+            catalogue_keys(&pool, &id).await,
+            ["catalogue:wikidata:Q91665055"],
+            "{link}"
+        );
+    }
+    // A link built from the item's card names the item, not the repository: no `repo:` key.
+    let article = tagged(&pool, "https://cs.wikipedia.org/wiki/Ripgrep").await;
+    assert_eq!(
+        join::join(&pool, &cfg, &article, None).await.unwrap(),
+        join::Outcome::Built
+    );
+    let built = catalogue_keys(&pool, &article).await;
+    assert!(
+        built.contains(&"wikidata:Q91665055".to_owned())
+            && !built.iter().any(|k| k.starts_with("repo:")),
+        "{built:?}"
+    );
+    // A page under the repository is not the repository.
+    let issues = tagged(&pool, "https://github.com/BurntSushi/ripgrep/issues/1").await;
+    assert_eq!(
+        join::join(&pool, &cfg, &issues, None).await.unwrap(),
+        join::Outcome::Nothing
+    );
+    // A second item naming it: the link relates to neither.
+    let mut fork = ripgrep;
+    fork.source_id = "Q1".into();
+    fork.uri = "https://en.wikipedia.org/wiki/Fork".into();
+    fork.keys = vec![
+        "wikidata:Q1".into(),
+        "repo:github.com/burntsushi/ripgrep".into(),
+    ];
+    fork.related_uris = vec![];
+    import(&pool, Catalogue::Wikidata, &[fork]).await;
+    let id = tagged(&pool, "https://github.com/burntsushi/ripgrep.git").await;
+    assert_eq!(
+        join::join(&pool, &cfg, &id, None).await.unwrap(),
+        join::Outcome::Nothing
+    );
+    assert!(catalogue_keys(&pool, &id).await.is_empty());
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_link_fetched_before_its_card_was_imported_joins_when_the_card_is_written(pool: PgPool) {
     let cfg = queue_cfg();
