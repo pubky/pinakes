@@ -1206,6 +1206,145 @@ async fn one_openalex_card_holds_a_shared_doi(pool: PgPool) {
     assert!(reindexed >= 1);
 }
 
+/// Two works that share a DOI, and an update whose file corrects the holder's DOI: the holder
+/// takes the new DOI, and the twin that gave the old one up takes it back, so a shared link of
+/// the old DOI joins the twin (not no card).
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_openalex_update_where_a_holder_whose_doi_changes_gives_the_old_doi_back(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), |_| {});
+    let w = works();
+    let original = with(&w[0], |v| v["cited_by_count"] = 900.into());
+    let twin = with(&w[0], |v| {
+        v["id"] = "https://openalex.org/W2".into();
+        v["cited_by_count"] = 60.into();
+    });
+    let first = ("2026-10-14", vec![original.clone(), twin]);
+    snapshot(snap.path(), "2026-10-14", std::slice::from_ref(&first));
+    let importer = Arc::new(
+        openalex::OpenAlex::new(Input::File(snap.path().to_owned()), "test@example.org").unwrap(),
+    );
+    run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    let old_link = "https://doi.org/10.1016/j.kint.2022.02.042";
+    let old_key = "doi:10.1016/j.kint.2022.02.042";
+    let new_key = "doi:10.5555/corrected.1";
+    let holders = |key: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT source_id FROM catalogue_card WHERE catalogue='openalex' AND $1=ANY(keys) ORDER BY source_id")
+                .bind(key)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(holders(old_key).await, ["W4225145323"]);
+    let (held_uri, _, _, _, _, _) = row(&pool, "openalex", "W4225145323").await;
+    // A newer file corrects the holder's DOI.
+    let corrected = with(&original, |v| {
+        v["doi"] = "https://doi.org/10.5555/corrected.1".into()
+    });
+    snapshot(
+        snap.path(),
+        "2026-11-14",
+        &[first, ("2026-11-01", vec![corrected])],
+    );
+    run::run_once(importer.clone(), &ctx, Run::Update, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(holders(new_key).await, ["W4225145323"]);
+    assert_eq!(
+        holders(old_key).await,
+        ["W2"],
+        "the twin takes the old DOI back"
+    );
+    let (uri, _, _, _, _, _) = row(&pool, "openalex", "W2").await;
+    assert_eq!(uri, held_uri);
+    let joined = join::find(&pool, &["openalex"], old_link)
+        .await
+        .unwrap()
+        .card
+        .map(|c| c.source_id);
+    assert_eq!(joined.as_deref(), Some("W2"));
+}
+
+/// An update cut off after it wrote over a holder whose DOI changed, before its DOI pass, saved
+/// with that write that its pass must look at every DOI: taken up, it reads the holder with the
+/// new DOI only, and still gives the old one back to the twin.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_openalex_update_cut_off_after_a_holder_changed_its_doi_gives_the_old_doi_back(
+    pool: PgPool,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let snap = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), |_| {});
+    let w = works();
+    let original = with(&w[0], |v| v["cited_by_count"] = 900.into());
+    let twin = with(&w[0], |v| {
+        v["id"] = "https://openalex.org/W2".into();
+        v["cited_by_count"] = 60.into();
+    });
+    let first = ("2026-10-14", vec![original.clone(), twin]);
+    snapshot(snap.path(), "2026-10-14", std::slice::from_ref(&first));
+    let importer = Arc::new(
+        openalex::OpenAlex::new(Input::File(snap.path().to_owned()), "test@example.org").unwrap(),
+    );
+    run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    let old_key = "doi:10.1016/j.kint.2022.02.042";
+    let holders = |key: &'static str| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT source_id FROM catalogue_card WHERE catalogue='openalex' AND $1=ANY(keys) ORDER BY source_id")
+                .bind(key)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(holders(old_key).await, ["W4225145323"]);
+    // The DOI pass fails once: the update is cut off after it wrote the holder.
+    sqlx::query("CREATE FUNCTION test_cut_doi_pass() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.details ? 'shared_doi' AND NOT NEW.details ? 'shared_doi' THEN RAISE EXCEPTION 'cut off'; END IF; RETURN NEW; END $$")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TRIGGER test_cut_doi_pass BEFORE UPDATE ON catalogue_card FOR EACH ROW EXECUTE FUNCTION test_cut_doi_pass()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let corrected = with(&original, |v| {
+        v["doi"] = "https://doi.org/10.5555/corrected.1".into()
+    });
+    snapshot(
+        snap.path(),
+        "2026-11-14",
+        &[first, ("2026-11-01", vec![corrected])],
+    );
+    assert!(run::run_once(importer.clone(), &ctx, Run::Update, |_| {})
+        .await
+        .is_err());
+    assert_eq!(holders("doi:10.5555/corrected.1").await, ["W4225145323"]);
+    assert!(holders(old_key).await.is_empty(), "cut off before the pass");
+    sqlx::query("DROP TRIGGER test_cut_doi_pass ON catalogue_card")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Taken up.
+    let (state, _) = run::run_once(importer.clone(), &ctx, Run::Update, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(state.run, None);
+    assert_eq!(
+        holders(old_key).await,
+        ["W2"],
+        "the twin takes the old DOI back"
+    );
+}
+
 /// An update cut off between its removals and the DOI pass (the holder of a shared DOI removed,
 /// the twin not yet given the DOI back) ends, when it is taken up, with a pass over every card's
 /// DOIs: the twin takes the DOI back though the files read again name neither work.
