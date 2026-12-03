@@ -191,7 +191,7 @@ pub fn site(uri: &str, doc_site: Option<&str>, host: Option<&str>) -> Option<Str
 /// frequent first, ties by text), by the order [`site`] follows for a card: the service its
 /// links are on, the source that reads them, that name, the also-on sources' name, the host
 /// without `www.`. The same set always gives the same name.
-pub fn host_site<'a>(host: &str, uris: &[&'a str], doc_site: Option<&str>) -> String {
+pub fn host_site(host: &str, uris: &[&str], doc_site: Option<&str>) -> String {
     uris.iter()
         .find_map(|u| service_site(u))
         .or_else(|| uris.iter().find_map(|u| source_site(u)).map(Into::into))
