@@ -1,9 +1,9 @@
 # `wikipedia`: the other editions of a Wikipedia article
 
 This source runs on Wikipedia articles. It asks the article's own Wikipedia for its Wikidata item,
-then lists the item's articles in other languages and its entries in other encyclopedias as
-[also on](../api.md#also-on) links, with the Q-id as the key. Titles are never matched across
-languages.
+then lists the item's articles in other languages, its entries in other encyclopedias, its
+Wikidata page and its official website as [also on](../api.md#also-on) links, with the Q-id as
+the key. Titles are never matched across languages.
 
 | | |
 | --- | --- |
@@ -14,12 +14,14 @@ languages.
 | Rate | 200 requests a minute on each `*.wikipedia.org` host and on `www.wikidata.org` |
 | Rows live | 30 days; rows expire after 60 |
 | Keys | `wikidata:Q…` |
-| Links | The item's Wikipedia articles in other languages and its encyclopedia entries, exact (keyed by the Q-id) |
+| Links | The item's Wikipedia articles in other languages, its encyclopedia entries and its Wikidata page, exact (keyed by the Q-id); its official website (`P856`), with no key |
 | Facts | None |
 | Switch | `[also_on.sources.wikipedia] enabled`, on by default |
 
 The article's card itself (its title, first paragraph and image) comes from its Wikipedia's REST
-summary, not from this source.
+summary, and its type, point and facts from the same Wikidata item
+([Wikipedia cards](../api.md#wikipedia-and-musicbrainz-cards)), not from this source: they stay
+when the source is off.
 
 ## What it does
 
@@ -33,6 +35,9 @@ summary, not from this source.
    - the item's entries in other encyclopedias: Britannica, Stanford Encyclopedia of Philosophy,
      Internet Encyclopedia of Philosophy, Scholarpedia and Namuwiki (the properties are listed on
      the `wikidata_item` page);
+   - the item's Wikidata page, `https://www.wikidata.org/wiki/{Q-id}`, as `Wikidata`;
+   - the item's official website (`P856`) as `Official website`: its one value at the best rank
+     (a deprecated one never counts), an `http` or `https` link; two at the best rank give none;
    - the item's Wikipedia articles in every other language, as `Wikipedia ({lang})`. Major
      languages come first (`en`, `de`, `fr`, `es`, `it`, `ja`, `ru`, `pt`, `zh`, …), then the rest
      by language code. The article's own language is left out.
@@ -41,9 +46,12 @@ An article its Wikipedia doesn't have, or one without a Wikidata item, gives not
 
 ## Keys, links and facts
 
-Every link is exact and keyed by the Q-id, so a tagged link that is one of them joins the
-article's group. A card keeps at most `limits.also_on_links_per_source` links from one source
-(32 by default): the encyclopedias first, then the languages in the order above.
+Every link but the official website is exact and keyed by the Q-id, so a tagged link that is one
+of them joins the article's group. The official website has no key: a website is not the thing
+(a race's site is often its organizer's, shared by its other races), so it joins nothing. A card
+keeps at most `limits.also_on_links_per_source` links from one source (32 by default): the
+encyclopedias first, then the Wikidata page and the official website, then the languages in the
+order above.
 
 Unlike `wikidata_item`, this source lists no music-service pages.
 

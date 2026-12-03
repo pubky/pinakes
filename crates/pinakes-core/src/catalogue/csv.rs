@@ -2,12 +2,14 @@
 //! quotes may hold commas, line breaks and `""` for one quote), streaming and bounded: each field
 //! keeps at most its cap of bytes and the rest is skipped as it is read, so a record holding a
 //! megabyte README takes no more memory than the caps, and a record has at most [`FIELDS_CAP`]
-//! fields. A malformed file is read on as well as it can be (a stray quote is kept as text);
+//! fields (or the reader's own number, [`Reader::fields`]). A malformed file is read on as well as it can be (a stray quote is kept as text);
 //! nothing here panics on any input.
 use std::io::{self, BufRead};
 
-/// The most fields one record keeps; the rest of a longer record is skipped.
+/// The most fields one record keeps by default; the rest of a longer record is skipped.
 pub const FIELDS_CAP: usize = 64;
+/// The most fields a reader may be set to keep ([`Reader::fields`]).
+pub const FIELDS_MAX: usize = 1024;
 
 /// One record: its fields, each at most the reader's cap of bytes (cut at a character boundary
 /// when read as text).
@@ -42,6 +44,8 @@ pub struct Reader<R> {
     inner: R,
     caps: Vec<usize>,
     default_cap: usize,
+    /// The most fields a record keeps.
+    fields_cap: usize,
     /// Records read.
     pub records: u64,
 }
@@ -51,8 +55,14 @@ impl<R: BufRead> Reader<R> {
             inner,
             caps: Vec::new(),
             default_cap,
+            fields_cap: FIELDS_CAP,
             records: 0,
         }
+    }
+    /// The most fields a record keeps (a file of many columns, as GLEIF's 338), at most
+    /// [`FIELDS_MAX`]; [`FIELDS_CAP`] by default.
+    pub fn fields(&mut self, n: usize) {
+        self.fields_cap = n.clamp(1, FIELDS_MAX);
     }
     /// The cap of each field by its place (a field not listed takes the default).
     pub fn caps(&mut self, caps: Vec<usize>) {
@@ -65,8 +75,10 @@ impl<R: BufRead> Reader<R> {
             inner,
             caps,
             default_cap,
+            fields_cap,
             records,
         } = self;
+        let fields_cap = *fields_cap;
         let cap_of = |i: usize| caps.get(i).copied().unwrap_or(*default_cap);
         record.fields.clear();
         record.cut = false;
@@ -89,7 +101,7 @@ impl<R: BufRead> Reader<R> {
                 if !any {
                     return Ok(false);
                 }
-                push(record, &mut field);
+                push(record, &mut field, fields_cap);
                 *records += 1;
                 return Ok(true);
             }
@@ -123,7 +135,7 @@ impl<R: BufRead> Reader<R> {
                         field_quoted = true;
                     }
                     b',' => {
-                        push(record, &mut field);
+                        push(record, &mut field, fields_cap);
                         cap = cap_of(record.fields.len());
                         started = false;
                         field_quoted = false;
@@ -133,7 +145,7 @@ impl<R: BufRead> Reader<R> {
                         if !field_quoted && field.last() == Some(&b'\r') {
                             field.pop();
                         }
-                        push(record, &mut field);
+                        push(record, &mut field, fields_cap);
                         done = true;
                         break;
                     }
@@ -154,10 +166,10 @@ impl<R: BufRead> Reader<R> {
         }
     }
 }
-/// A field into its record, past [`FIELDS_CAP`] only marking it cut.
-fn push(record: &mut Record, field: &mut Vec<u8>) {
+/// A field into its record, past `cap` fields only marking it cut.
+fn push(record: &mut Record, field: &mut Vec<u8>, cap: usize) {
     let field = std::mem::take(field);
-    if record.fields.len() < FIELDS_CAP {
+    if record.fields.len() < cap {
         record.fields.push(field);
     } else {
         record.cut = true;
@@ -238,6 +250,17 @@ mod tests {
         assert!(reader.next_record(&mut record).unwrap());
         assert_eq!(record.len(), FIELDS_CAP);
         assert!(record.cut);
+        // A reader set to more keeps more, up to its own number and never past FIELDS_MAX.
+        let mut reader = Reader::new(&text[..], 4);
+        reader.fields(338);
+        assert!(reader.next_record(&mut record).unwrap());
+        assert_eq!(record.len(), 338);
+        assert!(record.cut);
+        let text = vec![b','; 5000];
+        let mut reader = Reader::new(&text[..], 4);
+        reader.fields(usize::MAX);
+        assert!(reader.next_record(&mut record).unwrap());
+        assert_eq!(record.len(), FIELDS_MAX);
     }
 
     #[test]

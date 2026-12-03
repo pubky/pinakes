@@ -102,3 +102,8 @@ enabled = true
 # Whole: every crate, F-Droid app and Flathub application, about 400,000 cards and 0.5 GB of
 # database, about 0.6 GB of files a day (estimates).
 enabled = true
+
+[catalogues.gleif]
+# Whole: every legal entity with a LEI, about 3.5 million cards and 9 GB of database; 0.6 GB of
+# files a month and a few MB three times a day (estimates from a third of the file).
+enabled = true

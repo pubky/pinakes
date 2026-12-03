@@ -510,6 +510,12 @@ pub struct ResourceMeta {
     #[serde(skip)]
     #[schema(ignore)]
     pub shape_only: bool,
+    /// A Wikipedia article's card whose Wikidata item (or the labels of its facts) this reading
+    /// did not read (`wikipedia::apply_item`): it keeps what the stored card took from its item
+    /// ([`Self::keep_enriched`]). Never stored.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub unread_item: bool,
     /// When the card changes by itself (an incident expires, an auction ends): its next fetch
     /// comes no later (`queue::refresh_by`). Never stored.
     #[serde(skip)]
@@ -843,6 +849,9 @@ impl ResourceMeta {
         }
         let mut kept = self.clone();
         let mut took = false;
+        if std::mem::take(&mut kept.unread_item) {
+            took |= kept.keep_item(stored);
+        }
         for field in std::mem::take(&mut kept.unread_enriched) {
             // A value an also-on source wrote from its facts (`also_on::Source::fill_card`) is
             // that source's: its facts keep it or not, never a reading that left the field unread.
@@ -877,7 +886,43 @@ impl ResourceMeta {
             self.fetched_at = fetched_at;
             self.refresh_by = refresh_by;
             self.unread_enriched.clear();
+            self.unread_item = false;
         }
+    }
+    /// What a Wikipedia article's stored card took from its Wikidata item and this reading,
+    /// which did not read it ([`Self::unread_item`]), lacks. A reading without the item (the
+    /// summary's `Article`) takes the stored card's type, point and facts
+    /// (`wikipedia::FACTS`); one that read the item but not the labels its facts name keeps its
+    /// own type, point and dates, and takes only the stored facts that name items on a card of
+    /// its own type (`wikipedia::item_facts`). Only from a stored card of the same article
+    /// (`source` `wikipedia`). Whether it took any.
+    fn keep_item(&mut self, stored: &ResourceMeta) -> bool {
+        if self.source != "wikipedia" || stored.source != "wikipedia" || self.url != stored.url {
+            return false;
+        }
+        let mut took = false;
+        let names = if self.type_name == "Article" {
+            if stored.type_name != "Article" {
+                self.type_name = stored.type_name.clone();
+                self.type_path = stored.type_path.clone();
+                took = true;
+            }
+            if self.location.is_none() && stored.location.is_some() {
+                self.location = stored.location.clone();
+                self.location_source = stored.location_source.clone();
+                took = true;
+            }
+            crate::wikipedia::FACTS.to_vec()
+        } else {
+            crate::wikipedia::item_facts(&self.type_name)
+        };
+        for name in names {
+            if let (None, Some(value)) = (self.attributes.get(name), stored.attributes.get(name)) {
+                self.attributes.insert(name.to_owned(), value.clone());
+                took = true;
+            }
+        }
+        took
     }
 }
 /// Cut `s` to at most `max` bytes, at a character boundary, and drop its NUL characters:

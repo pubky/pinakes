@@ -170,7 +170,7 @@ A catalogue is on when both `catalogues.enabled` and its own `enabled` are true
 | --- | --- | --- |
 | `catalogues.enabled` | `true` | All catalogues. Off, Pinakes indexes only referenced links. |
 | `catalogues.dir` | `"catalogues"` | Downloads and temporary files of imports, one directory per catalogue (`catalogues/wikidata`), relative to the working directory. The container image sets `/var/lib/pinakes/catalogues`. |
-| `catalogues.<name>.enabled` | `true` | One catalogue: `wikidata`, `musicbrainz`, `osm`, `openalex`, `podcastindex`, `tranco` or `software`. |
+| `catalogues.<name>.enabled` | `true` | One catalogue: `wikidata`, `musicbrainz`, `osm`, `openalex`, `podcastindex`, `tranco`, `software` or `gleif`. |
 | `catalogues.wikidata.limit`, `catalogues.musicbrainz.limit` | none | Import at most this many items, for a small instance. None imports all. Wikidata reads its dump as a stream up to the limit instead of downloading it, and its updates add new items only below the limit ([a part of Wikidata](sources/wikidata_catalogue.md#a-part-of-wikidata)). |
 | `catalogues.osm.region` | `"planet"` | `planet`, or a region of Geofabrik's OpenStreetMap extracts by its path (`europe/switzerland`). A change makes the next update a full import of the new region. |
 | `catalogues.openalex.min_citations` | `50` | Import works cited more than this many times, 0–1000000. |
@@ -209,8 +209,8 @@ resolver limits apply to pubky and to each card route.
 | `resolver_requests_per_second` | `2.0` | 0.001–100 | Jobs per second per pubky or card resolver. |
 | `resolver_ttl_secs` | `86400` | 3600–31536000 | Refresh time of an official card (seconds), and how long the web and card resolvers ask their discovery answers to be kept. Other cards refresh by [tier](#refresh-tiers). |
 | `pkarr_relay_timeout_ms` | `4000` | 100–7000 | How long one PKARR relay may take to answer (milliseconds), from when its request is sent ([Pubky](#pubky)). |
-| `music_enrichment_timeout_ms` | `8000` | 100–13000 | How long a MusicBrainz card's enrichment may take, within the card's own read (milliseconds). Past it, the card keeps its stored image and description. |
-| `music_enrichment_retry_secs` | `3600` | 60–604800 | The earliest a MusicBrainz card whose enrichment, or a Wikidata item's card whose Commons image, failed for a while is read again (seconds). It waits at least twice as long as since its last reading, up to its own refresh time. |
+| `music_enrichment_timeout_ms` | `8000` | 100–13000 | How long a MusicBrainz card's enrichment, or a Wikipedia article card's read of its Wikidata item, may take, within the card's own read (milliseconds). Past it, a MusicBrainz card keeps its stored image and description, and an article's card the type, point and facts its stored card took from the item. |
+| `music_enrichment_retry_secs` | `3600` | 60–604800 | The earliest a MusicBrainz card whose enrichment, a Wikidata item's card whose Commons image, or a Wikipedia article's card whose Wikidata item failed for a while is read again (seconds). It waits at least twice as long as since its last reading, up to its own refresh time. |
 | `music_image_width` | `640` | 20–4096 | Width of the Commons thumbnail an enriched card or a Wikidata item's card asks for (pixels). Commons serves the next of its standard sizes (960 for 640). |
 | `podcast_items` | `2000` | 1–10000 | Podcast feed items read for a show's or an episode's card. A show's episode list looks at a feed's first 2000 items at most (fewer on a feed's own card when this is lower) and keeps the newest 1000. |
 
@@ -1814,13 +1814,13 @@ takes no turn.
 ## Catalogues
 
 A catalogue card is one item of an open catalogue, stored in `catalogue_card`. The catalogues are
-`wikidata`, `musicbrainz`, `osm`, `openalex`, `podcastindex`, `tranco` and `software` (crates.io,
-F-Droid and Flathub). An importer is the only writer of a catalogue's cards; they don't go
+`wikidata`, `musicbrainz`, `osm`, `openalex`, `podcastindex`, `tranco`, `software` (crates.io,
+F-Droid and Flathub) and `gleif`. An importer is the only writer of a catalogue's cards; they don't go
 through the fetch queue, the refresh tiers or the change journal. Each catalogue has its page:
 [`musicbrainz`](sources/musicbrainz_catalogue.md), [`osm`](sources/osm_catalogue.md),
 [`wikidata`](sources/wikidata_catalogue.md), [`openalex`](sources/openalex_catalogue.md),
-[`podcastindex`](sources/podcastindex_catalogue.md), [`software`](sources/software_catalogue.md)
-and [`tranco`](sources/tranco_catalogue.md). Catalogues are
+[`podcastindex`](sources/podcastindex_catalogue.md), [`software`](sources/software_catalogue.md),
+[`tranco`](sources/tranco_catalogue.md) and [`gleif`](sources/gleif_catalogue.md). Catalogues are
 on by default, so a daemon whose configuration has no `[catalogues]` section runs their importers:
 with `http.contact` set and the disk they need, the Wikidata importer downloads its 104 GB dump;
 without a contact they ask nothing, and `catalogue status` says they wait for one. Set
@@ -2019,6 +2019,7 @@ registry for `software`):
 | `podcastindex` | The database archive (`.tgz`, a file or a URL), or the unpacked `podcastindex_feeds.db` |
 | `software` | `REGISTRY=FILE\|URL`, once per registry replaced: `crates.io=` the dump, `f-droid=` its `entry.json` (the index next to it), `flathub=` the AppStream `.xml.gz` |
 | `tranco` | A list file (`rank,site` lines) |
+| `gleif` | A directory holding `lei2.csv` (or `lei2.csv.zip`) and, if present, `rr` and the mapping files `bic`, `isin`, `mic`, `oc`, `qcc` (`.csv`, `.csv.zip` or `.zip`); with `--update`, its `lei2` and `rr` are delta files. A local directory only |
 
 A `--from` URL is read over `https` (`http` only on a loopback address); one with a user name, a
 password or a query is refused, and the error does not repeat it. `osm` takes a local file only.
@@ -2051,7 +2052,7 @@ against a small real sample read from the real source:
 | `musicbrainz` | The first megabytes of each file of the two newest dumps (160 MiB in all) | `--import-only` (the newest dump, no update), `--bytes ENTITY=N` (a file's bytes) |
 | `wikidata` | The first records of the newest dump, then the real recent changes | `--limit N` (cards, default 20,000), `--window MINUTES` (the update's, default 20), `--report FILE` |
 | `osm` | A Geofabrik extract a few days old, then the region's change files since | `--region R` (default `europe/liechtenstein`), `--pbf FILE`, `--days N` (default 3), `--port N` (default 18492), `--max-mb N` (one download's most, default 300) |
-| `openalex`, `podcastindex`, `software`, `tranco` | At most about 300 MB of each source; Tranco at most 50 homepages | |
+| `openalex`, `podcastindex`, `software`, `tranco`, `gleif` | At most about 300 MB of each source; Tranco at most 50 homepages; GLEIF the first 150 MB of the level 1 archive, the relationship and mapping files, and the day's delta files | |
 
 Each creates a throwaway database, imports the sample with `pinakesd catalogue import`, checks the
 cards (counts, keys, labels, canonical links), starts a daemon on a private port to check that
@@ -2105,6 +2106,7 @@ publication rhythm allows (`pinakes_catalogue_max_update_lag_seconds`, fixed per
 | `osm` | Daily change files | 2 days |
 | `tranco` | A daily list | 2 days |
 | `software` | Daily registry files | 2 days |
+| `gleif` | Three copies a day, with delta files | 2 days |
 | `musicbrainz` | Dumps twice a week | 5 days |
 | `podcastindex` | A weekly database | 9 days |
 | `openalex` | A quarterly snapshot | 100 days |
