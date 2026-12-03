@@ -1303,21 +1303,25 @@ pub fn wiki_value(uri: &str, v: &Value) -> Result<ResourceMeta> {
         doc.aliases
             .push(format!("https://www.wikidata.org/entity/{qid}"));
     }
-    if let Some(site) = claim(entity, "P856").and_then(Value::as_str) {
+    if let Some(site) = website(entity) {
         doc.aliases.push(site.into());
     }
     // The image (`P18`) is shown only once Commons says the file is free ([`credit_image`]).
     Ok(doc)
 }
-/// The value of `entity`'s claim for property `p` that names something (the official website,
-/// an alias of the card): its one best-rank value (`hubs::wikidata::single`); none when it has
-/// several, which would be a guess.
-fn claim<'a>(entity: &'a Value, p: &str) -> Option<&'a Value> {
+/// The entity's official website (P856, an alias of the card), as written: its one best-rank
+/// value that is an `http` or `https` link with a host (`hubs::wikidata::single`: a value that
+/// is none is left out first); none when it has several, which would be a guess.
+fn website(entity: &Value) -> Option<&str> {
+    let web = |v: &&str| {
+        url::Url::parse(v)
+            .is_ok_and(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+    };
     crate::hubs::wikidata::single(
-        crate::hubs::wikidata::best(&entity["claims"][p])
+        crate::hubs::wikidata::best(&entity["claims"]["P856"])
             .into_iter()
-            .filter_map(|s| s.pointer("/datavalue/value")),
-        |_| true,
+            .filter_map(|s| s.pointer("/datavalue/value")?.as_str()),
+        web,
     )
 }
 /// What a claim the card shows or is typed by (an image, a place, a date) reads as: the first of
@@ -1533,6 +1537,25 @@ mod tests {
         assert_eq!(
             doc.aliases,
             ["https://www.wikidata.org/entity/Q9", "https://b.example"]
+        );
+        // A website that is no web link is left out first: alone it is no alias, beside a valid
+        // one it leaves that one.
+        let lone = item(
+            "Q11",
+            "Org",
+            two("P856", json!("example.org"), json!("example.org")),
+        );
+        let doc = wiki_value("https://www.wikidata.org/wiki/Q11", &lone).unwrap();
+        assert_eq!(doc.aliases, ["https://www.wikidata.org/entity/Q11"]);
+        let beside = item(
+            "Q12",
+            "Org",
+            two("P856", json!("example.org"), json!("https://a.example")),
+        );
+        let doc = wiki_value("https://www.wikidata.org/wiki/Q12", &beside).unwrap();
+        assert_eq!(
+            doc.aliases,
+            ["https://www.wikidata.org/entity/Q12", "https://a.example"]
         );
         // Ties of what is shown keep their first value: the image, the place, the date.
         let images = item(

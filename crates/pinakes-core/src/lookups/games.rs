@@ -410,10 +410,9 @@ pub mod also_on {
     /// Whether `value` is the item's only best-rank value of `pid`: an item with two appids is not
     /// one Steam page's.
     fn only_value(item: &Value, pid: &str, value: &str) -> bool {
-        let mut values = items::best_values(item, pid);
-        values.sort_unstable();
-        values.dedup();
-        values == [value]
+        crate::hubs::wikidata::only(items::best_values(item, pid), value, |v| {
+            items::accepts(items::GAME, pid, v)
+        })
     }
 
     /// A game on a store: the one Wikidata item carrying that store's ID (read back and

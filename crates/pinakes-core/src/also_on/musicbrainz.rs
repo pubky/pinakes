@@ -224,7 +224,7 @@ async fn album_item_links(cx: &Context, group: &musicbrainz::Entity) -> Result<V
     let Some(item) = items.iter().find(|i| &i.qid == qid) else {
         return Ok(vec![]);
     };
-    if !matches!(item.id("P436"), [mbid] if *mbid == group.mbid) {
+    if !wikidata::only_value(item, "P436", &group.mbid, crate::links::is_mbid) {
         return Ok(vec![]);
     }
     Ok(item_links(item, Level::Album))
