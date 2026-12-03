@@ -83,6 +83,7 @@ updates run each time homepages fall due.
 | `name`, `description` | The page's name (its title or its own metadata) and description, as the web route reads them |
 | `fame` | `1 - ln(rank) / ln(1000001)` at the time of the read |
 | `details` | `rank` |
+| `ids` | None: the list names only the site, which is the card's link |
 
 ## Keys and groups
 

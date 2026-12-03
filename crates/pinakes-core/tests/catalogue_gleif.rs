@@ -73,9 +73,11 @@ async fn versions(pool: &PgPool) -> HashMap<String, String> {
     .into_iter()
     .collect()
 }
+/// A stored card: its link, name, keys, details with its identifiers (`ids`) beside them under
+/// `ids` (details themselves hold none), and fame.
 async fn card(pool: &PgPool, lei: &str) -> Option<(String, String, Vec<String>, Value, f32)> {
     sqlx::query_as(
-        "SELECT uri,name,keys,details,fame FROM catalogue_card WHERE catalogue='gleif' AND source_id=$1",
+        "SELECT uri,name,keys,CASE WHEN details ? 'ids' THEN details ELSE details || jsonb_build_object('ids', ids) END,fame FROM catalogue_card WHERE catalogue='gleif' AND source_id=$1",
     )
     .bind(lei)
     .fetch_optional(pool)
@@ -144,7 +146,18 @@ async fn gleif_imports_and_updates_from_delta_files(pool: PgPool) {
     let ids = &details["ids"];
     assert_eq!(ids["registration_authority_id"], json!(["RA000189"]));
     assert_eq!(ids["bic"].as_array().unwrap().len(), 18);
-    assert_eq!(ids["isin"].as_array().unwrap().len(), gleif::VALUES_CAP);
+    assert_eq!(
+        ids["isin"].as_array().unwrap().len(),
+        pinakes_core::catalogue::ID_VALUES_CAP
+    );
+    // They are the card's `ids`, no longer part of its details.
+    let in_details: bool = sqlx::query_scalar(
+        "SELECT bool_or(details ? 'ids') FROM catalogue_card WHERE catalogue='gleif'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!in_details);
     assert_eq!(details["isin_count"], 120);
     assert_eq!(ids["mic"].as_array().unwrap().len(), 2);
     assert_eq!(ids["opencorporates_id"], json!(["fr/304187701"]));
