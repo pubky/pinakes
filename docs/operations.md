@@ -1770,9 +1770,11 @@ The index is derived data, rebuilt from the database when it is missing.
   build reads the whole database in one read-only snapshot (`REPEATABLE READ`), held for as long as
   the build runs (minutes at catalogue size), and vacuum keeps every row version that snapshot can
   see until it ends: start a rebuild when the write load is low. A
-  build that fails is retried every minute; meanwhile the rows of finished transactions in both
-  queues are deleted (the next build reads everything), and a failed build leaves no partial
-  generation.
+  build that fails is retried every minute, and leaves no partial generation; it also removes
+  `CURRENT`, so the next try builds too, and the rows of finished transactions in both queues are
+  deleted (that build reads everything). An open that fails while `CURRENT` names a usable
+  generation (the database could not be read, the generation's lock is held) is retried every
+  minute too, and keeps both queues: the generation it opens applies them.
 - **Rebuild.** `pinakesd --config <path> reindex`, with the daemon stopped (it takes the instance
   lock), builds the index from the database into a new generation, prints its progress, switches
   to it and removes the old one. Use it after restoring a database from a backup, or to compact the

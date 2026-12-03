@@ -633,6 +633,95 @@ async fn a_closed_index_keeps_the_queue_short_and_no_partial_generation(pool: Pg
     let _ = std::fs::remove_dir_all(dir.parent().unwrap());
 }
 
+/// An open that fails while `CURRENT` still names a usable generation (another writer holds its
+/// lock) keeps both queues: the next try opens that generation again and applies what was queued
+/// before, here a tag written while no daemon ran.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_open_that_fails_on_a_kept_generation_keeps_the_queues(pool: PgPool) {
+    let aurora = card(&pool, 1, "Aurora", "A page.", "sky", 1).await;
+    let (dir, _scratch) = scratch("kept");
+    let passed = prometheus::IntGauge::new("passed", "test").unwrap();
+    let opened = prometheus::IntGauge::new("opened", "test").unwrap();
+    let built = SearchIndex::on_disk(&dir);
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(built.clone().run(
+        pool.clone(),
+        Duration::from_millis(100),
+        passed.clone(),
+        opened.clone(),
+        shutdown,
+    ));
+    within(|| async { built.is_open() }).await;
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    drop(built);
+    let generation = std::fs::read_to_string(dir.join("CURRENT")).unwrap();
+
+    // Written while no daemon runs: a tag, and a catalogue card's change.
+    tag(&pool, &aurora, "fresh", 7).await;
+    sqlx::query("INSERT INTO search_index_catalogue_queue(card_id) VALUES (1)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let queued = || async {
+        sqlx::query_as::<_, (i64, i64)>("SELECT (SELECT count(*) FROM search_index_queue),(SELECT count(*) FROM search_index_catalogue_queue)")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = queued().await;
+    assert!(before.0 > 0 && before.1 > 0, "{before:?}");
+
+    // Another writer holds the generation's lock (once the stopped daemon's writer has let it
+    // go): every open fails until it lets go.
+    let held = tantivy::Index::open_in_dir(dir.join(generation.trim())).unwrap();
+    let mut writer = None;
+    within(|| {
+        writer = writer.take().or_else(|| {
+            held.writer_with_num_threads::<tantivy::TantivyDocument>(1, 15_000_000)
+                .ok()
+        });
+        let taken = writer.is_some();
+        async move { taken }
+    })
+    .await;
+    let index = SearchIndex::on_disk_with_retry(&dir, Duration::from_millis(100));
+    let opened = prometheus::IntGauge::new("opened", "test").unwrap();
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(index.clone().run(
+        pool.clone(),
+        Duration::from_millis(100),
+        passed.clone(),
+        opened.clone(),
+        shutdown,
+    ));
+    // Several tries fail meanwhile.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(!index.is_open());
+    assert_eq!(queued().await, before, "the queues are kept while closed");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("CURRENT")).unwrap(),
+        generation,
+        "the generation is kept"
+    );
+
+    drop(writer);
+    within(|| async { index.is_open() }).await;
+    assert_eq!(
+        std::fs::read_to_string(dir.join("CURRENT")).unwrap(),
+        generation,
+        "opened, not rebuilt"
+    );
+    within(|| async {
+        found(&index, &pool, query("aurora", &["fresh"])).await == std::slice::from_ref(&aurora)
+    })
+    .await;
+    within(|| async { queued().await == (0, 0) }).await;
+    stop.send(true).unwrap();
+    task.await.unwrap();
+    let _ = std::fs::remove_dir_all(dir.parent().unwrap());
+}
+
 /// The daemon's pass drains the queue batch after batch (two rows a batch here), deleting what it
 /// read: every card written meanwhile is found, and the queue ends empty.
 #[sqlx::test(migrations = "../../migrations")]
