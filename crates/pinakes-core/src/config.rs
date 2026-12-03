@@ -203,8 +203,8 @@ const HOST_RATES: &[&str] = &["limits", "host_rates"];
 pub const NEXUS_AUTHORIZATION: &str = "PINAKES_NEXUS_AUTHORIZATION";
 /// Secrets read from a variable of their own (`PINAKES_NAME`, one underscore), as the sources
 /// name them: a source's own section's (`also_on::OwnSection::VARIABLES`) and an official
-/// source's token (`sources::Source::token_variable`). A build that has no such setting ignores
-/// the variable, where a `PINAKES__SECTION__KEY` it does not know stops it.
+/// source's token (`sources::Credentials::token_variable`). A build that has no such setting
+/// ignores the variable, where a `PINAKES__SECTION__KEY` it does not know stops it.
 fn named_variables() -> Vec<(&'static str, Vec<&'static str>, Named)> {
     let sections = crate::also_on::sections().flat_map(|s| {
         s.variables
@@ -213,13 +213,13 @@ fn named_variables() -> Vec<(&'static str, Vec<&'static str>, Named)> {
     });
     let tokens = crate::sources::REGISTRY.iter().filter_map(|s| {
         Some((
-            s.token_variable()?,
+            s.credentials()?.token_variable?,
             vec!["sources", s.name(), "token"],
             Named::Fills,
         ))
     });
     let app_keys = crate::also_on::registered().iter().filter_map(|s| {
-        let (key, secret) = s.app_key_variables()?;
+        let (key, secret) = s.credentials()?.app_key_variables?;
         Some([(key, "key"), (secret, "secret")].map(|(variable, field)| {
             (
                 variable,
@@ -1323,16 +1323,18 @@ impl Config {
             if let Some(token) = options.token.as_deref().filter(|t| !t.is_empty()) {
                 let takes = crate::also_on::registered()
                     .iter()
-                    .any(|s| s.id() == id && s.takes_token());
+                    .any(|s| s.id() == id && s.credentials().is_some_and(|c| c.token));
                 if !takes || token.len() > 256 || !token.bytes().all(|b| b.is_ascii_graphic()) {
                     bail!("also_on.sources.{id}.token must be at most 256 printable characters, for a source that takes one");
                 }
             }
             for (field, value) in [("key", &options.key), ("secret", &options.secret)] {
                 if let Some(value) = value.as_deref().filter(|v| !v.is_empty()) {
-                    let takes = crate::also_on::registered()
-                        .iter()
-                        .any(|s| s.id() == id && s.app_key_variables().is_some());
+                    let takes = crate::also_on::registered().iter().any(|s| {
+                        s.id() == id
+                            && s.credentials()
+                                .is_some_and(|c| c.app_key_variables.is_some())
+                    });
                     // Printable and without a comma: they go into one header.
                     if !takes
                         || value.len() > 256
@@ -1443,7 +1445,7 @@ impl Config {
         // source whose values they may hold allows them kept (TMDB: six months, from a read up to
         // 60 days old), while it is ready.
         for source in crate::also_on::registered() {
-            if let Some(cap) = source.retention_days_cap() {
+            if let Some(cap) = source.terms().and_then(|t| t.retention_days_cap) {
                 if source.ready(self) && self.refresh.retention_days > cap {
                     let named: Vec<String> = source
                         .section()
@@ -1914,14 +1916,16 @@ mod tests {
     fn a_token_variable_fills_what_the_file_leaves_unset() {
         // Whichever registered source has one.
         let Some(source) = crate::test_support::needs_one(
-            crate::sources::REGISTRY
-                .iter()
-                .find(|s| s.takes_token() && s.token_variable().is_some()),
+            crate::sources::REGISTRY.iter().find(|s| {
+                s.credentials()
+                    .is_some_and(|c| c.token && c.token_variable.is_some())
+            }),
             "an official source with a token variable",
         ) else {
             return;
         };
-        let (name, variable) = (source.name(), source.token_variable().unwrap());
+        let variable = source.credentials().and_then(|c| c.token_variable).unwrap();
+        let name = source.name();
         let vars = |token: &str| vec![(variable.to_owned(), token.to_owned())];
         let mut value = Config::defaults().unwrap();
         apply_named_env(&mut value, vars("from-env")).unwrap();
@@ -2082,7 +2086,7 @@ mod tests {
         names.extend(
             crate::sources::REGISTRY
                 .iter()
-                .filter(|s| s.takes_key())
+                .filter(|s| s.credentials().is_some_and(|c| c.key))
                 .map(|s| format!("PINAKES__SOURCES__{}__KEY", s.name().to_uppercase())),
         );
         assert!(names.len() >= 10, "{names:?}");

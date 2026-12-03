@@ -371,8 +371,13 @@ impl Source for StackExchange {
             }],
         })
     }
-    fn takes_key(&self) -> bool {
-        true
+    fn credentials(&self) -> Option<super::Credentials> {
+        Some(super::Credentials {
+            key: true,
+            // The keyed quota, as its average rate.
+            keyed_budgets: Some(&[("api.stackexchange.com", KEYED_QUOTA / 86_400.0)]),
+            ..Default::default()
+        })
     }
     /// A question card quotes its asker's name and text: social content, as a forum post is.
     fn social(&self, _doc: &ResourceMeta) -> bool {
@@ -381,9 +386,6 @@ impl Source for StackExchange {
     fn budgets(&self) -> &'static [super::Budget] {
         // The keyless quota, as its average rate: one request every 288 seconds.
         &[("api.stackexchange.com", KEYLESS_QUOTA / 86_400.0)]
-    }
-    fn keyed_budgets(&self) -> &'static [super::Budget] {
-        &[("api.stackexchange.com", KEYED_QUOTA / 86_400.0)]
     }
     async fn resolve(&self, cx: &Context<'_>, uri: &str) -> Result<ResourceMeta> {
         resolve(&PAUSE, cx, uri, app_key().as_deref()).await

@@ -373,8 +373,9 @@ Shared code stays: `sources/kit.rs`, `sources/social.rs`, `sources/biodiversity.
 `music_sources.rs`, `wikipedia.rs`, `lookups/mod.rs`, `lookups/wikidata.rs`, `also_on/media.rs`,
 `also_on/client_credentials.rs`, and the clients several sources share in `also_on/*_api.rs`. Code
 only one source uses is in that source's files, so a removal leaves no unused code behind. The
-exceptions stay as shared code: test helpers for any source, a hook of the `Source` trait that one
-source implements today (`apply_title`), and helpers in `sources/mod.rs` and `sources/kit.rs` with
+exceptions stay as shared code: test helpers for any source, a hook of the `Source` trait, or a
+field of the structs a hook returns, that one source implements today (`apply_title`,
+`also_on::Terms`), and helpers in `sources/mod.rs` and `sources/kit.rs` with
 one caller today (`kit::unix_ms`). Shared tables and the stored document's fields stay as they are,
 also when the removed source was the only one to fill them: a card type in
 `data/local-types.json` or `kit::DATED` (the Bitcoin types), a related entry's `amount_sat`.

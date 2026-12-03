@@ -6011,7 +6011,8 @@ pub async fn info(State(state): State<AppState>) -> Json<Info> {
             continue;
         };
         let on = crate::also_on::registered().iter().any(|s| {
-            s.fills_as() == Some(*provider) && !crate::also_on::switched_off(c, s.as_ref())
+            s.terms().and_then(|t| t.fills_as) == Some(*provider)
+                && !crate::also_on::switched_off(c, s.as_ref())
         });
         if on || shown_providers(&state).await.contains(provider) {
             attributions.push(InfoAttribution {

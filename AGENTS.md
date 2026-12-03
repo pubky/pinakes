@@ -134,7 +134,7 @@ never raises it.
 
 **Secrets.** Keys, tokens and passwords come only from the config file or the environment
 (`PINAKES__…`, or a variable a source names for itself, `PINAKES_NAME`: an own section's
-`OwnSection::VARIABLES`, an official source's `token_variable`). They never appear in logs, errors, `Debug` output or `/v1/info`. Fixtures
+`OwnSection::VARIABLES`, an official source's `Credentials::token_variable`). They never appear in logs, errors, `Debug` output or `/v1/info`. Fixtures
 and samples hold no real keys and no private calendar URLs; a recorded page's publisher keys are
 replaced (`scripts/scrub-publisher-keys`).
 

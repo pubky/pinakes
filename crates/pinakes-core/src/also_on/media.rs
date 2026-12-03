@@ -572,7 +572,7 @@ pub fn unfill(hints: &TypeHints, doc: &mut crate::model::ResourceMeta) -> bool {
         .iter()
         .filter(|s| !s.fills().is_empty())
     {
-        let Some(provider) = source.fills_as() else {
+        let Some(provider) = source.terms().and_then(|t| t.fills_as) else {
             continue;
         };
         // What the live facts would make of this card now.
@@ -618,11 +618,11 @@ pub fn unfill(hints: &TypeHints, doc: &mut crate::model::ResourceMeta) -> bool {
     ) != before
 }
 /// Take out the values (and credits) of a provider written from facts that no source of this
-/// build writes (`also_on::Source::fills_as`): a removed source's values never outlive it.
+/// build writes (`also_on::Terms::fills_as`): a removed source's values never outlive it.
 fn strip_unowned(doc: &mut crate::model::ResourceMeta) {
     let owned: Vec<crate::model::CreditProvider> = crate::also_on::registered()
         .iter()
-        .filter_map(|s| s.fills_as())
+        .filter_map(|s| s.terms()?.fills_as)
         .collect();
     let gone = |p: crate::model::CreditProvider| p.from_facts() && !owned.contains(&p);
     for credit in doc.credits.iter().filter(|c| gone(c.provider)) {

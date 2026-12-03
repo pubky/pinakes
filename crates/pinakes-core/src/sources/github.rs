@@ -225,11 +225,12 @@ impl Source for Github {
     fn reads(&self, uri: &str) -> bool {
         repository(uri).is_some()
     }
-    fn takes_token(&self) -> bool {
-        true
-    }
-    fn token_variable(&self) -> Option<&'static str> {
-        Some("PINAKES_GITHUB_TOKEN")
+    fn credentials(&self) -> Option<super::Credentials> {
+        Some(super::Credentials {
+            token: true,
+            token_variable: Some("PINAKES_GITHUB_TOKEN"),
+            ..Default::default()
+        })
     }
     fn facts(&self) -> &'static [&'static str] {
         &[

@@ -1,8 +1,8 @@
 //! Cards read from a service's own API instead of its HTML page: exact where the page is
 //! bot-walled, thin or moved. Most APIs need no key; a few sources read with the operator's
-//! token (`Source::takes_token`) and are off without it. Where a service has no API for an
-//! object, its source reads the service's own page (its tags or embedded record); page hooks and
-//! wall hooks improve a web card instead of claiming links.
+//! token (`Source::credentials`, `Credentials::token`) and are off without it. Where a service
+//! has no API for an object, its source reads the service's own page (its tags or embedded
+//! record); page hooks and wall hooks improve a web card instead of claiming links.
 //!
 //! A source is one module, `sources/<name>.rs`, whose unit struct implements [`Source`] and is
 //! listed once in [`REGISTRY`] (with its `pub mod` line). Its documentation is
@@ -280,25 +280,9 @@ pub trait Source: Send + Sync {
     ) -> Result<Option<ResourceMeta>> {
         Ok(None)
     }
-    /// Whether this source reads its service with the operator's token (`[sources.<name>]
-    /// token`): it is then on only with one, and its links get ordinary web cards without it.
-    fn takes_token(&self) -> bool {
-        false
-    }
-    /// Whether this source sends the operator's app key when one is set (`[sources.<name>]
-    /// key`): an app's identifier, not a credential, that raises the service's quota. The source
-    /// is on with or without it, and the key is kept out of logs and errors as a token is.
-    fn takes_key(&self) -> bool {
-        false
-    }
-    /// The host rates while the operator's app key is set (`takes_key`): the service's keyed
-    /// quota as its average rate.
-    fn keyed_budgets(&self) -> &'static [Budget] {
-        self.budgets()
-    }
-    /// A variable of its own (`PINAKES_NAME`) that fills its token when the config file and the
-    /// `PINAKES__SOURCES__…` form leave it unset.
-    fn token_variable(&self) -> Option<&'static str> {
+    /// The operator's credentials this source reads with: a token, an app key, a credential
+    /// another table holds ([`Credentials`]); `None` for none.
+    fn credentials(&self) -> Option<Credentials> {
         None
     }
     /// Whether this source answers for pages behind an access wall (`walled`).
@@ -311,9 +295,6 @@ pub trait Source: Send + Sync {
     async fn walled(&self, _cx: &Context<'_>, _uri: &str) -> Result<Option<ResourceMeta>> {
         Ok(None)
     }
-    /// Take what this source needs from the daemon's configuration at startup (a token another
-    /// table holds, say).
-    fn configure(&self, _config: &Config) {}
     /// What the mock end-to-end run tags for this source and the answers its service gives there
     /// (`examples/e2e_stack.rs`); `None`, with the reason, for a source that run leaves out.
     fn e2e(&self) -> Option<E2e>;
@@ -440,6 +421,29 @@ pub(crate) async fn page_hooks_with(
 
 /// `(host, requests_per_second)`.
 pub type Budget = (&'static str, f64);
+
+/// The operator's credentials a source reads with ([`Source::credentials`]). Each field's
+/// default is none: no token, no app key, no variable, the source's own budgets, nothing to
+/// configure.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Credentials {
+    /// It reads its service with the operator's token (`[sources.<name>] token`): it is then on
+    /// only with one, and its links get ordinary web cards without it.
+    pub token: bool,
+    /// A variable of its own (`PINAKES_NAME`) that fills its token when the config file and the
+    /// `PINAKES__SOURCES__…` form leave it unset.
+    pub token_variable: Option<&'static str>,
+    /// It sends the operator's app key when one is set (`[sources.<name>] key`): an app's
+    /// identifier, not a credential, that raises the service's quota. The source is on with or
+    /// without it, and the key is kept out of logs and errors as a token is.
+    pub key: bool,
+    /// The host rates while the operator's app key is set (`key`): the service's keyed quota as
+    /// its average rate. `None`: its [`budgets`](Source::budgets) either way.
+    pub keyed_budgets: Option<&'static [Budget]>,
+    /// Take what it needs from the daemon's configuration at startup (a credential another
+    /// table holds, say).
+    pub configure: Option<fn(&Config)>,
+}
 
 /// Request headers a source may not set: they belong to the connection, carry credentials or
 /// replace the User-Agent.
@@ -696,8 +700,8 @@ impl HostMemo {
     }
 }
 
-/// A source's switch, its token for a source that takes one (`Source::takes_token`) and its app
-/// key for a source that sends one (`Source::takes_key`): values that never appear in logs,
+/// A source's switch, its token for a source that takes one (`Credentials::token`) and its app
+/// key for a source that sends one (`Credentials::key`): values that never appear in logs,
 /// errors or `Debug` output.
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
@@ -724,7 +728,7 @@ impl Default for Switch {
 pub struct SourcesConfig(pub BTreeMap<String, Switch>);
 impl SourcesConfig {
     pub fn enabled(&self, name: &str) -> bool {
-        let needs_token = by_name(name).is_some_and(|s| s.takes_token());
+        let needs_token = by_name(name).is_some_and(|s| s.credentials().is_some_and(|c| c.token));
         match self.0.get(name) {
             Some(s) => s.enabled && (!needs_token || self.token(name).is_some()),
             None => !needs_token,
@@ -752,14 +756,20 @@ impl SourcesConfig {
                 continue;
             };
             if let Some(token) = switch.token.as_deref().filter(|t| !t.is_empty()) {
-                anyhow::ensure!(source.takes_token(), "[sources.{name}] takes no token");
+                anyhow::ensure!(
+                    source.credentials().is_some_and(|c| c.token),
+                    "[sources.{name}] takes no token"
+                );
                 anyhow::ensure!(
                     token.len() <= 256 && token.bytes().all(|b| b.is_ascii_graphic()),
                     "[sources.{name}] token must be at most 256 printable characters"
                 );
             }
             if let Some(key) = switch.key.as_deref().filter(|k| !k.is_empty()) {
-                anyhow::ensure!(source.takes_key(), "[sources.{name}] takes no key");
+                anyhow::ensure!(
+                    source.credentials().is_some_and(|c| c.key),
+                    "[sources.{name}] takes no key"
+                );
                 anyhow::ensure!(
                     key.len() <= 256 && key.bytes().all(|b| b.is_ascii_graphic()),
                     "[sources.{name}] key must be at most 256 printable characters"
@@ -924,11 +934,13 @@ static SWITCHES: std::sync::RwLock<Option<SourcesConfig>> = std::sync::RwLock::n
 
 /// Record the daemon's switches, so a switched-off source's address rules no longer merge links
 /// (its links then get ordinary web cards, as its routes do), and its sources' tokens; and let
-/// every source take what it needs from the configuration (`Source::configure`).
+/// every source take what it needs from the configuration (`Credentials::configure`).
 pub fn configure(config: &Config) {
     *SWITCHES.write().unwrap_or_else(|e| e.into_inner()) = Some(config.sources.clone());
     for source in REGISTRY {
-        source.configure(config);
+        if let Some(configure) = source.credentials().and_then(|c| c.configure) {
+            configure(config);
+        }
     }
 }
 /// A finished card named from the title the also-on sources found (`Source::apply_title`), by
@@ -1000,13 +1012,13 @@ pub fn budgets(config: &Config) -> impl Iterator<Item = (&'static str, f64)> {
                 config.sources.enabled(s.name()) || crate::also_on::enabled_by_id(config, s.name())
             })
             .flat_map(|s| {
-                if s.takes_key() && config.sources.key(s.name()).is_some() {
-                    s.keyed_budgets()
-                } else {
-                    s.budgets()
-                }
-                .iter()
-                .copied()
+                let keyed = s
+                    .credentials()
+                    .filter(|c| c.key && config.sources.key(s.name()).is_some());
+                keyed
+                    .map_or(s.budgets(), |c| c.keyed_budgets.unwrap_or(s.budgets()))
+                    .iter()
+                    .copied()
             }),
     )
     .into_iter()
@@ -1668,13 +1680,16 @@ mod tests {
     fn every_keyed_service_is_counted_by_name() {
         let mut keyed: Vec<&str> = REGISTRY
             .iter()
-            .filter(|s| s.takes_token())
+            .filter(|s| s.credentials().is_some_and(|c| c.token))
             .map(|s| s.name())
             .collect();
         keyed.extend(
             crate::also_on::registered()
                 .iter()
-                .filter(|s| s.takes_token() || s.app_key_variables().is_some())
+                .filter(|s| {
+                    s.credentials()
+                        .is_some_and(|c| c.token || c.app_key_variables.is_some())
+                })
                 .map(|s| s.id()),
         );
         keyed.extend(
@@ -2434,9 +2449,9 @@ mod tests {
     fn switches_and_names() {
         let mut config = Config::default();
         let Some(source) = crate::test_support::needs_one(
-            REGISTRY
-                .iter()
-                .find(|s| !s.takes_token() && s.reads(s.examples()[0].uri)),
+            REGISTRY.iter().find(|s| {
+                !s.credentials().is_some_and(|c| c.token) && s.reads(s.examples()[0].uri)
+            }),
             "an official source without a token that reads its first example",
         ) else {
             return;
@@ -2491,7 +2506,10 @@ mod tests {
                 ..Default::default()
             },
         );
-        assert_eq!(config.sources.validate().is_ok(), source.takes_key());
+        assert_eq!(
+            config.sources.validate().is_ok(),
+            source.credentials().is_some_and(|c| c.key)
+        );
     }
 
     #[test]
@@ -2652,10 +2670,10 @@ mod tests {
                 let name = source.name();
                 assert_eq!(
                     paced(&on, host),
-                    !source.takes_token(),
+                    !source.credentials().is_some_and(|c| c.token),
                     "{name}: {host} with the default switches"
                 );
-                if source.takes_token() {
+                if source.credentials().is_some_and(|c| c.token) {
                     continue;
                 }
                 assert_eq!(on.egress.source_rates[*host], *rate, "{name}");

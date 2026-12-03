@@ -176,11 +176,12 @@ impl Source for Courtlistener {
     fn reads(&self, uri: &str) -> bool {
         of_uri(uri).is_some()
     }
-    fn takes_token(&self) -> bool {
-        true
-    }
-    fn token_variable(&self) -> Option<&'static str> {
-        Some("PINAKES_COURTLISTENER_TOKEN")
+    fn credentials(&self) -> Option<super::Credentials> {
+        Some(super::Credentials {
+            token: true,
+            token_variable: Some("PINAKES_COURTLISTENER_TOKEN"),
+            ..Default::default()
+        })
     }
     fn alias_root(&self, uri: &str) -> Option<String> {
         let root = root(of_uri(uri)?);
