@@ -40,6 +40,7 @@ pub mod tidal_api;
 pub mod tidal_isrc;
 pub mod tmdb;
 pub mod wikidata;
+pub mod wikidata_ids;
 pub mod wikidata_item;
 pub mod wikipedia;
 pub mod youtube_match;
@@ -175,7 +176,21 @@ impl Subject {
                 .and_then(|rest| rest.strip_prefix(':'))
         })
     }
+    /// The keys in `namespace` a source may start from to derive a link or fill the card: those
+    /// of [`keys_in`](Self::keys_in) not found by a [`JOIN_ONLY`] source.
+    pub fn start_keys_in<'a>(&'a self, namespace: &'a str) -> impl Iterator<Item = &'a str> + 'a {
+        self.keys.iter().filter_map(move |(key, source)| {
+            if JOIN_ONLY.contains(&source.as_str()) {
+                return None;
+            }
+            key.strip_prefix(namespace)
+                .and_then(|rest| rest.strip_prefix(':'))
+        })
+    }
 }
+/// Sources whose keys only join a link's group: no source derives a link or fills a card from
+/// them ([`Subject::start_keys_in`]), so the link gains no row from an identifier nobody shared.
+pub const JOIN_ONLY: &[&str] = &["wikidata_ids"];
 
 /// What a source found for one resource. Empty means the service has nothing for it; an error
 /// from [`Source::lookup`] means "retry later" and keeps the previous rows until they expire.
@@ -559,6 +574,8 @@ pub fn registry() -> Vec<Arc<dyn Source>> {
         Arc::new(podcasts::Podcasts),
         Arc::new(product_keys::ProductKeys),
         Arc::new(own_ids::OwnIds),
+        // After `own_ids`: a link its own service's record keys to an item is left to it.
+        Arc::new(wikidata_ids::WikidataIds),
         Arc::new(crate::sources::open_food_facts::also_on::OpenFoodFacts),
         Arc::new(crate::sources::stack_exchange::also_on::StackExchange),
         Arc::new(crate::sources::media_records::titles::Titles),

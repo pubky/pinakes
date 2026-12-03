@@ -284,7 +284,7 @@ fn ids(subject: &Subject) -> Result<(Option<String>, Option<String>), ()> {
         .map(str::to_owned)
         .collect())?;
     let qid = one(subject
-        .keys_in("wikidata")
+        .start_keys_in("wikidata")
         .filter_map(crate::hubs::qid)
         .chain(crate::links::wikidata::item_link(&subject.uri).map(|(qid, _)| qid))
         .collect())?;

@@ -12,8 +12,8 @@ title, and records it as a key together with the title's pages on other services
 | Credentials | None |
 | Rate | At most 200 requests a minute on `www.wikidata.org` and 2 per second on `api.tvmaze.com` (the services' published limits); the shared default of 1 per second (`limits.host_requests_per_second`) applies while it is lower. `letterboxd.com`: the shared default |
 | Rows live | 30 days; rows expire after 60 |
-| Keys | `imdb:{tt…}` |
-| Links | The title's pages on the services above, exact |
+| Keys | `imdb:{tt…}`, `wikidata:{Q-id}` |
+| Links | The title's pages on the services above and its Wikipedia editions, exact |
 | Facts | `wikidata`, `title_type` |
 | Switch | `[also_on.sources.films] enabled`, on by default |
 
@@ -66,20 +66,30 @@ only when the item gives no page there:
 - TVmaze redirects the lookup to its show, whose record must name the same IMDb ID.
 
 A title's card never lists its own service. A title whose item has no IMDb ID still gets the
-item's pages, but no key, and neither Letterboxd nor TVmaze is asked.
+item's pages, but no IMDb key, and neither Letterboxd nor TVmaze is asked.
+
+The item's Wikipedia editions are links too, the major languages first, as a Wikipedia card lists
+them.
 
 ## Keys, links and facts
 
-The key is `imdb:{tt…}`. It names one title, so a group holds at most one. Every link of a title
-with an IMDb ID carries that key, so a tagged Netflix, Trakt or Letterboxd link joins the title's
-[group](../api.md#groups). The links of a title without one carry no key.
+The keys are `imdb:{tt…}` and `wikidata:{Q-id}`. Each names one title, so a group holds at most
+one of each. Every link of a title with an IMDb ID carries that key, so a tagged Netflix, Trakt or
+Letterboxd link joins the title's [group](../api.md#groups). The links of a title without one
+carry no key. The Wikipedia editions come last and carry the Q-id key when the item is the
+title's own, else no key (never the IMDb ID's).
+
+The Q-id is a key only when the ID the item was found by is the item's only value of that
+property (P345 for an IMDb or TVmaze link, else the link's own property, such as P4947 for a TMDB
+movie): an item with two IMDb IDs is not either title's, and gives the fact alone. The key joins
+the title's Wikidata and Wikipedia links, and any card keyed by the same item.
 
 All links are exact. `via` is `wikidata` for a page from the item, `letterboxd` or `tvmaze` for one
 those services named.
 
 | Fact | Meaning |
 | --- | --- |
-| `wikidata` | The Q-id of the title's item. A fact only: the IMDb ID is the join |
+| `wikidata` | The Q-id of the title's item, also when it is no key |
 | `title_type` | `Movie` or `TVSeries`, when the item's IDs are a movie's or a series' only |
 
 `title_type` reads TMDB's, TheTVDB's and Apple TV's movie IDs and Trakt's film ID for a movie, and
