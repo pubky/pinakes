@@ -447,3 +447,37 @@ async fn the_point_indexes_hold_only_points_and_serve_every_place_test(pool: PgP
         }
     }
 }
+
+/// A trigger function that tests for a DELETE is bound to fire on one (no branch only a delete
+/// takes is left that none runs), and the row triggers that fire on DELETE are these: a binding
+/// that starts or stops firing on DELETE is noticed here. The deletes of occurrences, keys and
+/// group members are marked once per statement instead.
+#[sqlx::test(migrations = "../../migrations")]
+async fn every_delete_branch_has_a_trigger_that_takes_it(pool: PgPool) {
+    let dead: Vec<String> = sqlx::query_scalar(
+        "SELECT p.proname::text FROM pg_proc p WHERE p.prorettype='trigger'::regtype AND p.prosrc ~ $$TG_OP *(=|<>) *'DELETE'$$ AND NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgfoid=p.oid AND (t.tgtype & 8)<>0) ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(dead, Vec::<String>::new());
+    let on_delete: Vec<String> = sqlx::query_scalar(
+        "SELECT tgrelid::regclass::text||'.'||tgname||' '||tgfoid::regproc::text FROM pg_trigger WHERE NOT tgisinternal AND (tgtype & 1)<>0 AND (tgtype & 8)<>0 ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        on_delete,
+        [
+            "also_on_source_off.also_on_source_switched also_on_source_switched",
+            "derived_link.derived_link_named_group_dirty mark_named_group_dirty",
+            "osm_place.osm_search_index_insert queue_search_index_osm",
+            "reference.reference_search_index queue_search_index",
+            "resource.resource_search_index_insert queue_search_index",
+            "resource_alias.alias_search_index queue_search_index_alias",
+            "resource_fact.same_recording_fact_dirty mark_same_recording_dirty",
+            "resource_score.score_search_index queue_search_index",
+        ]
+    );
+}

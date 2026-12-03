@@ -810,6 +810,7 @@ UNION ALL
 -- to what grouping reads. A child row's change locks the resource's row FOR NO KEY UPDATE before
 -- it marks it (the bump after it takes that lock anyway): it waits for a save holding the row,
 -- which marks the resource itself, instead of marking it first and then waiting for the save.
+-- Inserts and updates only: a statement's deleted child rows are marked once (`children_deleted`).
 CREATE FUNCTION mark_group_dirty() RETURNS trigger
     LANGUAGE plpgsql
     AS $$ BEGIN
@@ -817,8 +818,8 @@ CREATE FUNCTION mark_group_dirty() RETURNS trigger
   IF TG_OP='UPDATE' AND (NEW.doc-'fetched_at'-'ttl_secs'-'warnings'-'catalogue'-'labels') IS NOT DISTINCT FROM (OLD.doc-'fetched_at'-'ttl_secs'-'warnings'-'catalogue'-'labels') THEN RETURN NULL; END IF;
   INSERT INTO group_dirty(resource_id) VALUES(NEW.id) ON CONFLICT DO NOTHING;
  ELSE
-  PERFORM 1 FROM resource WHERE id=CASE WHEN TG_OP='DELETE' THEN OLD.resource_id ELSE NEW.resource_id END FOR NO KEY UPDATE;
-  INSERT INTO group_dirty(resource_id) SELECT id FROM resource WHERE id=CASE WHEN TG_OP='DELETE' THEN OLD.resource_id ELSE NEW.resource_id END ON CONFLICT DO NOTHING;
+  PERFORM 1 FROM resource WHERE id=NEW.resource_id FOR NO KEY UPDATE;
+  INSERT INTO group_dirty(resource_id) SELECT id FROM resource WHERE id=NEW.resource_id ON CONFLICT DO NOTHING;
  END IF;
  RETURN NULL;
 END $$;
@@ -841,7 +842,7 @@ CREATE FUNCTION bump_group_child_revision() RETURNS trigger
     LANGUAGE plpgsql
     AS $$ BEGIN
  UPDATE resource SET group_revision=group_revision+1
- WHERE id IN (CASE WHEN TG_OP<>'INSERT' THEN OLD.resource_id END, CASE WHEN TG_OP<>'DELETE' THEN NEW.resource_id END);
+ WHERE id IN (CASE WHEN TG_OP<>'INSERT' THEN OLD.resource_id END, NEW.resource_id);
  RETURN NULL;
 END $$;
 -- The rows one statement deleted from `occurrence` or `resource_key` (`gone`), marked per resource
@@ -1270,12 +1271,6 @@ BEGIN
    IF NEW.doc-'fetched_at'-'ttl_secs'-'warnings' IS NOT DISTINCT FROM OLD.doc-'fetched_at'-'ttl_secs'-'warnings' THEN RETURN NULL; END IF;
   END IF;
   target:=NEW.id;
- ELSIF TG_OP='DELETE' THEN
-  -- A removed occurrence locks its feed's row before marking it, as a save does (its row, then
-  -- the mark) and as an inserted occurrence's foreign key does.
-  PERFORM 1 FROM resource WHERE id=OLD.resource_id FOR KEY SHARE;
-  IF NOT FOUND THEN RETURN NULL; END IF;
-  target:=OLD.resource_id;
  ELSE
   IF TG_OP='UPDATE' AND (NEW.name,NEW.start_at,NEW.point,NEW.venue_id,NEW.status,NEW.url) IS NOT DISTINCT FROM (OLD.name,OLD.start_at,OLD.point,OLD.venue_id,OLD.status,OLD.url) THEN
    IF NEW.doc IS NOT DISTINCT FROM OLD.doc THEN RETURN NULL; END IF;
