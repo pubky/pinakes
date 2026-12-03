@@ -1003,6 +1003,7 @@ pub fn invalid(uri: &str) -> bool {
 pub fn takes_token(source: &dyn Source) -> bool {
     source.credentials().is_some_and(|c| c.token)
 }
+
 /// The host rates of the sources that ask their hosts, for hosts the operator did not set: one
 /// rate per host, the lowest when two sources name it. A source asks its hosts while it is on, or
 /// while its also-on half (the also-on source of the same name, which reads the same service) is;

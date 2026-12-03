@@ -1750,10 +1750,10 @@ mod tests {
 
     /// Every key form a source lists (`Source::key_forms`) is a key as it is stored, left as it is
     /// by `normal_key` (its validity is `api`'s `every_key_form_searches_back`), so the debug
-    /// build's check (`check_key_forms`) and a search see it as written. A search asks the sources in turn for the key a `key=` names
-    /// (`lookups::search_key`) and takes the first answer: any source's `search_key` that
-    /// answers for a form answers with the key unchanged, whichever source lists it, so no order
-    /// of the registry hides a recorded key.
+    /// build's check (`check_key_forms`) and a search see it as written. A search asks the
+    /// sources in turn for the key a `key=` names (`lookups::search_key`) and takes the first
+    /// answer: any source's `search_key` that answers for a form answers with the key unchanged,
+    /// whichever source lists it, so no order of the registry hides a recorded key.
     #[test]
     fn every_key_form_is_stored_and_searched_as_written() {
         let sources = registered();
