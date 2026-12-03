@@ -309,7 +309,7 @@ async fn write_part_counted(
                 "source": r.source, "source_id": r.source_id, "uri": r.uri, "type": r.r#type,
                 "name": r.name, "other_names": r.other_names, "description": r.description,
                 "labels": r.labels, "keys": r.keys, "related_uris": r.related_uris,
-                "lon": r.lon, "lat": r.lat, "fame": r.fame, "details": r.details,
+                "lon": r.lon, "lat": r.lat, "fame": r.fame, "details": r.details, "ids": r.ids,
                 "content_hash": hex(&r.content_hash),
             })
         })
@@ -318,14 +318,14 @@ async fn write_part_counted(
     // already holds a card to them, and a row it misjudged is refused here alone, never with
     // its whole part (which would stop the run at the same part on every retry).
     let (inserted, changed, refused): (i64, i64, Vec<String>) = sqlx::query_as(
-        "WITH input AS (SELECT * FROM jsonb_to_recordset($3::jsonb) AS x(source text,source_id text,uri text,type text,name text,other_names text[],description text,labels text[],keys text[],related_uris text[],lon float8,lat float8,fame real,details jsonb,content_hash text)),\
-         fit AS (SELECT * FROM input WHERE octet_length(uri) BETWEEN 1 AND 2048 AND octet_length(source_id) BETWEEN 1 AND 512 AND jsonb_typeof(details)='object' AND octet_length(details::text)<=8192),\
-         written AS (INSERT INTO catalogue_card AS c(catalogue,source,source_id,uri,type,name,other_names,description,labels,keys,related_uris,point,fame,details,content_hash,seen_generation) \
+        "WITH input AS (SELECT * FROM jsonb_to_recordset($3::jsonb) AS x(source text,source_id text,uri text,type text,name text,other_names text[],description text,labels text[],keys text[],related_uris text[],lon float8,lat float8,fame real,details jsonb,ids jsonb,content_hash text)),\
+         fit AS (SELECT * FROM input WHERE octet_length(uri) BETWEEN 1 AND 2048 AND octet_length(source_id) BETWEEN 1 AND 512 AND jsonb_typeof(details)='object' AND octet_length(details::text)<=8192 AND jsonb_typeof(ids)='object' AND octet_length(ids::text)<=65536),\
+         written AS (INSERT INTO catalogue_card AS c(catalogue,source,source_id,uri,type,name,other_names,description,labels,keys,related_uris,point,fame,details,ids,content_hash,seen_generation) \
           SELECT $1,source,source_id,uri,type,name,other_names,description,labels,keys,related_uris,\
-           CASE WHEN lon IS NULL OR lat IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(lon,lat),4326) END,fame,details,decode(content_hash,'hex'),$2 FROM fit \
+           CASE WHEN lon IS NULL OR lat IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(lon,lat),4326) END,fame,details,ids,decode(content_hash,'hex'),$2 FROM fit \
           ON CONFLICT (catalogue,source_id) DO UPDATE SET source=excluded.source,uri=excluded.uri,type=excluded.type,name=excluded.name,other_names=excluded.other_names,\
            description=excluded.description,labels=excluded.labels,keys=excluded.keys,related_uris=excluded.related_uris,point=excluded.point,fame=excluded.fame,\
-           details=excluded.details,content_hash=excluded.content_hash,seen_generation=greatest(c.seen_generation,excluded.seen_generation),updated_at=now() \
+           details=excluded.details,ids=excluded.ids,content_hash=excluded.content_hash,seen_generation=greatest(c.seen_generation,excluded.seen_generation),updated_at=now() \
           WHERE c.content_hash<>excluded.content_hash \
           RETURNING (c.xmax::text='0') AS inserted) \
          SELECT count(*) FILTER (WHERE inserted),count(*) FILTER (WHERE NOT inserted),\
@@ -497,9 +497,10 @@ pub async fn cards(
         Option<f64>,
         f32,
         serde_json::Value,
+        sqlx::types::Json<super::Ids>,
     );
     let rows: Vec<Stored> = sqlx::query_as(
-        "SELECT source,source_id,uri,type,name,other_names,description,labels,keys,related_uris,ST_X(point),ST_Y(point),fame,details \
+        "SELECT source,source_id,uri,type,name,other_names,description,labels,keys,related_uris,ST_X(point),ST_Y(point),fame,details,ids \
          FROM catalogue_card WHERE catalogue=$1 AND source_id=ANY($2) ORDER BY source_id",
     )
     .bind(catalogue.name())
@@ -528,6 +529,7 @@ pub async fn cards(
                 serde_json::Value::Object(map) => map,
                 _ => serde_json::Map::new(),
             },
+            ids: r.14 .0,
         })
         .collect())
 }
@@ -915,6 +917,113 @@ mod tests {
         );
         refused.position = Some(serde_json::json!({"version": "20261121-001001"}));
         assert!(!row(&refused).contains("refused:"), "{}", row(&refused));
+    }
+
+    /// A card's identifiers go in with it, read back as they went in, make a change only when
+    /// they change (a full import that reads them again writes nothing), and go with the
+    /// catalogue's drop.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn ids_round_trip_and_unchanged_ones_write_nothing(pool: PgPool) {
+        let mut ids = crate::catalogue::Ids::new();
+        crate::catalogue::add_id(&mut ids, "P846", "2435099");
+        crate::catalogue::add_id(&mut ids, "P214", "113230702");
+        crate::catalogue::add_id(&mut ids, "enwiki", "Panthera leo");
+        let card = Card {
+            source_id: "Q140".into(),
+            uri: "https://en.wikipedia.org/wiki/Lion".into(),
+            r#type: "Taxon".into(),
+            name: "Lion".into(),
+            ids: ids.clone(),
+            ..Default::default()
+        };
+        let report = upsert(
+            &pool,
+            Catalogue::Wikidata,
+            1,
+            std::slice::from_ref(&card),
+            None,
+        )
+        .await
+        .unwrap();
+        assert_eq!(report.inserted, 1);
+        let back = cards(&pool, Catalogue::Wikidata, &["Q140".to_owned()])
+            .await
+            .unwrap();
+        assert_eq!(back[0].ids, ids);
+        let stored: serde_json::Value =
+            sqlx::query_scalar("SELECT ids FROM catalogue_card WHERE source_id='Q140'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(stored["P846"], serde_json::json!(["2435099"]));
+        // The card read back is the card written: the same row, the same hash.
+        assert_eq!(
+            back[0].checked(Catalogue::Wikidata).unwrap(),
+            card.checked(Catalogue::Wikidata).unwrap()
+        );
+        // A full import of the next generation reads it again: only stamped, and an import of
+        // the same generation again writes the row not at all.
+        let report = upsert(&pool, Catalogue::Wikidata, 2, &back, None)
+            .await
+            .unwrap();
+        assert_eq!(
+            (report.inserted, report.changed, report.unchanged),
+            (0, 0, 1)
+        );
+        let xmin = || async {
+            sqlx::query_scalar::<_, String>(
+                "SELECT xmin::text||'/'||seen_generation FROM catalogue_card WHERE source_id='Q140'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+        };
+        let stamped = xmin().await;
+        assert!(stamped.ends_with("/2"), "{stamped}");
+        let report = upsert(&pool, Catalogue::Wikidata, 2, &back, None)
+            .await
+            .unwrap();
+        assert_eq!((report.changed, report.unchanged), (0, 1));
+        assert_eq!(
+            xmin().await,
+            stamped,
+            "an unchanged card is not written again"
+        );
+        // A changed identifier is a change.
+        let mut changed = card.clone();
+        crate::catalogue::add_id(&mut changed.ids, "P846", "5219404");
+        let report = upsert(&pool, Catalogue::Wikidata, 2, &[changed], None)
+            .await
+            .unwrap();
+        assert_eq!(report.changed, 1);
+        // The drop takes them with the cards.
+        drop_catalogue(&pool, Catalogue::Wikidata, |_| {})
+            .await
+            .unwrap();
+        let left: i64 = sqlx::query_scalar("SELECT count(*) FROM catalogue_card WHERE ids<>'{}'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(left, 0);
+    }
+
+    /// A card without identifiers hashes as it did before the column: it is not written again.
+    #[test]
+    fn a_card_without_ids_keeps_its_hash() {
+        let card = Card {
+            source_id: "Q1".into(),
+            uri: "https://en.wikipedia.org/wiki/Universe".into(),
+            r#type: "Thing".into(),
+            name: "Universe".into(),
+            ..Default::default()
+        };
+        let row = card.checked(Catalogue::Wikidata).unwrap();
+        let text = serde_json::to_string(&row).unwrap();
+        assert!(!text.contains("\"ids\""), "{text}");
+        let mut with = card.clone();
+        crate::catalogue::add_id(&mut with.ids, "P1", "x");
+        let text = serde_json::to_string(&with.checked(Catalogue::Wikidata).unwrap()).unwrap();
+        assert!(text.contains("\"ids\":{\"P1\":[\"x\"]}"), "{text}");
     }
 
     /// The table's own checks refuse a row `Card::checked` let through (here a link over the

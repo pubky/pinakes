@@ -1456,7 +1456,10 @@ CREATE FUNCTION is_catalogue(name text) RETURNS boolean
 -- `keys` are join keys in the forms resources carry (`wikidata:Q42`, `mb:recording:<mbid>`,
 -- `isrc:…`, `osm:node/1`, `doi:…`) and `url:<resource id>` for each link people share for the
 -- same item; `related_uris` are links that belong to the item's group without being the item
--- (an official website). `labels` are valid Pubky tag labels. `fame` is 0–1. A full import
+-- (an official website). `labels` are valid Pubky tag labels. `fame` is 0–1. `ids` holds what
+-- identifies the item in other databases and its links there, as its source gives them (scheme
+-- -> values: `{"P846": ["2435099"], "enwiki": ["Douglas Adams"]}`): data only, read by no join,
+-- search or answer. A full import
 -- stamps every row it reads with its generation (`seen_generation`) and then removes the rows it
 -- did not read; a row changes only when its `content_hash` does, and only such a change fires the
 -- row triggers below (a stamp fires none).
@@ -1479,6 +1482,7 @@ CREATE TABLE catalogue_card (
     content_hash bytea NOT NULL CONSTRAINT catalogue_card_content_hash_check CHECK (octet_length(content_hash) = 32),
     seen_generation bigint NOT NULL,
     updated_at timestamp with time zone NOT NULL DEFAULT now(),
+    ids jsonb NOT NULL DEFAULT '{}' CONSTRAINT catalogue_card_ids_check CHECK (jsonb_typeof(ids) = 'object' AND octet_length(ids::text) <= 65536),
     CONSTRAINT catalogue_card_source_id_key UNIQUE (catalogue, source_id)
 )
 -- A fifth of each page free: a full import's stamp of an unchanged card (`seen_generation`, in no

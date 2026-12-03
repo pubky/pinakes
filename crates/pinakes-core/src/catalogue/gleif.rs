@@ -71,8 +71,8 @@ const FULL_EVERY: i64 = 30 * DAY;
 /// Registration statuses that are no entity: such a record is no card.
 const NOT_AN_ENTITY: [&str; 2] = ["ANNULLED", "DUPLICATE"];
 
-/// The mapping files GLEIF publishes: the scheme an identifier is kept under in a card's
-/// `details.ids`, the file's kind in the API, and its column.
+/// The mapping files GLEIF publishes: the scheme an identifier is kept under in a card's `ids`
+/// ([`crate::catalogue::Ids`]), the file's kind in the API, and its column.
 pub const MAPPING_FILES: [(&str, &str); 5] = [
     ("bic", "bic"),
     ("isin", "isin"),
@@ -725,7 +725,23 @@ pub struct Extra {
     pub relations: BTreeMap<String, Vec<String>>,
 }
 impl Extra {
-    /// What a stored card's details hold of it.
+    /// What a stored card holds of it: the mapping files' identifiers from its `ids`, the rest
+    /// from its details ([`Extra::of_details`]).
+    pub fn of_card(card: &Card) -> Self {
+        let ids = MAPPING_FILES
+            .iter()
+            .filter_map(|(scheme, _)| {
+                let values = card.ids.get(*scheme)?;
+                (!values.is_empty()).then(|| ((*scheme).to_owned(), values.clone()))
+            })
+            .collect();
+        Self {
+            ids,
+            ..Self::of_details(&card.details)
+        }
+    }
+    /// What a card's details hold of it: the ISIN count and the relationships (no identifiers:
+    /// those are the card's `ids`).
     pub fn of_details(details: &Map<String, Value>) -> Self {
         let strings = |v: &Value| -> Vec<String> {
             v.as_array()
@@ -734,19 +750,6 @@ impl Extra {
                 .filter_map(|s| s.as_str().map(str::to_owned))
                 .collect()
         };
-        let ids = details
-            .get("ids")
-            .and_then(Value::as_object)
-            .map(|ids| {
-                MAPPING_FILES
-                    .iter()
-                    .filter_map(|(scheme, _)| {
-                        let values = strings(ids.get(*scheme)?);
-                        (!values.is_empty()).then(|| ((*scheme).to_owned(), values))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
         let relations = details
             .get("relations")
             .and_then(Value::as_object)
@@ -759,7 +762,7 @@ impl Extra {
             })
             .unwrap_or_default();
         Self {
-            ids,
+            ids: BTreeMap::new(),
             isin_count: details
                 .get("isin_count")
                 .and_then(Value::as_u64)
@@ -988,9 +991,6 @@ fn card_of(get: &dyn Fn(&str) -> String, extra: &Extra) -> Option<Card> {
     if entity_status != "ACTIVE" || registration != "ISSUED" {
         fame *= 0.5;
     }
-    if !ids.is_empty() {
-        details.insert("ids".into(), json!(ids));
-    }
     fit(&mut details);
     let place = [city, country]
         .into_iter()
@@ -1020,29 +1020,14 @@ fn card_of(get: &dyn Fn(&str) -> String, extra: &Extra) -> Option<Card> {
         point: None,
         fame,
         details,
+        ids,
     })
 }
-/// `details` within the table's cap: ISINs dropped from the end (their count stays), then the
-/// other mapped values, until it fits.
+/// `details` within the table's cap: the relationships dropped when it does not fit (the
+/// identifiers are the card's `ids`, bounded by `Card::checked`).
 fn fit(details: &mut Map<String, Value>) {
     let len = |d: &Map<String, Value>| super::jsonb_text_len(&Value::Object(d.clone()));
-    let cap = super::DETAILS_CAP - 64;
-    for scheme in ["isin", "bic", "opencorporates_id", "qcc", "mic"] {
-        while len(details) > cap {
-            let Some(values) = details
-                .get_mut("ids")
-                .and_then(|ids| ids.get_mut(scheme))
-                .and_then(Value::as_array_mut)
-            else {
-                break;
-            };
-            if values.pop().is_none() {
-                break;
-            }
-        }
-    }
-    if len(details) > cap {
-        details.remove("ids");
+    if len(details) > super::DETAILS_CAP - 64 {
         details.remove("relations");
     }
 }
@@ -1123,7 +1108,7 @@ fn carried_over(mut card: Card, stored: Option<&Card>) -> Card {
     let record = card.details.remove("record");
     let rebuilt = stored.and_then(|stored| {
         let mut extra = merged_relations(&stored.details, &card.details);
-        let stored_extra = Extra::of_details(&stored.details);
+        let stored_extra = Extra::of_card(stored);
         extra.ids = stored_extra.ids;
         extra.isin_count = stored_extra.isin_count;
         let record = record.as_ref()?.as_object()?;
