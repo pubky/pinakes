@@ -83,7 +83,8 @@ restart forgets it, while each link's own wait is stored.
 ### Posts and reels
 
 A post is a `SocialMediaPosting`, a reel a `VideoObject`. The page's title gives both the author
-and the caption (`Name on Instagram: "caption"`).
+and the caption (`Name on Instagram: "caption"`): the caption without the one pair of quotes
+Instagram wraps it in, its own quotes kept.
 
 - `name` is the first 120 characters of the caption on one line, or "Post by {author}" without a
   caption.
