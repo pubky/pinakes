@@ -98,7 +98,7 @@ moves to the front of the refresh queue; its TTL, backoff and final state still 
 | `GET /v1/resources/{id}/collections` | Optional `viewer`, `limit`, `cursor` | `{items: [{uri, author, indexed_at}], cursor}`: the public collections that hold the card's link ([Collections](#collections)); 404 if unknown |
 | `GET /v1/groups/{id}` | A 32-character group ID | `{id, type, curated, keys, members: [card]}` ([Groups](#groups)); 404 if unknown; 400 for a malformed ID or while groups are off (`groups.enabled = false`) |
 | `POST /v1/changes/lookup` | `{resource_ids?, uris?, since?, cursor?, limit?}`: 1–500 IDs and links together | A page of [change lines](#change-line) ([Changes](#changes)) |
-| `GET /v1/info` | None | `{version, api_shape, user_agent, resolves, spelling_rules, limits, osm_licence, attributions?}` ([Info](#info)) |
+| `GET /v1/info` | None | `{version, api_shape, user_agent, resolves, spelling_rules, limits, osm_licence, attributions?, catalogues}` ([Info](#info)) |
 | `GET /v1/map/clusters` | `bbox`, `zoom`, and search's `type`, `exclude_type`, `tags`, `match`, `author`, `reach`, `viewer`, `from`, `to`, `referenced` | `{zoom, cell_degrees, total, clusters: [{bbox, count, point, search}]}`: a count per map cell ([Map clusters](#map-clusters)) |
 | `GET /v1/dumps/osm_place.ndjson.gz` | None | The ODbL derivative database as a daily gzip file ([OpenStreetMap and locations](#openstreetmap-and-locations)) |
 | `GET /v1/openapi.json` | None | The OpenAPI 3.1 document |
@@ -187,6 +187,7 @@ are skipped. The answer lists the cards in request order. Duplicates are kept an
 | `limits` | The sizes and budgets a client must respect: `lookup`, `change_lookup` and `occurrence_lookup` (500 each), `search_page` (500), the `related_*` limits ([Related](#related)), `collapse_refs_per_member`, `requests_per_minute`, `previews_per_minute` and `previews_per_uri_per_minute` |
 | `osm_licence` | `{licence, attribution, url, dump, updated_at}`: the ODbL licence of OSM-derived values, the dump's path, and when the dump was last written (`null` before the first) |
 | `attributions` | What a client must show while it shows values from a service, `[{provider, notice, logo, url}]` ([Credits](#credits)). Absent when there are none. |
+| `catalogues` | Every catalogue this build imports, `[{name, enabled}]`: `enabled` is whether it is on here ([catalogues](operations.md#catalogues)); the cards of one that is on are searchable |
 
 The admin listener's `/v1/info` is a different object, the operator's state
 ([Admin info](#admin-info)), without these fields.

@@ -205,8 +205,11 @@ pub struct CardRow {
     pub content_hash: Vec<u8>,
     /// A Wikipedia article the card names in its details (`details.wikipedia`).
     pub article: Option<String>,
+    /// What a card built from it shows beyond its name and description (`details.card`: a
+    /// site name, facts, an address, an image), when its catalogue gives that.
+    pub shown: Option<Value>,
 }
-const CARD_COLUMNS: &str = "id,catalogue,source,source_id,uri,type,name,description,labels,keys,ST_X(point) AS lon,ST_Y(point) AS lat,content_hash,details->>'wikipedia' AS article";
+const CARD_COLUMNS: &str = "id,catalogue,source,source_id,uri,type,name,description,labels,keys,ST_X(point) AS lon,ST_Y(point) AS lat,content_hash,details->>'wikipedia' AS article,details->'card' AS shown";
 
 /// The kinds of key by which a card relates a link without backing it: a Wikidata item's source
 /// code repository (`repo:`, P1324) is no card of the repository's own, so the link stays read by
@@ -495,6 +498,7 @@ pub fn document(card: &CardRow, uri: &str) -> Option<ResourceMeta> {
             url: page,
         });
     }
+    shown(&mut doc, card);
     doc.catalogue = Some(CatalogueRef {
         catalogue: card.catalogue.clone(),
         source_id: card.source_id.clone(),
@@ -503,11 +507,90 @@ pub fn document(card: &CardRow, uri: &str) -> Option<ResourceMeta> {
     });
     fit(doc)
 }
+/// What `card` shows beyond its name and description (`details.card`), into `doc` as a fetched
+/// card of the same item carries it: its site's name, its facts (`attributes`, under the names
+/// its on-demand source gives them, so the card reads the same however it was made), its
+/// address and image, and the credit its catalogue's licence asks for. Strings only, each
+/// within the document's bounds (a value that is not is left out).
+fn shown(doc: &mut ResourceMeta, card: &CardRow) {
+    let Some(shown) = card.shown.as_ref().and_then(Value::as_object) else {
+        return;
+    };
+    let text = |v: &Value| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty() && s.len() <= 512 && !crate::capability::contains_credential(s)
+            })
+            .map(str::to_owned)
+    };
+    let strings = |key: &str| -> std::collections::BTreeMap<String, String> {
+        shown
+            .get(key)
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter(|(k, _)| {
+                        (1..=32).contains(&k.len())
+                            && k.bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    })
+                    .filter_map(|(k, v)| Some((k.clone(), text(v)?)))
+                    .take(32)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if let Some(site) = shown.get("site").and_then(text) {
+        doc.site = site;
+    }
+    let twin = Catalogue::parse(&card.catalogue)
+        .and_then(Catalogue::twin)
+        .and_then(crate::sources::by_name);
+    doc.attributes = strings("facts");
+    doc.attributes
+        .retain(|k, _| twin.is_some_and(|source| source.facts().contains(&k.as_str())));
+    doc.address = strings("address");
+    doc.image = shown
+        .get("image")
+        .and_then(text)
+        .filter(|u| crate::sources::web_url(u).is_some_and(|u| u.scheme() == "https"));
+    doc.attribution = Catalogue::parse(&card.catalogue)
+        .and_then(Catalogue::attribution)
+        .map(str::to_owned);
+}
+/// The attributes a card built from a catalogue card may hold: those its catalogue's on-demand
+/// source writes (`Catalogue::twin`); none for the others.
+fn attributes_of(doc: &ResourceMeta) -> &'static [&'static str] {
+    doc.catalogue
+        .as_ref()
+        .and_then(|c| Catalogue::parse(&c.catalogue))
+        .and_then(Catalogue::twin)
+        .and_then(crate::sources::by_name)
+        .map_or(&[], |source| source.facts())
+}
+/// The facts of a card built from a catalogue card that names its on-demand source
+/// (`Catalogue::twin`): its attributes that source shows (`sources::facts` of a fetched card).
+pub fn card_facts(doc: &ResourceMeta) -> Option<std::collections::BTreeMap<String, String>> {
+    if doc.source != SOURCE {
+        return None;
+    }
+    let twin = Catalogue::parse(&doc.catalogue.as_ref()?.catalogue)?.twin()?;
+    let source = crate::sources::by_name(twin)?;
+    let facts: std::collections::BTreeMap<String, String> = doc
+        .attributes
+        .iter()
+        .filter(|(k, v)| source.facts().contains(&k.as_str()) && !v.trim().is_empty())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    (!facts.is_empty()).then_some(facts)
+}
 /// `doc` within the document's size: its description cut by halves, then without it, then
 /// without labels; `None` when even that does not fit.
 pub(crate) fn fit(mut doc: ResourceMeta) -> Option<ResourceMeta> {
+    let allowed = attributes_of(&doc);
     loop {
-        if doc.validate(&[]).is_ok() {
+        if doc.validate(allowed).is_ok() {
             return Some(doc);
         }
         match doc.description.as_mut() {
@@ -1431,6 +1514,7 @@ mod tests {
             lat: None,
             content_hash: vec![0; 32],
             article: None,
+            shown: None,
         }
     }
 
