@@ -495,7 +495,11 @@ impl Input {
             Input::File(file) => {
                 let opened = std::fs::File::open(file)
                     .map_err(|_| Failure::new("not_found").at(self.at()))?;
-                Ok(Box::new(opened.take(max_bytes)))
+                Ok(Box::new(SizeCap {
+                    inner: opened,
+                    left: max_bytes,
+                    at: self.at(),
+                }))
             }
         }
     }
@@ -566,8 +570,52 @@ where
 /// The cards of one part a reader hands over at a time.
 pub const PART: usize = 1000;
 
+/// A reader that fails (`size`) past `left` bytes, where `Read::take` would end quietly: a file
+/// cut at a cap would read as a whole one, and an import would remove the cards after the cut.
+pub struct SizeCap<R> {
+    pub inner: R,
+    pub left: u64,
+    pub at: String,
+}
+impl<R: Read> Read for SizeCap<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n as u64 > self.left {
+            return Err(std::io::Error::other(
+                Failure::new("size").at(self.at.clone()),
+            ));
+        }
+        self.left -= n as u64;
+        Ok(n)
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_reader_past_its_cap_fails_with_size() {
+        use std::io::Read;
+        let mut within = super::SizeCap {
+            inner: &b"0123456789"[..],
+            left: 10,
+            at: "f".into(),
+        };
+        let mut body = vec![];
+        within.read_to_end(&mut body).unwrap();
+        assert_eq!(body.len(), 10);
+        let mut over = super::SizeCap {
+            inner: &b"0123456789"[..],
+            left: 9,
+            at: "f".into(),
+        };
+        let error = over.read_to_end(&mut vec![]).unwrap_err();
+        let failure = error
+            .get_ref()
+            .unwrap()
+            .downcast_ref::<super::Failure>()
+            .unwrap();
+        assert_eq!(failure.class, "size");
+    }
     use super::*;
 
     /// With the daemon's egress, an API request waits for the egress's turn for the host: not

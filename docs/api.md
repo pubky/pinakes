@@ -98,7 +98,7 @@ moves to the front of the refresh queue; its TTL, backoff and final state still 
 | `GET /v1/resources/{id}/collections` | Optional `viewer`, `limit`, `cursor` | `{items: [{uri, author, indexed_at}], cursor}`: the public collections that hold the card's link ([Collections](#collections)); 404 if unknown |
 | `GET /v1/groups/{id}` | A 32-character group ID | `{id, type, curated, keys, members: [card]}` ([Groups](#groups)); 404 if unknown; 400 for a malformed ID or while groups are off (`groups.enabled = false`) |
 | `POST /v1/changes/lookup` | `{resource_ids?, uris?, since?, cursor?, limit?}`: 1–500 IDs and links together | A page of [change lines](#change-line) ([Changes](#changes)) |
-| `GET /v1/info` | None | `{version, api_shape, user_agent, resolves, spelling_rules, limits, osm_licence, attributions?}` ([Info](#info)) |
+| `GET /v1/info` | None | `{version, api_shape, user_agent, resolves, spelling_rules, limits, osm_licence, attributions?, catalogues}` ([Info](#info)) |
 | `GET /v1/map/clusters` | `bbox`, `zoom`, and search's `type`, `exclude_type`, `tags`, `match`, `author`, `reach`, `viewer`, `from`, `to`, `referenced` | `{zoom, cell_degrees, total, clusters: [{bbox, count, point, search}]}`: a count per map cell ([Map clusters](#map-clusters)) |
 | `GET /v1/dumps/osm_place.ndjson.gz` | None | The ODbL derivative database as a daily gzip file ([OpenStreetMap and locations](#openstreetmap-and-locations)) |
 | `GET /v1/openapi.json` | None | The OpenAPI 3.1 document |
@@ -187,6 +187,7 @@ are skipped. The answer lists the cards in request order. Duplicates are kept an
 | `limits` | The sizes and budgets a client must respect: `lookup`, `change_lookup` and `occurrence_lookup` (500 each), `search_page` (500), the `related_*` limits ([Related](#related)), `collapse_refs_per_member`, `requests_per_minute`, `previews_per_minute` and `previews_per_uri_per_minute` |
 | `osm_licence` | `{licence, attribution, url, dump, updated_at}`: the ODbL licence of OSM-derived values, the dump's path, and when the dump was last written (`null` before the first) |
 | `attributions` | What a client must show while it shows values from a service, `[{provider, notice, logo, url}]` ([Credits](#credits)). Absent when there are none. |
+| `catalogues` | Every catalogue this build imports, `[{name, enabled}]`: `enabled` is whether it is on here ([catalogues](operations.md#catalogues)); the cards of one that is on are searchable |
 
 The admin listener's `/v1/info` is a different object, the operator's state
 ([Admin info](#admin-info)), without these fields.
@@ -593,6 +594,8 @@ Each such field has a credit in `credits`. Show the credit with the value, linke
   credit.
 - A release's card can show its front cover from the Cover Art Archive.
 - A film's or series' card can show TMDB's poster and overview.
+- An OpenStreetMap object's card can show its Wikidata item's Commons image and its Wikipedia
+  summary ([OpenStreetMap objects with a Wikidata item](#openstreetmap-objects-with-a-wikidata-item)).
 
 ```json
 "credits": [
@@ -617,7 +620,7 @@ Each such field has a credit in `credits`. Show the credit with the value, linke
 | `license` | An SPDX licence ID (`CC-BY-SA-4.0`, `CC-BY-2.0`, `CC-BY-SA-3.0-DE`, `CC0-1.0`, `GPL-3.0-only`, `LGPL-2.1-or-later`), `public-domain`, or `Attribution` (Commons' licence of that name, which has no SPDX ID). `null` for a cover and for TMDB's values. |
 | `license_url` | The licence's text (`https:`): for a GNU licence, its version's text on gnu.org; for `Attribution`, its template's page on Commons. `null` for the public domain without a mark, for a cover and for TMDB's values. |
 | `lang` | The text's language: `en`, or another Wikipedia's code (`de`) when only that Wikipedia describes it; `null` for an image. A client may label or hide a text in a language its reader does not read. |
-| `excerpted` | `true` when the text is a part of a longer source: a summary is the article's first paragraphs, and one over 2,048 bytes is cut at a sentence or a word. A Wikidata description is whole (`false`). |
+| `excerpted` | `true` when the text is a part of a longer source: a summary is the article's first paragraphs, and one over 2,048 bytes (512 for an OpenStreetMap object's) is cut at a sentence or a word. A Wikidata description is whole (`false`). |
 | `modified` | `true` when the value was changed beyond cutting it |
 | `subject` | The link of what the value is about, when that is not the card itself: a recording's description taken from its work's item names the work (`https://musicbrainz.org/work/…`). Else `null`. |
 
@@ -672,6 +675,17 @@ recording.
  "author": null, "license": null, "license_url": null, "lang": null,
  "excerpted": false, "modified": false, "subject": null}
 ```
+
+#### OpenStreetMap objects with a Wikidata item
+
+An OpenStreetMap object's card with no image or no description of its own can show its item's
+image (`P18`, a free Commons file, credited as above) and the summary of the item's English
+Wikipedia article, else of its first Wikipedia edition in Also on's order, cut to 512 bytes. Only
+an object whose own `wikidata` tag names the item, and whose item names the object back, takes
+them, and only while its tag still names that item (the `osm_wikidata` source,
+[docs/sources](sources/places.md#osm_wikidata)). An image whose licence asks for an author is never
+shown without one. The same source records the item's `inception`, `heritage` and `architect` as
+facts.
 
 #### TMDB
 

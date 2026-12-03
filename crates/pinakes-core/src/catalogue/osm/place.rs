@@ -353,7 +353,87 @@ pub fn card(kind: &str, id: i64, tags: &Tags<'_>, kept: &Kept, geometry: Geometr
         point: geometry.point,
         fame,
         details,
+        ids: ids(tags),
     }
+}
+
+/// The `contact:*` tags kept (by the part after `contact:` and before any further `:`): the
+/// place's web and social pages (no messenger: a Telegram or WhatsApp tag often holds a number). Every other one (numbers, email and messenger addresses, postal
+/// addresses: `contact:phone:mobile`, `contact:email:booking`, `contact:street`) is left out.
+const CONTACT_IDS: &[&str] = &[
+    "website",
+    "url",
+    "webcam",
+    "facebook",
+    "instagram",
+    "twitter",
+    "youtube",
+    "tiktok",
+    "linkedin",
+    "mastodon",
+    "vk",
+    "pinterest",
+    "flickr",
+    "foursquare",
+    "tripadvisor",
+    "yelp",
+    "xing",
+    "bluesky",
+    "threads",
+];
+/// Social pages tagged without `contact:`.
+const SOCIAL_KEYS: &[&str] = &[
+    "facebook",
+    "instagram",
+    "twitter",
+    "youtube",
+    "tiktok",
+    "linkedin",
+    "mastodon",
+];
+/// Whether tag `key` names the object in another database or its page there: `wikidata`,
+/// `wikipedia` and their prefixed forms (`brand:wikidata`, `operator:wikidata`,
+/// `subject:wikipedia`, `wikipedia:de`), `wikimedia_commons`, national and other registers'
+/// references (`ref:*`: `ref:isil`, `ref:INSEE`, `ref:vatin`; `uic_ref`, `iata`, `icao`, `faa`,
+/// `gnis:*`), and its web and social pages (`website`, `url`, the `contact:*` of [`CONTACT_IDS`],
+/// `facebook`, `instagram`, …). Never a `not:` tag (what the object is not).
+pub fn id_tag(key: &str) -> bool {
+    if key.starts_with("not:") {
+        return false;
+    }
+    matches!(
+        key,
+        "wikidata"
+            | "wikipedia"
+            | "wikimedia_commons"
+            | "website"
+            | "url"
+            | "uic_ref"
+            | "iata"
+            | "icao"
+            | "faa"
+    ) || key.ends_with(":wikidata")
+        || key.ends_with(":wikipedia")
+        || key.starts_with("wikipedia:")
+        || key.starts_with("ref:")
+        || key.starts_with("gnis:")
+        || SOCIAL_KEYS.contains(&key)
+        || key
+            .strip_prefix("contact:")
+            .and_then(|c| c.split(':').next())
+            .is_some_and(|c| CONTACT_IDS.contains(&c))
+}
+/// The object's identifier tags ([`id_tag`]) as the card keeps them, each under its tag (a link
+/// tag only as a web link, as the details keep it), as data.
+pub fn ids(tags: &Tags<'_>) -> crate::catalogue::Ids {
+    let mut ids = crate::catalogue::Ids::new();
+    for (k, v) in tags {
+        let v = v.trim();
+        if id_tag(k) && !v.is_empty() && crate::resolver::osm::link_tag_kept(k, v) {
+            crate::catalogue::add_id(&mut ids, k, v);
+        }
+    }
+    ids
 }
 
 /// The card of an object, when it is kept.
@@ -583,6 +663,55 @@ mod tests {
             row.labels,
             ["restaurant", "regional", "pizza", "vegetarian"]
         );
+    }
+
+    /// A place keeps its identifier tags (its own and its brand's Wikidata items, its
+    /// registers' references, its web and social pages) and nothing else as ids.
+    #[test]
+    fn a_place_keeps_its_identifier_tags() {
+        let card = read(
+            "node",
+            7,
+            &t(&[
+                ("amenity", "library"),
+                ("name", "Landesbibliothek"),
+                ("wikidata", "Q1798727"),
+                ("brand:wikidata", "Q2"),
+                ("not:brand:wikidata", "Q3"),
+                ("ref:isil", "LI-VaLB"),
+                ("gnis:feature_id", "123"),
+                ("website", "https://www.landesbibliothek.li/"),
+                (
+                    "contact:instagram",
+                    "https://instagram.com/landesbibliothek",
+                ),
+                ("contact:phone", "+423 236 63 63"),
+                ("contact:phone:mobile", "+423 777 00 00"),
+                ("contact:email:booking", "booking@landesbibliothek.li"),
+                ("contact:street", "Gerberweg"),
+                ("url", "javascript:alert(1)"),
+                ("opening_hours", "Mo-Fr 09:00-18:00"),
+            ]),
+            at(),
+        )
+        .unwrap();
+        let keys: Vec<&str> = card.ids.keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            [
+                "brand:wikidata",
+                "contact:instagram",
+                "gnis:feature_id",
+                "ref:isil",
+                "website",
+                "wikidata"
+            ]
+        );
+        assert_eq!(card.ids["ref:isil"], ["LI-VaLB"]);
+        assert!(read("node", 8, &t(&[("amenity", "atm")]), at())
+            .unwrap()
+            .ids
+            .is_empty());
     }
 
     #[test]

@@ -1098,6 +1098,13 @@
             },
             "type": "array"
           },
+          "catalogues": {
+            "description": "Every catalogue this build imports, and whether it is on here (`[catalogues]` and its\nown `enabled`): the cards of one that is on are searchable.",
+            "items": {
+              "$ref": "#/components/schemas/InfoCatalogue"
+            },
+            "type": "array"
+          },
           "limits": {
             "$ref": "#/components/schemas/InfoLimits"
           },
@@ -1131,7 +1138,8 @@
           "resolves",
           "spelling_rules",
           "limits",
-          "osm_licence"
+          "osm_licence",
+          "catalogues"
         ],
         "type": "object"
       },
@@ -1161,6 +1169,22 @@
           "notice",
           "logo",
           "url"
+        ],
+        "type": "object"
+      },
+      "InfoCatalogue": {
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "name": {
+            "example": "gleif",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "enabled"
         ],
         "type": "object"
       },

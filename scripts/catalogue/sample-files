@@ -5,7 +5,7 @@
 # update from a second sample that rewrites only the changed rows, and the catalogue switched off
 # leaving search at once.
 #
-# usage: scripts/catalogue-sample openalex|podcastindex|software|tranco [--keep] [--help]
+# usage: scripts/catalogue-sample openalex|podcastindex|software|tranco|gleif [--keep] [--help]
 #
 # What each reads (about 300 MB at most per catalogue):
 #   openalex      the first 80 MB of three works files of the newest snapshot (two dates) and 40 MB
@@ -17,11 +17,15 @@
 #                 F-Droid's and Flathub's real catalogue files
 #   tranco        the real list, and at most 50 homepage reads in all (44, 1 in the update, 5 on the
 #                 official path)
+#   gleif         the first 150 MB of the newest golden copy's level 1 archive (its whole records,
+#                 zipped again), the whole level 2 relationship file and the five mapping files
+#                 (about 115 MB); the update reads the copy's real day delta files
 # The update reads a second sample made from the first: a few items changed and a few gone
 # (OpenAlex: the later file; Tranco: the list without a read site, its rows aged 40 days).
 # Last, each importer reads through its own download path from the official URLs where that
 # stays small: software's F-Droid index and Flathub catalogue (and the crates.io dump's version,
-# not the dump), Tranco's list of the day, OpenAlex's manifest (no works file). Podcast Index's
+# not the dump), Tranco's list of the day, OpenAlex's manifest (no works file), GLEIF's API and
+# the newest copy's day delta files (its 0.5 GB full archive is not read whole). Podcast Index's
 # official archive (1.9 GB, no ranged requests) is not read.
 #
 # Environment:
@@ -40,8 +44,8 @@
 set -euo pipefail
 
 catalogue=${1:-}
-usage="usage: scripts/catalogue-sample openalex|podcastindex|software|tranco [--keep] [--help]"
-case $catalogue in openalex|podcastindex|software|tranco) ;; *) echo "$usage" >&2; exit 2 ;; esac
+usage="usage: scripts/catalogue-sample openalex|podcastindex|software|tranco|gleif [--keep] [--help]"
+case $catalogue in openalex|podcastindex|software|tranco|gleif) ;; *) echo "$usage" >&2; exit 2 ;; esac
 shift
 keep=0
 while [ $# -gt 0 ]; do
@@ -295,6 +299,72 @@ tranco)
   touch -d "$(curl -sSfI -A "$ua" "https://tranco-list.eu/download/$id/1000000" | sed -n 's/^last-modified: //Ip' | tr -d '\r')" "$s/list.csv" 2>/dev/null || true
   from=("--from" "$s/list.csv" "--reads" "44") from2=("--from" "$s2/list.csv" "--reads" "1")
   ;;
+gleif)
+  fetch https://goldencopy.gleif.org/api/v2/golden-copies/publishes/latest "$s/latest.json"
+  # The copy's file URLs, each only on GLEIF's own host.
+  mapfile -t urls < <(python3 -I - "$s/latest.json" <<'EOF'
+import json, re, sys
+d = json.load(open(sys.argv[1]))["data"]
+ok = lambda u: bool(re.fullmatch(r"https://goldencopy\.gleif\.org/storage/golden-copy-files/[0-9/]+/[A-Za-z0-9.-]+\.csv\.zip", u)) and u
+print(d["publish_date"])
+print(ok(d["lei2"]["full_file"]["csv"]["url"]))
+print(ok(d["rr"]["full_file"]["csv"]["url"]))
+print(ok(d["lei2"]["delta_files"]["LastDay"]["csv"]["url"]))
+print(ok(d["rr"]["delta_files"]["LastDay"]["csv"]["url"]))
+EOF
+)
+  for u in "${urls[@]:1}"; do [ "$u" != False ] || fail "a file URL of another shape in GLEIF's answer"; done
+  published=${urls[0]}
+  fetch "${urls[1]}" "$s/head.zip" $((150 * 1024 * 1024))
+  # The whole records the head holds, zipped again (deflate, as GLEIF writes it).
+  python3 -I - "$s/head.zip" "$s/lei2.csv.zip" > "$work/gleif-records" <<'EOF'
+import csv, io, struct, sys, zipfile, zlib
+src, out = sys.argv[1:3]
+text = io.BytesIO()
+with open(src, "rb") as f:
+    head = f.read(30)
+    n, e = struct.unpack("<HH", head[26:30])
+    f.read(n + e)
+    d = zlib.decompressobj(-15)
+    while True:
+        c = f.read(1 << 20)
+        if not c:
+            break
+        try:
+            text.write(d.decompress(c))
+        except zlib.error:
+            break
+data = text.getvalue()
+data = data[: data.rfind(b"\n") + 1]
+buf = io.StringIO()
+w = csv.writer(buf, quoting=csv.QUOTE_ALL, lineterminator="\n")
+count, prev = -1, None
+for row in csv.reader(io.StringIO(data.decode("utf-8", "replace"), newline="")):
+    if prev is not None:
+        w.writerow(prev)
+        count += 1
+    prev = row
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as z:
+    z.writestr("lei2.csv", buf.getvalue())
+print(count)
+EOF
+  rm -f "$s/head.zip"
+  note records_read "$(cat "$work/gleif-records")"
+  rm -f "$work/gleif-records"
+  fetch "${urls[2]}" "$s/rr.csv.zip"
+  for kind in bic isin mic oc qcc; do
+    fetch "https://mapping.gleif.org/api/v2/$kind-lei/latest" "$s/$kind.json"
+    link=$(python3 -I -c 'import json,re,sys; u=json.load(open(sys.argv[1]))["data"]["attributes"]["downloadLink"]; print(u if re.fullmatch(r"https://mapping\.gleif\.org/api/v2/[a-z]+-lei/[0-9a-f-]+/download", u) else "")' "$s/$kind.json")
+    [ -n "$link" ] || fail "a mapping link of another shape"
+    fetch "$link" "$s/$kind.zip"
+    rm -f "$s/$kind.json"
+  done
+  # The update: the copy's real day delta files.
+  fetch "${urls[3]}" "$s2/lei2.csv.zip"
+  fetch "${urls[4]}" "$s2/rr.csv.zip"
+  rm -f "$s/latest.json"
+  from=("--from" "$s") from2=("--from" "$s2")
+  ;;
 esac
 note downloaded_bytes "$downloaded"
 echo "sample read: $downloaded bytes"
@@ -331,7 +401,7 @@ enabled = $1
 EOF
   # Every other catalogue is off: the daemon started for the checks runs none of their importers
   # (and Tranco's reads do not wait for the large catalogues' first imports).
-  for other in wikidata musicbrainz osm openalex podcastindex software tranco; do
+  for other in wikidata musicbrainz osm openalex podcastindex software tranco gleif; do
     [ $other = $catalogue ] || printf '[catalogues.%s]\nenabled = false\n' "$other" >> "$run/pinakes.toml"
   done
 }
@@ -369,7 +439,14 @@ case $catalogue in
   podcastindex) rule="NOT (uri LIKE 'http%') OR NOT (EXISTS(SELECT 1 FROM unnest(keys) k WHERE k LIKE 'url:%'))" ;;
   software) rule="NOT ((source='crates.io' AND uri='https://crates.io/crates/'||substr(source_id,11) AND 'crate:'||replace(lower(substr(source_id,11)),'_','-') = ANY(keys)) OR (source='f-droid' AND uri='https://f-droid.org/packages/'||substr(source_id,9) AND 'android:'||substr(source_id,9) = ANY(keys)) OR (source='flathub' AND uri='https://flathub.org/apps/'||substr(source_id,9) AND 'flathub:'||substr(source_id,9) = ANY(keys)))" ;;
   tranco) rule="uri<>'https://'||source_id||'/' OR NOT ('homepage:'||regexp_replace(source_id,'^www\.','') = ANY(keys))" ;;
+  gleif) rule="uri<>'lei:'||source_id OR NOT ('lei:'||source_id = ANY(keys)) OR details->'card'->'facts'->>'lei'<>source_id" ;;
 esac
+if [ $catalogue = gleif ]; then
+  note with_ids "$(psql -c "SELECT json_object_agg(k, n) FROM (SELECT k, count(*) n FROM catalogue_card, jsonb_object_keys(details->'ids') k WHERE catalogue='gleif' GROUP BY k) x")"
+  note with_relations "$(psql -c "SELECT count(*) FROM catalogue_card WHERE catalogue='gleif' AND details ? 'relations'")"
+  note details_bytes_avg "$(psql -c "SELECT round(avg(octet_length(details::text))) FROM catalogue_card WHERE catalogue='gleif'")"
+  note ids_bytes_avg "$(psql -c "SELECT round(avg(coalesce(octet_length((details->'ids')::text),0))) FROM catalogue_card WHERE catalogue='gleif'")"
+fi
 bad=$(psql -c "SELECT count(*) FROM catalogue_card WHERE $rule")
 [ "$bad" = 0 ] || fail "$bad cards without their canonical link or own key"
 if [ $catalogue = tranco ]; then
@@ -387,7 +464,7 @@ db, cat = sys.argv[1], sys.argv[2]
 def q(sql):
     return subprocess.run(['psql', '-X', '-At', '-d', db, '-c', sql], check=True, capture_output=True, text=True).stdout.strip()
 where = {"openalex": "uri LIKE 'doi:%' AND EXISTS(SELECT 1 FROM unnest(keys) k WHERE k LIKE 'pmid:%')",
-         "podcastindex": "true", "software": "source='crates.io'", "tranco": "true"}[cat]
+         "podcastindex": "true", "software": "source='crates.io'", "tranco": "true", "gleif": "true"}[cat]
 row = q(f"SELECT source_id||chr(9)||uri||chr(9)||name FROM catalogue_card WHERE catalogue='{cat}' AND {where} AND name ~ '^[[:alnum:] ]{{4,60}}$' ORDER BY fame DESC, source_id LIMIT 1")
 sid, uri, name = row.split('\t', 2)
 # A DOI root (`doi:…`, as the card stores its DOI link) is shared as its doi.org page.
@@ -399,6 +476,8 @@ if cat == "software":
     links += [f"https://docs.rs/{sid[len('crates.io/'):]}"]
 if cat == "tranco":
     links += [f"http://www.{sid}/"]
+if cat == "gleif":
+    links = [f"https://www.gleif.org/lei/{sid}", f"lei:{sid.lower()}", f"https://api.gleif.org/api/v1/lei-records/{sid}"]
 print(sid); print(name.replace('\n', ' ')); print(uri)
 for l in links: print(l)
 EOF
@@ -491,6 +570,7 @@ case $catalogue in
   podcastindex|software) [ "$(field changed)" -ge 1 ] && [ "$(field removed)" -ge 1 ] || fail "the update changed or removed nothing" ;;
   openalex) [ "$(($(field changed) + $(field inserted)))" -ge 1 ] || fail "the update wrote nothing" ;;
   tranco) [ "$(field removed)" -ge 1 ] || fail "the site off the list kept its card" ;;
+  gleif) [ "$(($(field changed) + $(field inserted)))" -ge 1 ] || fail "the day's delta wrote nothing" ;;
 esac
 psql -c "DROP TABLE sample_before"
 
@@ -562,6 +642,18 @@ openalex)
   ;;
 podcastindex)
   note official '"not read: the official archive is 1.9 GB and its server answers no ranged request"'
+  ;;
+gleif)
+  # GLEIF's API and the newest copy's day delta: the copy read last set eight hours before it,
+  # so the update takes the day's delta files from goldencopy.gleif.org (a few MB).
+  at=$(date -u -d "$published UTC - 8 hours" +%Y-%m-%dT%H:%M:%SZ)
+  psqlv "$at" "UPDATE catalogue_state SET position=jsonb_build_object('version','sample','at',:'v'::text) WHERE catalogue='gleif'"
+  before=$(psql -c "SELECT count(*) FROM catalogue_card WHERE catalogue='gleif'")
+  import "$run/official.log" --update
+  read_version=$(psql -c "SELECT position->>'version' FROM catalogue_state WHERE catalogue='gleif'")
+  [ "$read_version" = "$published" ] || fail "the official day delta was not read (position: $(position))"
+  after=$(psql -c "SELECT count(*) FROM catalogue_card WHERE catalogue='gleif'")
+  note official "{\"version\": \"$read_version\", \"cards_before\": $before, \"cards_after\": $after}"
   ;;
 esac
 note db_bytes "$(psql -c "SELECT pg_database_size(current_database())")"
