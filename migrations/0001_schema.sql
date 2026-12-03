@@ -533,12 +533,13 @@ UNION ALL
     LEFT JOIN osm_place o ON o.osm_type = r.osm_type AND o.osm_id = r.osm_id AND r.osm_version IS NOT NULL
     WHERE r.osm_id IS NOT NULL;
 
--- The units search ranks: each resource that is not an alias (an event only with a start) and
--- each live occurrence of a feed that is not missing.
+-- The units search ranks: each resource that is not an alias (an event only with a start, or a
+-- Wikipedia article: one about an event or an event series, typed so by its Wikidata item, has
+-- no date of its own) and each live occurrence of a feed that is not missing.
 CREATE VIEW search_unit AS
     SELECT r.*, r.id AS unit_id, NULL::jsonb AS occurrence
     FROM resource_document r
-    WHERE (NOT coalesce(r.type_path @> ARRAY['Event'], false) OR r.start_at IS NOT NULL)
+    WHERE (NOT coalesce(r.type_path @> ARRAY['Event'], false) OR r.start_at IS NOT NULL OR r.doc->>'source' = 'wikipedia')
         AND NOT EXISTS (SELECT 1 FROM resource_alias a WHERE a.alias_id = r.id)
 UNION ALL
     SELECT r.id, r.uri, r.host, o.doc->>'type' AS type, ARRAY(SELECT jsonb_array_elements_text(o.doc->'type_path')) AS type_path,
@@ -554,7 +555,7 @@ UNION ALL
 CREATE VIEW resource_unit AS
     SELECT r.*, r.id AS unit_id, NULL::jsonb AS occurrence
     FROM resource_document r
-    WHERE (NOT coalesce(r.type_path @> ARRAY['Event'], false) OR r.start_at IS NOT NULL)
+    WHERE (NOT coalesce(r.type_path @> ARRAY['Event'], false) OR r.start_at IS NOT NULL OR r.doc->>'source' = 'wikipedia')
         AND NOT EXISTS (SELECT 1 FROM resource_alias a WHERE a.alias_id = r.id);
 
 

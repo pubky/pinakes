@@ -970,10 +970,23 @@ pub mod wikidata {
         /// The classes it is an instance of (P31), at their best rank: a disambiguation page's
         /// item is one of Q4167410.
         pub instance_of: Vec<String>,
+        /// Its official websites (P856), at their best rank, as written.
+        pub websites: Vec<String>,
     }
     impl Item {
         pub fn id(&self, property: &str) -> &[String] {
             self.ids.get(property).map_or(&[], Vec::as_slice)
+        }
+        /// Its one official website ([`single`]): an `http` or `https` link with a host, as a URL
+        /// spells it. Two best-rank websites are a tie and give none.
+        pub fn website(&self) -> Option<String> {
+            let web = |v: &String| {
+                url::Url::parse(v)
+                    .ok()
+                    .filter(|u| matches!(u.scheme(), "http" | "https") && u.host_str().is_some())
+                    .map(|u| u.to_string())
+            };
+            single(self.websites.iter().filter_map(web), |_| true)
         }
     }
     /// The item found by an exact external ID.
@@ -1075,6 +1088,11 @@ pub mod wikidata {
                     edition_of: item_values(&e["claims"]["P629"]),
                     replaces: item_values(&e["claims"]["P1365"]),
                     instance_of: item_values(&e["claims"]["P31"]),
+                    websites: best(&e["claims"]["P856"])
+                        .into_iter()
+                        .filter_map(|s| s["datavalue"]["value"].as_str())
+                        .map(str::to_owned)
+                        .collect(),
                 })
             })
             .collect();
@@ -1304,6 +1322,45 @@ pub mod wikidata {
             .await?
             .map(|v| parse_entities(&v))
             .unwrap_or_default())
+    }
+    /// The labels of up to 50 items in English, else in no language (`mul`, the label Wikidata
+    /// holds for many names in place of an English one).
+    pub fn labels_lookup(qids: &[String]) -> String {
+        format!(
+            "{API}?action=wbgetentities&ids={}&props=labels&languages=en%7Cmul&format=json",
+            qids.join("%7C")
+        )
+    }
+    /// A `labels_lookup` answer: each item's English label, else its `mul` label, by Q-id (a
+    /// redirected ID under the ID asked for, as Wikidata answers it). Empty labels are left out.
+    pub fn parse_labels(v: &Value) -> BTreeMap<String, String> {
+        v["entities"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(id, e)| {
+                let label = ["en", "mul"].iter().find_map(|l| {
+                    e["labels"][*l]["value"]
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|t| !t.is_empty())
+                })?;
+                Some((qid(id)?, label.to_owned()))
+            })
+            .collect()
+    }
+    /// The labels of `qids` ([`parse_labels`]), 50 to a request; unknown items are left out.
+    pub async fn labels(egress: &Egress, qids: &[String]) -> Result<BTreeMap<String, String>> {
+        let mut qids: Vec<String> = qids.iter().filter_map(|q| qid(q)).collect();
+        qids.sort();
+        qids.dedup();
+        let mut labels = BTreeMap::new();
+        for chunk in qids.chunks(50) {
+            if let Some(v) = get(egress, &labels_lookup(chunk), "wikidata").await? {
+                labels.extend(parse_labels(&v));
+            }
+        }
+        Ok(labels)
     }
     /// The `wbgetentities` answer for `qids` as JSON, for a reader that needs the entities as
     /// Wikidata sends them (the request [`items`] makes for the same IDs, so both share its

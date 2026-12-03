@@ -8,7 +8,8 @@ use async_trait::async_trait;
 
 use crate::wikipedia::*;
 
-/// Language editions and other encyclopedias of a Wikipedia article.
+/// Language editions, other encyclopedias, the Wikidata page and the official website of a
+/// Wikipedia article.
 pub struct WikipediaSource;
 #[async_trait]
 impl Source for WikipediaSource {
@@ -47,7 +48,7 @@ impl WikipediaSource {
             read.map(|items| {
                 items
                     .first()
-                    .map(|item| found(item, &article))
+                    .map(|item| article_found(item, &article))
                     .unwrap_or_default()
             }),
             || crate::also_on::wikidata_key(&qid),

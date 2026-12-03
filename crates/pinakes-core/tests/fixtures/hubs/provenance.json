@@ -19,6 +19,36 @@
     "status": 200,
     "url": "https://api.deezer.com/track/67238735"
   },
+  "enwiki-summary-24-hours-of-daytona": {
+    "bytes": 3274,
+    "content_type": "application/json",
+    "file": "enwiki-summary-24-hours-of-daytona.json",
+    "note": "24 Hours of Daytona: the English article's REST summary (names its Wikidata item, Q216330)",
+    "recorded_at": "2026-12-03T01:50:51+00:00",
+    "sha256": "6e97cbc8851a740458191e1e7c55cd8ae175a63c1eae7f1060b2557cd55851c1",
+    "status": 200,
+    "url": "https://en.wikipedia.org/api/rest_v1/page/summary/24%5FHours%5Fof%5FDaytona"
+  },
+  "enwiki-summary-daytona-international-speedway": {
+    "bytes": 3759,
+    "content_type": "application/json",
+    "file": "enwiki-summary-daytona-international-speedway.json",
+    "note": "Daytona International Speedway: the English article's REST summary (names Q1179250)",
+    "recorded_at": "2026-12-03T01:50:51+00:00",
+    "sha256": "309343b426f26d19f47fdb77f97670965d63aded5d622dcc156e8bc841f3cee2",
+    "status": 200,
+    "url": "https://en.wikipedia.org/api/rest_v1/page/summary/Daytona%5FInternational%5FSpeedway"
+  },
+  "enwiki-summary-immanuel-kant": {
+    "bytes": 2433,
+    "content_type": "application/json",
+    "file": "enwiki-summary-immanuel-kant.json",
+    "note": "Immanuel Kant: the English article's REST summary (names Q9312, recorded in wd-kant.json)",
+    "recorded_at": "2026-12-03T01:50:51+00:00",
+    "sha256": "f9295d149fa7c9ab07e9b9cfcc8c798efc2949838a1934f79f8a5283029cb85b",
+    "status": 200,
+    "url": "https://en.wikipedia.org/api/rest_v1/page/summary/Immanuel%5FKant"
+  },
   "itunes-song-1097861770": {
     "bytes": 1541,
     "content_type": "text/javascript",
@@ -338,5 +368,55 @@
     "sha256": "5775d03beabf093677c485295cf438efe91de1e1c80ae472f26106e07d70eaf3",
     "status": 200,
     "url": "https://openapi.tidal.com/v2/tracks/293301151?countryCode=US&include=albums"
+  },
+  "wd-daytona": {
+    "bytes": 16680,
+    "content_type": "application/json",
+    "file": "wd-daytona.json",
+    "note": "24 Hours of Daytona: its Wikidata item (a recurring sporting event; a deprecated and a preferred official website)",
+    "recorded_at": "2026-12-03T01:50:51+00:00",
+    "sha256": "cac119febfb654e19278fe5416a6233c9f58fd03f2d696b0a748d6d25543142b",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q216330&props=claims%7Csitelinks%2Furls&format=json"
+  },
+  "wd-daytona-speedway": {
+    "bytes": 32000,
+    "content_type": "application/json",
+    "file": "wd-daytona-speedway.json",
+    "note": "Daytona International Speedway: its Wikidata item (a race track, no class of the type table, with a coordinate)",
+    "recorded_at": "2026-12-03T01:50:51+00:00",
+    "sha256": "ed023398bcc43996b5fa8c3583d5f63a6323e0e4d979e5a8a9786ee2fbf8db89",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q1179250&props=claims%7Csitelinks%2Furls&format=json"
+  },
+  "wd-labels-daytona": {
+    "bytes": 455,
+    "content_type": "application/json",
+    "file": "wd-labels-daytona.json",
+    "note": "The English (else mul) labels of the items 24 Hours of Daytona's facts name",
+    "recorded_at": "2026-12-03T01:50:51+00:00",
+    "sha256": "f04851b75aed66abce46e275f7c50a9ac1ee9e2c23c7b0e997c0c6080981310d",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q1179250%7CQ22940089%7CQ30%7CQ371804&props=labels&languages=en%7Cmul&format=json"
+  },
+  "wd-labels-daytona-speedway": {
+    "bytes": 216,
+    "content_type": "application/json",
+    "file": "wd-labels-daytona-speedway.json",
+    "note": "The English (else mul) labels of the items Daytona International Speedway's facts name",
+    "recorded_at": "2026-12-03T01:50:51+00:00",
+    "sha256": "45be4351b9690f4fba88d457304c86a9b3285ede7c3156c8fed9a5a42875027c",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q30%7CQ490595&props=labels&languages=en%7Cmul&format=json"
+  },
+  "wd-labels-kant": {
+    "bytes": 476,
+    "content_type": "application/json",
+    "file": "wd-labels-kant.json",
+    "note": "The English (else mul) labels of the items Immanuel Kant's facts name",
+    "recorded_at": "2026-12-03T01:50:51+00:00",
+    "sha256": "034874d6da2e58fd5b9631faad1e6a84fc864340e914a9ea1179ecca1c1fd1b6",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q169470%7CQ4120832%7CQ4773904%7CQ4964182&props=labels&languages=en%7Cmul&format=json"
   }
 }
