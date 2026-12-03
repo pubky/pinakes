@@ -195,6 +195,7 @@ const SINGLE_OBJECT: &[&str] = &[
     "catalogue:podcastindex",
     "catalogue:tranco",
     "catalogue:software",
+    "catalogue:gleif",
 ];
 /// [`SINGLE_OBJECT`] and every also-on source's own.
 fn single_object_namespaces() -> &'static [&'static str] {

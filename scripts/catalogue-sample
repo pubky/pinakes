@@ -9,7 +9,7 @@
 #   wikidata      [--limit N] [--window MINUTES] [--report FILE]   (scripts/catalogue/sample-wikidata)
 #   osm           [--region R] [--pbf FILE] [--days N] [--port N] [--max-mb N]
 #                 (scripts/catalogue/sample-osm)
-#   openalex, podcastindex, software, tranco   (scripts/catalogue/sample-files)
+#   openalex, podcastindex, software, tranco, gleif   (scripts/catalogue/sample-files)
 # `scripts/catalogue-sample NAME --help` describes a catalogue's sample and its options.
 #
 # Every catalogue takes the same flag and environment:
@@ -28,7 +28,7 @@ usage: $0 NAME [--keep] [options]
   musicbrainz   [--import-only] [--bytes ENTITY=N]...
   wikidata      [--limit N] [--window MINUTES] [--report FILE]
   osm           [--region R] [--pbf FILE] [--days N] [--port N] [--max-mb N]
-  openalex | podcastindex | software | tranco
+  openalex | podcastindex | software | tranco | gleif
 $0 NAME --help describes NAME's sample and its options.
 Environment: PINAKESD (default target/release/pinakesd), PGHOST, PGPORT, SAMPLE_DB (default
 catalogue_sample_NAME, must not exist), SAMPLE_DIR, PINAKES__HTTP__CONTACT (else read from
@@ -39,7 +39,7 @@ case ${1:-} in
   musicbrainz) script=sample-musicbrainz ;;
   wikidata) script=sample-wikidata ;;
   osm) script=sample-osm ;;
-  openalex|podcastindex|software|tranco) script=sample-files ;;
+  openalex|podcastindex|software|tranco|gleif) script=sample-files ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac

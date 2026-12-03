@@ -58,6 +58,7 @@ becomes a card. The database has no column for a feed's `<podcast:block>`, so th
 | `labels` | Its categories (up to ten), as tag labels |
 | `fame` | Its Podcast Index popularity, 0-9, divided by 9 |
 | `details` | `author`, `language`, `website`, `explicit` (the episode count and the newest episode change every week and are read from the feed when the card is opened) |
+| `ids` | `itunesId`, `podcastGuid`, `originalUrl` (when it is not the feed's link) and `link` (the podcast's site, also where other feeds name it) |
 
 ## Keys and groups
 

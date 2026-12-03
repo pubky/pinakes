@@ -19,8 +19,10 @@
 //! joins. A card typed as an event (an event's own schedule and route decide its card) backs no
 //! link, and a link a source of people's own posts reads ([`social_link`]) is never built from a
 //! card. OpenStreetMap's cards are left out: no resource row may hold an OSM-derived value. A
-//! Podcast Index card makes its feed a related link only: the feed is fetched for its episodes.
-//! Every link also takes the group keys of the cards it is a related link of.
+//! Podcast Index card makes its feed a related link only: the feed is fetched for its episodes,
+//! and a card that holds a link only by a repository's key (`repo:`, a Wikidata item's source code
+//! repository) relates it only: the repository stays read by its own source. Every link also
+//! takes the group keys of the cards it is a related link of.
 use super::{link_key, stored_key, Catalogue, CataloguesConfig};
 use crate::{
     config::QueueConfig,
@@ -57,7 +59,9 @@ const CANDIDATES: i64 = 32;
 /// `osm:<type>/<id>`, a DOI's `doi:…`, an arXiv page's `arxiv:…`, an OpenAlex work's
 /// `openalex:W…`, a crate's `crate:…` (crates.io, docs.rs, lib.rs), an F-Droid app's
 /// `android:…`, a Flathub app's `flathub:…`, and a site's homepage (`/`, no query) as
-/// `homepage:<host without www.>`. A podcast feed and a Wikipedia article join by their link.
+/// `homepage:<host without www.>`, and a GitHub or GitLab repository's `repo:<host>/<path>` (lower
+/// case), which only relates ([`RELATING`]). A podcast feed and a Wikipedia article join by their
+/// link.
 pub fn link_keys(uri: &str) -> Vec<(String, Catalogue)> {
     use crate::lookups::{apps, packages, papers};
     let mut keys: Vec<(String, Catalogue)> = vec![];
@@ -108,6 +112,10 @@ pub fn link_keys(uri: &str) -> Vec<(String, Catalogue)> {
     }
     if let Some(host) = homepage(uri) {
         keys.push((format!("homepage:{host}"), Catalogue::Tranco));
+    }
+    // A repository on GitHub or GitLab: a [`RELATING`] key.
+    if let Some(repo) = packages::Repo::from_url(uri) {
+        keys.push((repo.key().as_str().to_owned(), Catalogue::Wikidata));
     }
     let mut seen = std::collections::BTreeSet::new();
     keys.into_iter()
@@ -197,9 +205,36 @@ pub struct CardRow {
     pub content_hash: Vec<u8>,
     /// A Wikipedia article the card names in its details (`details.wikipedia`).
     pub article: Option<String>,
+    /// What a card built from it shows beyond its name and description (`details.card`: a
+    /// site name, facts, an address, an image), when its catalogue gives that.
+    pub shown: Option<Value>,
 }
-const CARD_COLUMNS: &str = "id,catalogue,source,source_id,uri,type,name,description,labels,keys,ST_X(point) AS lon,ST_Y(point) AS lat,content_hash,details->>'wikipedia' AS article";
+const CARD_COLUMNS: &str = "id,catalogue,source,source_id,uri,type,name,description,labels,keys,ST_X(point) AS lon,ST_Y(point) AS lat,content_hash,details->>'wikipedia' AS article,details->'card' AS shown";
 
+/// The kinds of key by which a card relates a link without backing it: a Wikidata item's source
+/// code repository (`repo:`, P1324) is no card of the repository's own, so the link stays read by
+/// its own source and takes the item's group key, as a related link does, in any spelling its
+/// key folds (`.git`, a trailing slash, letter case).
+const RELATING: &[&str] = &["repo"];
+/// Whether a key is of a [`RELATING`] kind.
+fn relating(key: &str) -> bool {
+    key.split_once(':')
+        .is_some_and(|(kind, _)| RELATING.contains(&kind))
+}
+/// Whether `card` holds `uri` only by [`RELATING`] keys: not by its link, its `url:` key, or any
+/// other key the link names.
+fn relates_only(
+    card: &CardRow,
+    uri: &str,
+    own: Option<&str>,
+    derived: &[(String, Catalogue)],
+) -> bool {
+    card.uri != uri
+        && !own.is_some_and(|own| card.keys.iter().any(|k| k == own))
+        && !derived
+            .iter()
+            .any(|(key, _)| !relating(key) && card.keys.contains(key))
+}
 /// What a link's lookup found: the card it is built from, if any, and the group keys of the
 /// cards it is a related link of (an official website, a podcast's feed).
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -300,6 +335,12 @@ pub async fn find_with_places(
     let (fetched, cards): (Vec<CardRow>, Vec<CardRow>) = cards
         .into_iter()
         .partition(|c| FETCHED.contains(&c.catalogue.as_str()));
+    // The cards that hold the link only by a relating key relate it, never back it.
+    let own = link_key(uri);
+    let derived = link_keys(uri);
+    let (relating, cards): (Vec<CardRow>, Vec<CardRow>) = cards
+        .into_iter()
+        .partition(|c| relates_only(c, uri, own.as_deref(), &derived));
     // A card typed as an event backs no link (an event keeps its own schedule and card): the next
     // card that holds it does. One that ties with another card of its catalogue still leaves the
     // link to neither.
@@ -324,6 +365,7 @@ pub async fn find_with_places(
     related.extend(
         fetched
             .iter()
+            .chain(&relating)
             .map(|c| (c.catalogue.clone(), c.source_id.clone())),
     );
     let mut related = related_keys(&related);
@@ -416,12 +458,13 @@ pub fn card_key(catalogue: &str, source_id: &str) -> Option<String> {
     crate::also_on::valid_key(&key).then_some(key)
 }
 /// The group keys of the resources built from `card`: its keys that name the thing (not the
-/// `url:` keys of the links people share for it) and its own [`card_key`].
+/// `url:` keys of the links people share for it, nor the [`RELATING`] keys of the things it
+/// relates) and its own [`card_key`].
 pub fn backed_keys(card: &CardRow) -> Vec<String> {
     let mut keys: Vec<String> = card
         .keys
         .iter()
-        .filter(|k| !k.starts_with("url:") && crate::also_on::valid_key(k))
+        .filter(|k| !k.starts_with("url:") && !relating(k) && crate::also_on::valid_key(k))
         .cloned()
         .collect();
     keys.extend(card_key(&card.catalogue, &card.source_id));
@@ -455,6 +498,7 @@ pub fn document(card: &CardRow, uri: &str) -> Option<ResourceMeta> {
             url: page,
         });
     }
+    shown(&mut doc, card);
     doc.catalogue = Some(CatalogueRef {
         catalogue: card.catalogue.clone(),
         source_id: card.source_id.clone(),
@@ -463,11 +507,90 @@ pub fn document(card: &CardRow, uri: &str) -> Option<ResourceMeta> {
     });
     fit(doc)
 }
+/// What `card` shows beyond its name and description (`details.card`), into `doc` as a fetched
+/// card of the same item carries it: its site's name, its facts (`attributes`, under the names
+/// its on-demand source gives them, so the card reads the same however it was made), its
+/// address and image, and the credit its catalogue's licence asks for. Strings only, each
+/// within the document's bounds (a value that is not is left out).
+fn shown(doc: &mut ResourceMeta, card: &CardRow) {
+    let Some(shown) = card.shown.as_ref().and_then(Value::as_object) else {
+        return;
+    };
+    let text = |v: &Value| {
+        v.as_str()
+            .map(str::trim)
+            .filter(|s| {
+                !s.is_empty() && s.len() <= 512 && !crate::capability::contains_credential(s)
+            })
+            .map(str::to_owned)
+    };
+    let strings = |key: &str| -> std::collections::BTreeMap<String, String> {
+        shown
+            .get(key)
+            .and_then(Value::as_object)
+            .map(|m| {
+                m.iter()
+                    .filter(|(k, _)| {
+                        (1..=32).contains(&k.len())
+                            && k.bytes()
+                                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+                    })
+                    .filter_map(|(k, v)| Some((k.clone(), text(v)?)))
+                    .take(32)
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    if let Some(site) = shown.get("site").and_then(text) {
+        doc.site = site;
+    }
+    let twin = Catalogue::parse(&card.catalogue)
+        .and_then(Catalogue::twin)
+        .and_then(crate::sources::by_name);
+    doc.attributes = strings("facts");
+    doc.attributes
+        .retain(|k, _| twin.is_some_and(|source| source.facts().contains(&k.as_str())));
+    doc.address = strings("address");
+    doc.image = shown
+        .get("image")
+        .and_then(text)
+        .filter(|u| crate::sources::web_url(u).is_some_and(|u| u.scheme() == "https"));
+    doc.attribution = Catalogue::parse(&card.catalogue)
+        .and_then(Catalogue::attribution)
+        .map(str::to_owned);
+}
+/// The attributes a card built from a catalogue card may hold: those its catalogue's on-demand
+/// source writes (`Catalogue::twin`); none for the others.
+fn attributes_of(doc: &ResourceMeta) -> &'static [&'static str] {
+    doc.catalogue
+        .as_ref()
+        .and_then(|c| Catalogue::parse(&c.catalogue))
+        .and_then(Catalogue::twin)
+        .and_then(crate::sources::by_name)
+        .map_or(&[], |source| source.facts())
+}
+/// The facts of a card built from a catalogue card that names its on-demand source
+/// (`Catalogue::twin`): its attributes that source shows (`sources::facts` of a fetched card).
+pub fn card_facts(doc: &ResourceMeta) -> Option<std::collections::BTreeMap<String, String>> {
+    if doc.source != SOURCE {
+        return None;
+    }
+    let twin = Catalogue::parse(&doc.catalogue.as_ref()?.catalogue)?.twin()?;
+    let source = crate::sources::by_name(twin)?;
+    let facts: std::collections::BTreeMap<String, String> = doc
+        .attributes
+        .iter()
+        .filter(|(k, v)| source.facts().contains(&k.as_str()) && !v.trim().is_empty())
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    (!facts.is_empty()).then_some(facts)
+}
 /// `doc` within the document's size: its description cut by halves, then without it, then
 /// without labels; `None` when even that does not fit.
 pub(crate) fn fit(mut doc: ResourceMeta) -> Option<ResourceMeta> {
+    let allowed = attributes_of(&doc);
     loop {
-        if doc.validate(&[]).is_ok() {
+        if doc.validate(allowed).is_ok() {
             return Some(doc);
         }
         match doc.description.as_mut() {
@@ -1391,6 +1514,7 @@ mod tests {
             lat: None,
             content_hash: vec![0; 32],
             article: None,
+            shown: None,
         }
     }
 

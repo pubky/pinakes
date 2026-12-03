@@ -254,6 +254,7 @@ pub fn importers(
     importers.extend(super::podcastindex::importer(config));
     importers.extend(super::tranco::importer(config, egress));
     importers.extend(super::software::importer(config));
+    importers.extend(super::gleif::importer(config));
     importers
 }
 

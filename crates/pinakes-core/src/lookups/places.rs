@@ -250,6 +250,7 @@ pub mod also_on {
     use crate::{
         also_on::{self, Context, Source, Subject},
         lookups::{get, item, places, send, wikidata as items, wikidata::wikidata_item},
+        model::{Credit, CreditField, CreditProvider, ResourceMeta},
         resolver::RetryLater,
     };
     use anyhow::Result;
@@ -279,16 +280,22 @@ pub mod also_on {
             crate::links::osm::parse_id(&subject.uri).is_some() && osm_tag(subject).is_some()
         }
         async fn lookup(&self, cx: &Context, subject: &Subject) -> Result<also_on::Found> {
+            // Nothing found while the card shows what this source filled: it is read again, so it
+            // loses it now rather than when its rows expire.
+            let gone = || also_on::Found {
+                reread: subject.doc.as_ref().is_some_and(filled),
+                ..Default::default()
+            };
             let (Some(osm), Some(qid)) =
                 (crate::links::osm::parse_id(&subject.uri), osm_tag(subject))
             else {
-                return Ok(also_on::Found::default());
+                return Ok(gone());
             };
             let Some((raw, hub)) = item(cx, &qid).await? else {
-                return Ok(also_on::Found::default());
+                return Ok(gone());
             };
             if !places::names(&osm, &qid, &raw) {
-                return Ok(also_on::Found::default());
+                return Ok(gone());
             }
             let found = places::from_item(&osm, &qid, &raw).into_also_on("wikidata");
             let mut links = vec![also_on::Link::new(
@@ -298,13 +305,298 @@ pub mod also_on {
             )];
             // The place links first, then the Wikipedia editions in their preferred order.
             links.extend(found.links);
-            links.extend(editions(&hub));
+            let editions = editions(&hub);
+            let (mut facts, unread) = item_facts(cx, &subject.uri, &raw, &editions).await;
+            facts.push(also_on::Fact::new("item", qid.as_str()));
+            facts.retain(also_on::valid_fact);
+            links.extend(editions);
+            // The card is read again now when what it would take changed. Not after a partial
+            // read: the rows recorded before stay, so the card would take the same again.
+            let reread = !unread
+                && subject.doc.as_ref().is_some_and(|doc| {
+                    let mut after = doc.clone();
+                    self.fill_card(&facts, &mut after);
+                    (&after.image, &after.description, &after.credits)
+                        != (&doc.image, &doc.description, &doc.credits)
+                });
             Ok(also_on::Found {
                 keys: found.keys,
                 links,
+                facts,
+                reread,
+                // Commons, a Wikipedia or Wikidata's labels did not answer: what was read stands,
+                // nothing recorded before goes, and the run comes back.
+                retry_after: unread.then_some(std::time::Duration::from_secs(300)),
+                keep_stored: if unread {
+                    also_on::Keep::All
+                } else {
+                    also_on::Keep::Nothing
+                },
                 ..Default::default()
             })
         }
+        fn fills(&self) -> &'static [&'static str] {
+            FILLS
+        }
+        /// An OpenStreetMap object's card without an image or a description of its own takes its
+        /// item's image (Commons, credited to its author under its licence) and its Wikipedia
+        /// summary (credited to Wikipedia's contributors, CC BY-SA 4.0), after taking out the
+        /// ones it took before: on an OSM card a Commons image or a Wikipedia text is only ever
+        /// this source's. Only while the object's `wikidata` tag still names the item the facts
+        /// are of, and only from one reading: a field whose facts hold two values (rows of two
+        /// readings kept after a partial one) is not filled.
+        fn fill_card(&self, facts: &[also_on::Fact], doc: &mut ResourceMeta) -> bool {
+            if crate::links::osm::parse_id(&doc.url).is_none() {
+                return false;
+            }
+            for credit in doc.credits.iter().filter(|c| ours(c)) {
+                match credit.field {
+                    CreditField::Image => doc.image = None,
+                    CreditField::Description => doc.description = None,
+                }
+            }
+            doc.credits.retain(|c| !ours(c));
+            // The one value of a fact; `Err` when the facts hold several.
+            let one = |name: &str| -> Result<Option<String>, ()> {
+                let mut values = facts.iter().filter(|f| f.name == name).map(|f| &f.value);
+                match (values.next(), values.next()) {
+                    (first, None) => Ok(first.cloned()),
+                    _ => Err(()),
+                }
+            };
+            let tag = doc.attributes.get("wikidata").map(|t| t.trim().to_owned());
+            if one("item")
+                .ok()
+                .flatten()
+                .is_none_or(|item| Some(item) != tag)
+            {
+                return false;
+            }
+            let mut wrote = false;
+            let image = (|| {
+                let (url, page, license) =
+                    (one("image")?, one("image_page")?, one("image_license")?);
+                let (author, license_url) = (one("image_author")?, one("image_license_url")?);
+                Ok::<_, ()>((url, page, license, author, license_url))
+            })();
+            if let (None, Ok((Some(url), Some(page), Some(license), author, license_url))) =
+                (&doc.image, image)
+            {
+                // A licence that asks for its author is never shown without one.
+                let credit = (author.is_some() || UNATTRIBUTED.contains(&license.as_str()))
+                    .then(|| {
+                        Credit {
+                            field: CreditField::Image,
+                            provider: CreditProvider::WikimediaCommons,
+                            source_url: full_url(&page),
+                            author,
+                            license,
+                            license_url: license_url.map(|u| full_url(&u)),
+                            lang: None,
+                            excerpted: false,
+                            modified: false,
+                            subject: None,
+                        }
+                        .bounded()
+                    })
+                    .flatten();
+                if let Some(credit) = credit {
+                    doc.image = Some(full_url(&url));
+                    doc.credits.push(credit);
+                    wrote = true;
+                }
+            }
+            let summary =
+                (|| Ok::<_, ()>((one("summary")?, one("summary_page")?, one("summary_lang")?)))();
+            if let (None, Ok((Some(text), Some(page), Some(lang)))) = (&doc.description, summary) {
+                let credit = Credit {
+                    field: CreditField::Description,
+                    provider: CreditProvider::Wikipedia,
+                    source_url: full_url(&page),
+                    author: Some("Wikipedia contributors".into()),
+                    license: crate::music_enrichment::WIKIPEDIA_LICENSE.0.into(),
+                    license_url: Some(crate::music_enrichment::WIKIPEDIA_LICENSE.1.into()),
+                    lang: Some(lang),
+                    // A summary is the article's first paragraphs, cut further when long.
+                    excerpted: true,
+                    modified: false,
+                    subject: None,
+                }
+                .bounded();
+                if let Some(credit) =
+                    credit.filter(|_| !crate::capability::contains_credential(&text))
+                {
+                    doc.description = Some(text);
+                    doc.credits.push(credit);
+                    wrote = true;
+                }
+            }
+            wrote
+        }
+    }
+
+    /// The facts an OSM card fills itself with ([`OsmWikidata::fill_card`]): the item they are
+    /// of, its image with its credit, its summary with its credit.
+    const FILLS: &[&str] = &[
+        "item",
+        "image",
+        "image_page",
+        "image_author",
+        "image_license",
+        "image_license_url",
+        "summary",
+        "summary_lang",
+        "summary_page",
+    ];
+    /// The longest summary a fact holds (bytes).
+    const SUMMARY_CAP: usize = 512;
+    /// The licences `wikimedia::free_file` accepts without an author.
+    const UNATTRIBUTED: &[&str] = &["CC0-1.0", "public-domain"];
+
+    /// Whether a credit is of a value this source fills ([`OsmWikidata::fill_card`]).
+    fn ours(c: &Credit) -> bool {
+        matches!(
+            (c.field, c.provider),
+            (CreditField::Image, CreditProvider::WikimediaCommons)
+                | (CreditField::Description, CreditProvider::Wikipedia)
+        )
+    }
+    /// Whether an OSM card shows a value this source filled.
+    fn filled(doc: &ResourceMeta) -> bool {
+        crate::links::osm::parse_id(&doc.url).is_some() && doc.credits.iter().any(ours)
+    }
+
+    /// A URL as a fact holds it: its percent-encoded UTF-8 (a file or article name in Cyrillic,
+    /// Greek or CJK takes three times the bytes encoded) as the characters, when parsing that
+    /// back gives the very URL ([`full_url`]); else as it is.
+    fn short_url(url: &str) -> String {
+        let bytes = url.as_bytes();
+        let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
+        let mut i = 0;
+        while i < bytes.len() {
+            let hex = |at: usize| {
+                bytes
+                    .get(at + 1..at + 3)
+                    .and_then(|h| std::str::from_utf8(h).ok())
+                    .and_then(|h| u8::from_str_radix(h, 16).ok())
+            };
+            // Only escapes of bytes over 0x7f: an escaped ASCII character stays escaped.
+            match (bytes[i], hex(i)) {
+                (b'%', Some(b)) if b >= 0x80 => {
+                    out.push(b);
+                    i += 3;
+                }
+                (b, _) => {
+                    out.push(b);
+                    i += 1;
+                }
+            }
+        }
+        match String::from_utf8(out) {
+            Ok(short) if full_url(&short) == url && !short.chars().any(char::is_control) => short,
+            _ => url.to_owned(),
+        }
+    }
+    /// A URL from a fact ([`short_url`]) as a link: its characters percent-encoded again.
+    fn full_url(fact: &str) -> String {
+        url::Url::parse(fact).map_or_else(|_| fact.to_owned(), |u| u.to_string())
+    }
+    /// Text on one line, as a fact holds it: each line trimmed, empty ones dropped, joined
+    /// with "; " (Commons gives an author of a derived work on two lines).
+    fn one_line(text: &str) -> String {
+        text.lines()
+            .map(|l| l.chars().filter(|c| !c.is_control()).collect::<String>())
+            .map(|l| l.trim().to_owned())
+            .filter(|l| !l.is_empty())
+            .collect::<Vec<_>>()
+            .join("; ")
+    }
+
+    /// What an OSM object's item gives its card as facts: its own (`wikipedia::Extra::OsmPlace`), its
+    /// image (`P18`, read on Commons with its licence: `wikimedia::credited_image`) and the summary
+    /// of its English Wikipedia article, else of its first edition in `editions`' order. Whether a
+    /// service did not answer (then its part is missing).
+    async fn item_facts(
+        cx: &Context,
+        subject: &str,
+        raw: &Value,
+        editions: &[also_on::Link],
+    ) -> (Vec<also_on::Fact>, bool) {
+        use crate::{wikimedia::Found as Read, wikipedia::Extra};
+        let mut facts = vec![];
+        let mut unread = false;
+        let wanted = crate::wikipedia::extra_items(raw, Extra::OsmPlace);
+        let labels = if wanted.is_empty() {
+            Default::default()
+        } else {
+            match crate::hubs::wikidata::labels(&cx.egress, &wanted).await {
+                Ok(labels) => labels,
+                Err(_) => {
+                    unread = true;
+                    Default::default()
+                }
+            }
+        };
+        for (name, value) in crate::wikipedia::item_extra_facts(raw, &labels, Extra::OsmPlace) {
+            facts.push(also_on::Fact::new(name, value));
+        }
+        let file = crate::hubs::wikidata::best(&raw["claims"]["P18"])
+            .into_iter()
+            .find_map(|s| s["datavalue"]["value"].as_str())
+            .and_then(crate::wikimedia::file_name);
+        if let Some(file) = file {
+            let width = cx.config.web.music_image_width;
+            match crate::wikimedia::credited_image(&cx.egress, &file, width, subject).await {
+                Read::Value(url, credit) => {
+                    let mut image = vec![
+                        also_on::Fact::new("image", short_url(&url)),
+                        also_on::Fact::new("image_page", short_url(&credit.source_url)),
+                        also_on::Fact::new("image_license", credit.license),
+                    ];
+                    if let Some(author) = credit.author.as_deref().map(one_line) {
+                        image.push(also_on::Fact::new("image_author", author));
+                    }
+                    if let Some(url) = credit.license_url {
+                        image.push(also_on::Fact::new("image_license_url", short_url(&url)));
+                    }
+                    // An image some fact of which a fact can't hold is none: never half a credit.
+                    if image.iter().all(also_on::valid_fact) {
+                        facts.extend(image);
+                    }
+                }
+                Read::Missing => {}
+                Read::Unread => unread = true,
+            }
+        }
+        let page = editions
+            .iter()
+            .find(|l| l.site == "Wikipedia (en)")
+            .or_else(|| editions.iter().find(|l| l.site.starts_with("Wikipedia (")))
+            .map(|l| l.uri.clone());
+        if let Some(page) = page {
+            match crate::music_enrichment::article_summary(&cx.egress, &page).await {
+                // A summary that carries a credential is never stored, not even as a fact.
+                Read::Value(text, _) if crate::capability::contains_credential(&text) => {}
+                Read::Value(text, credit) => {
+                    // One paragraph: a line break is a space (a fact holds no control character).
+                    let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+                    let (text, _) = crate::music_enrichment::excerpt(&text, SUMMARY_CAP);
+                    let mut summary = vec![
+                        also_on::Fact::new("summary", text),
+                        also_on::Fact::new("summary_page", short_url(&credit.source_url)),
+                    ];
+                    if let Some(lang) = credit.lang {
+                        summary.push(also_on::Fact::new("summary_lang", lang));
+                    }
+                    if summary.iter().all(also_on::valid_fact) {
+                        facts.extend(summary);
+                    }
+                }
+                Read::Missing => {}
+                Read::Unread => unread = true,
+            }
+        }
+        (facts, unread)
     }
 
     /// The one OSM object an item names: its OSM relation (P402) when it has exactly one, else its
@@ -627,7 +919,9 @@ pub mod also_on {
     #[cfg(test)]
     mod tests {
         use super::*;
-        use crate::lookups::fixture::{at, context, keys, read, recorded, subject, JSON};
+        use crate::lookups::fixture::{
+            at, context, keys, read, recorded, recorded_but_busy, subject, JSON,
+        };
 
         fn entity(q: &str) -> String {
             crate::hubs::wikidata::entities_lookup(&[q.to_owned()])
@@ -775,6 +1069,195 @@ pub mod also_on {
                 Some("Q64;Q90")
             )));
             assert!(!OsmWikidata.applies(&subject("https://example.org/", Some("Q64"))));
+        }
+
+        /// A tagged object its item names back takes the item's facts, its Commons image and its
+        /// English Wikipedia summary, each credited, when its card has none of its own; a card
+        /// with its own keeps it, and a card that is no OSM object takes nothing.
+        #[tokio::test(start_paused = true)]
+        async fn a_tagged_object_takes_its_items_image_summary_and_facts() {
+            let cx = recorded(vec![]);
+            let museum = subject(
+                "https://www.openstreetmap.org/relation/3768127",
+                Some("Q685038"),
+            );
+            let found = OsmWikidata.lookup(&cx, &museum).await.unwrap();
+            assert_eq!(keys(&found), ["osm:relation/3768127", "wikidata:Q685038"]);
+            assert!(found.retry_after.is_none(), "{found:?}");
+            let fact = |name: &str| {
+                found
+                    .facts
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map(|f| f.value.as_str())
+            };
+            assert_eq!(fact("inception"), Some("1819"));
+            assert!(fact("heritage").is_some_and(|h| !h.is_empty()));
+            assert_eq!(fact("architect"), None);
+            // A fact holds a URL's characters; the card's link is encoded again.
+            assert!(fact("image").unwrap().contains("Kunsthaus_Zürich"));
+            assert_eq!(fact("item"), Some("Q685038"));
+            assert_eq!(fact("image_license"), Some("CC-BY-SA-3.0"));
+            assert_eq!(fact("image_author"), Some("Roland zh"));
+            assert_eq!(fact("summary_lang"), Some("en"));
+            assert!(fact("summary")
+                .unwrap()
+                .starts_with("The Kunsthaus Zürich is an art museum"));
+            assert!(fact("summary").unwrap().len() <= SUMMARY_CAP);
+            assert!(found.reread);
+
+            let mut doc = museum.doc.clone().unwrap();
+            assert!(OsmWikidata.fill_card(&found.facts, &mut doc));
+            assert_eq!(doc.image, fact("image").map(full_url));
+            assert!(doc
+                .image
+                .as_deref()
+                .unwrap()
+                .contains("Kunsthaus_Z%C3%BCrich"));
+            assert_eq!(doc.description.as_deref(), fact("summary"));
+            let credit = |field| doc.credits.iter().find(|c| c.field == field).unwrap();
+            let image = credit(CreditField::Image).clone();
+            assert_eq!(image.provider, CreditProvider::WikimediaCommons);
+            assert_eq!(image.license, "CC-BY-SA-3.0");
+            assert!(image
+                .source_url
+                .starts_with("https://commons.wikimedia.org/wiki/File:"));
+            let text = credit(CreditField::Description).clone();
+            assert_eq!(
+                (text.provider, text.lang.as_deref(), text.excerpted),
+                (CreditProvider::Wikipedia, Some("en"), true)
+            );
+            assert_eq!(
+                text.source_url,
+                "https://en.wikipedia.org/wiki/Kunsthaus_Z%C3%BCrich"
+            );
+            // Filled again from the same facts: the same card; from none: what it took goes.
+            let again = doc.clone();
+            assert!(OsmWikidata.fill_card(&found.facts, &mut doc));
+            let json = |d: &crate::model::ResourceMeta| serde_json::to_value(d).unwrap();
+            assert_eq!(json(&doc), json(&again));
+            assert!(!OsmWikidata.fill_card(&[], &mut doc));
+            assert!(doc.image.is_none() && doc.description.is_none() && doc.credits.is_empty());
+            // A card with its own image keeps it and takes the summary only.
+            doc.image = Some("https://example.org/own.jpg".into());
+            assert!(OsmWikidata.fill_card(&found.facts, &mut doc));
+            assert_eq!(doc.image.as_deref(), Some("https://example.org/own.jpg"));
+            assert_eq!(doc.credits.len(), 1);
+            // A card that is no OSM object takes nothing and loses nothing.
+            let mut web = crate::model::ResourceMeta::new("https://example.org/", "web", 60);
+            web.image = Some("https://example.org/a.jpg".into());
+            web.credits.push(image.clone());
+            let before = web.clone();
+            assert!(!OsmWikidata.fill_card(&found.facts, &mut web));
+            assert_eq!(json(&web), json(&before));
+
+            // Facts of another item than the object's tag names now, or two readings of one fact
+            // (rows kept after a partial read): nothing is filled.
+            let mut retagged = museum.doc.clone().unwrap();
+            retagged.attributes.insert("wikidata".into(), "Q1".into());
+            assert!(!OsmWikidata.fill_card(&found.facts, &mut retagged));
+            let mut two = found.facts.clone();
+            two.push(also_on::Fact::new("image_author", "Someone else"));
+            let mut doc = museum.doc.clone().unwrap();
+            assert!(OsmWikidata.fill_card(&two, &mut doc));
+            assert!(doc.image.is_none() && doc.description.is_some());
+            // A licence that asks for an author never shows without one; CC0 needs none.
+            let mut anonymous: Vec<_> = found
+                .facts
+                .iter()
+                .filter(|f| f.name != "image_author")
+                .cloned()
+                .collect();
+            let mut doc = museum.doc.clone().unwrap();
+            OsmWikidata.fill_card(&anonymous, &mut doc);
+            assert!(doc.image.is_none());
+            for f in anonymous.iter_mut().filter(|f| f.name == "image_license") {
+                f.value = "CC0-1.0".into();
+            }
+            let mut doc = museum.doc.clone().unwrap();
+            OsmWikidata.fill_card(&anonymous, &mut doc);
+            assert!(doc.image.is_some());
+
+            // A restaurant node its item names back: image and summary, no item facts but one date.
+            let node = subject(
+                "https://www.openstreetmap.org/node/4413997053",
+                Some("Q6507158"),
+            );
+            let found = OsmWikidata.lookup(&cx, &node).await.unwrap();
+            assert_eq!(keys(&found), ["osm:node/4413997053", "wikidata:Q6507158"]);
+            let names: Vec<&str> = found.facts.iter().map(|f| f.name.as_str()).collect();
+            assert!(
+                names.contains(&"inception") && names.contains(&"image"),
+                "{names:?}"
+            );
+            assert!(names.contains(&"summary"), "{names:?}");
+        }
+
+        /// A fact holds a URL's characters, three times shorter than their escapes, and gives the
+        /// very URL back; an escaped ASCII character stays escaped. An author on two lines is one.
+        #[test]
+        fn urls_and_authors_as_facts_hold_them() {
+            let encoded = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/%D0%A5%D1%80%D0%B0%D0%BC_%E6%9D%B1%28x%29.jpg/960px-%D0%A5%D1%80%D0%B0%D0%BC_%E6%9D%B1%28x%29.jpg?utm_source=commons.wikimedia.org";
+            let short = short_url(encoded);
+            assert_eq!(
+                short,
+                "https://upload.wikimedia.org/wikipedia/commons/thumb/a/ab/Храм_東%28x%29.jpg/960px-Храм_東%28x%29.jpg?utm_source=commons.wikimedia.org"
+            );
+            assert!(short.len() < encoded.len());
+            assert_eq!(full_url(&short), encoded);
+            // Bytes that are no UTF-8, or a URL the parser would write otherwise: as it is.
+            for url in ["https://example.org/%FF%FE", "https://example.org/a b"] {
+                assert_eq!(short_url(url), url);
+            }
+            assert_eq!(
+                one_line("Original: <b>A</b>\n\n  Derivative work: B \n"),
+                "Original: <b>A</b>; Derivative work: B"
+            );
+        }
+
+        /// A card that shows what this source filled is read again when its object's item no
+        /// longer gives it (the tag is gone, or names another item), so it loses it now.
+        #[tokio::test(start_paused = true)]
+        async fn a_filled_card_whose_item_is_gone_is_read_again() {
+            let cx = context(vec![]);
+            let mut node = subject("https://www.openstreetmap.org/node/1", Some("Q64"));
+            let doc = node.doc.as_mut().unwrap();
+            doc.image = Some("https://upload.wikimedia.org/x.jpg".into());
+            doc.credits.push(crate::model::Credit {
+                field: CreditField::Image,
+                provider: CreditProvider::WikimediaCommons,
+                source_url: "https://commons.wikimedia.org/wiki/File:X.jpg".into(),
+                author: Some("A".into()),
+                license: "CC-BY-4.0".into(),
+                license_url: None,
+                lang: None,
+                excerpted: false,
+                modified: false,
+                subject: None,
+            });
+            assert!(OsmWikidata.lookup(&cx, &node).await.unwrap().reread);
+            node.doc.as_mut().unwrap().credits.clear();
+            assert!(!OsmWikidata.lookup(&cx, &node).await.unwrap().reread);
+        }
+
+        /// Commons or a Wikipedia that does not answer costs only its part: the keys and links
+        /// stand, nothing recorded before goes, and the run comes back.
+        #[tokio::test(start_paused = true)]
+        async fn an_unread_image_or_summary_keeps_what_was_recorded() {
+            let cx = recorded_but_busy(
+                vec![],
+                &["https://en.wikipedia.org/api/rest_v1/page/summary/Kunsthaus%5FZ%C3%BCrich"],
+            );
+            let museum = subject(
+                "https://www.openstreetmap.org/relation/3768127",
+                Some("Q685038"),
+            );
+            let found = OsmWikidata.lookup(&cx, &museum).await.unwrap();
+            assert_eq!(keys(&found), ["osm:relation/3768127", "wikidata:Q685038"]);
+            assert!(found.facts.iter().any(|f| f.name == "image"));
+            assert!(!found.facts.iter().any(|f| f.name == "summary"));
+            assert!(found.retry_after.is_some());
+            assert_eq!(found.keep_stored, also_on::Keep::All);
         }
 
         #[tokio::test(start_paused = true)]
