@@ -828,6 +828,45 @@ pub fn genres(musicbrainz: &[String], wikidata: &[String]) -> Vec<String> {
     }
     all
 }
+/// The fact that says a music link's `genre` fact ([`genre_facts`]) holds MusicBrainz's genres:
+/// its value is the page of the entity they are of. A read turns it into MusicBrainz's credit and
+/// never shows it (`api`).
+pub const GENRE_CREDIT_FACT: &str = "genre_credit";
+/// The `genre` fact a music link's card takes from the entity MusicBrainz relates it to, as the
+/// entity's own MusicBrainz page shows it: MusicBrainz's top genres ([`musicbrainz_genres`]), else
+/// the music genres of the entity's own Wikidata item (`music_enrichment::own_item_of`,
+/// `music_enrichment::item_genres`), named, ordered and capped by [`genres`] and
+/// [`genre_fact`]; with MusicBrainz's genres, [`GENRE_CREDIT_FACT`] too. An error when Wikidata
+/// did not answer, with its wait (`RetryLater`) when it named one.
+pub(crate) async fn genre_facts(
+    cx: &Context,
+    entity: &musicbrainz::Entity,
+) -> Result<Vec<crate::also_on::Fact>> {
+    use crate::music_enrichment::{own_item_of, read_item_genres, EntityItem};
+    let musicbrainz = musicbrainz_genres(entity);
+    let wikidata = if musicbrainz.is_empty() {
+        match own_item_of(&cx.egress, entity).await {
+            Ok(EntityItem::Item(qid)) => read_item_genres(&cx.egress, &qid)
+                .await
+                .map_err(|(_, error)| error)?,
+            Ok(EntityItem::None | EntityItem::Unclear) => vec![],
+            Err((_, error)) => return Err(error),
+        }
+    } else {
+        vec![]
+    };
+    let mut facts = vec![];
+    if let Some(genre) = genre_fact(&genres(&musicbrainz, &wikidata)) {
+        facts.push(crate::also_on::Fact::new("genre", genre));
+        if !musicbrainz.is_empty() {
+            facts.push(crate::also_on::Fact::new(
+                GENRE_CREDIT_FACT,
+                crate::links::musicbrainz::entity_page(entity.kind, &entity.mbid),
+            ));
+        }
+    }
+    Ok(facts)
+}
 /// The `genre` fact of `genres`: joined with "; ", as many as fit [`ARTIST_ATTRIBUTE_MAX`]
 /// bytes whole, in order; `None` for none.
 pub(crate) fn genre_fact(genres: &[String]) -> Option<String> {

@@ -471,7 +471,7 @@ pub async fn enrich_within(
     let genres = async {
         let qid = genre_item.as_deref()?;
         Some(
-            within(deadline, item_genres(egress, &entity.mbid, qid))
+            within(deadline, Box::pin(item_genres(egress, &entity.mbid, qid)))
                 .await
                 .unwrap_or_else(|| {
                     timed_out(&entity.mbid, "wikidata_genres");
@@ -603,28 +603,15 @@ async fn wikimedia(
     entity: &musicbrainz::Entity,
     width: u32,
 ) -> (Enrichment, Option<String>) {
-    let qid = match own_item(&entity.urls) {
-        // The item the entity's own relation names is read back like a found one: a recording's
-        // relation may name its song (a work), a release's its album (the release group's item).
-        // Such an item is not the entity's, and none is looked for in its place.
-        Own::Item(qid) => match read_back(egress, &qid).await {
-            Ok(item) => item
-                .filter(|item| is_own(entity, item))
-                .map(|item| item.qid),
-            Err(error) => {
-                unread(&entity.mbid, "wikidata_item", &error);
-                return (Enrichment::unread(), None);
-            }
-        },
+    let qid = match own_item_of(egress, entity).await {
+        Ok(EntityItem::Item(qid)) => Some(qid),
+        Ok(EntityItem::None) => None,
         // An entity whose own relations are unclear is not looked up otherwise.
-        Own::Unclear => return (Enrichment::missing(), None),
-        Own::None => match named_item(egress, entity).await {
-            Ok(qid) => qid,
-            Err(error) => {
-                unread(&entity.mbid, "wikidata_search", &error);
-                return (Enrichment::unread(), None);
-            }
-        },
+        Ok(EntityItem::Unclear) => return (Enrichment::missing(), None),
+        Err((step, error)) => {
+            unread(&entity.mbid, step, &error);
+            return (Enrichment::unread(), None);
+        }
     };
     // Only a recording has text without an item of its own: its work's.
     if qid.is_none() && entity.kind != MbKind::Recording {
@@ -665,8 +652,64 @@ async fn wikimedia(
     }
 }
 
+/// The Wikidata item that is `entity`'s own ([`own_item_of`]).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum EntityItem {
+    Item(String),
+    None,
+    /// The entity's own relations name several items: none is looked for.
+    Unclear,
+}
+/// `entity`'s own Wikidata item: the one its own `wikidata` relation names, read back and checked
+/// to be the entity's ([`is_own`]: a recording's relation may name its song, a release's its
+/// album, and such an item is not the entity's, nor is another looked for in its place); without
+/// a relation, the one item that carries its MBID, or an artist's Discogs pages name
+/// ([`named_item`]). `Err` with the step when Wikidata did not answer.
+pub(crate) async fn own_item_of(
+    egress: &Egress,
+    entity: &musicbrainz::Entity,
+) -> Result<EntityItem, (&'static str, anyhow::Error)> {
+    match own_item(&entity.urls) {
+        Own::Item(qid) => match read_back(egress, &qid).await {
+            Ok(item) => Ok(item
+                .filter(|item| is_own(entity, item))
+                .map_or(EntityItem::None, |item| EntityItem::Item(item.qid))),
+            Err(error) => Err(("wikidata_item", error)),
+        },
+        Own::Unclear => Ok(EntityItem::Unclear),
+        Own::None => match named_item(egress, entity).await {
+            Ok(qid) => Ok(qid.map_or(EntityItem::None, EntityItem::Item)),
+            Err(error) => Err(("wikidata_search", error)),
+        },
+    }
+}
+
 /// The class of a music genre's item (P31): "music genre".
 pub const MUSIC_GENRE: &str = "Q188451";
+/// Which of `qids` (one batch) are music genres ([`music_genres`]): read together, and one at a
+/// time when together they are over the read's cap; an item too large alone is none. An error
+/// when Wikidata did not answer.
+async fn genre_items(egress: &Egress, qids: &[String]) -> anyhow::Result<Vec<String>> {
+    match gone_is(wikidata::entities_answer(egress, qids).await, None) {
+        Ok(answer) => Ok(music_genres(answer.as_ref())),
+        Err(error) if crate::resolver::egress::over_cap(&error) && qids.len() > 1 => {
+            let mut music = vec![];
+            for qid in qids {
+                match gone_is(
+                    wikidata::entities_answer(egress, std::slice::from_ref(qid)).await,
+                    None,
+                ) {
+                    Ok(answer) => music.extend(music_genres(answer.as_ref())),
+                    Err(error) if crate::resolver::egress::over_cap(&error) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(music)
+        }
+        Err(error) if crate::resolver::egress::over_cap(&error) => Ok(vec![]),
+        Err(error) => Err(error),
+    }
+}
 /// The items of a `wbgetentities` answer that are music genres (P31 [`MUSIC_GENRE`], at its best
 /// rank), by the ID asked for: a redirected one's too.
 fn music_genres(answer: Option<&Value>) -> Vec<String> {
@@ -693,21 +736,34 @@ fn music_genres(answer: Option<&Value>) -> Vec<String> {
 /// one by its class (P31 [`MUSIC_GENRE`], at its best rank): a writer's, a painter's or a film
 /// maker's item names literary, art and film genres too, which no MusicBrainz card takes. The
 /// item is the answer its read back left in the egress's cache (the request every reader of
-/// items makes); its genres' items are read ten to a request, their labels in one. Missing
+/// items makes); its genres' items are read ten to a request (one at a time when ten are over
+/// the read's cap), their labels in one. Missing
 /// for an item gone, too large to read or naming no music genre with a label; unread when
-/// Wikidata does not answer.
-async fn item_genres(egress: &Egress, mbid: &str, qid: &str) -> Genres {
+/// Wikidata does not answer ([`read_item_genres`], logged).
+pub(crate) async fn item_genres(egress: &Egress, mbid: &str, qid: &str) -> Genres {
+    match read_item_genres(egress, qid).await {
+        Ok(genres) if genres.is_empty() => Genres::Missing,
+        Ok(genres) => Genres::Value(genres),
+        Err((step, error)) => {
+            unread(mbid, step, &error);
+            Genres::Unread
+        }
+    }
+}
+/// [`item_genres`]' read: the genres, none when missing, or the step and the error when
+/// Wikidata did not answer (its wait, `RetryLater`, kept in the error).
+pub(crate) async fn read_item_genres(
+    egress: &Egress,
+    qid: &str,
+) -> Result<Vec<String>, (&'static str, anyhow::Error)> {
     use crate::wikipedia::{extra_items, item_extra_facts, Extra};
     let answer = match gone_is(
         wikidata::entities_answer(egress, &[qid.to_owned()]).await,
         None,
     ) {
         Ok(answer) => answer,
-        Err(error) if crate::resolver::egress::over_cap(&error) => return Genres::Missing,
-        Err(error) => {
-            unread(mbid, "wikidata_genres", &error);
-            return Genres::Unread;
-        }
+        Err(error) if crate::resolver::egress::over_cap(&error) => return Ok(vec![]),
+        Err(error) => return Err(("wikidata_genres", error)),
     };
     // A redirected ID answers as the item it redirects to.
     let Some(item) = answer.as_ref().and_then(|v| {
@@ -716,44 +772,33 @@ async fn item_genres(egress: &Egress, mbid: &str, qid: &str) -> Genres {
             .values()
             .find(|e| e.get("missing").is_none() && e["type"] == "item")
     }) else {
-        return Genres::Missing;
+        return Ok(vec![]);
     };
     let named = extra_items(item, Extra::Music);
     if named.is_empty() {
-        return Genres::Missing;
+        return Ok(vec![]);
     }
     let mut music: Vec<String> = vec![];
     for chunk in named.chunks(wikidata::ITEM_BATCH) {
-        match gone_is(wikidata::entities_answer(egress, chunk).await, None) {
-            Ok(answer) => music.extend(music_genres(answer.as_ref())),
-            // Items too large to read together are not taken.
-            Err(error) if crate::resolver::egress::over_cap(&error) => {}
-            Err(error) => {
-                unread(mbid, "wikidata_genre_items", &error);
-                return Genres::Unread;
-            }
+        match genre_items(egress, chunk).await {
+            Ok(found) => music.extend(found),
+            Err(error) => return Err(("wikidata_genre_items", error)),
         }
     }
     let wanted: Vec<String> = named.into_iter().filter(|q| music.contains(q)).collect();
     if wanted.is_empty() {
-        return Genres::Missing;
+        return Ok(vec![]);
     }
     let labels = match gone_is(wikidata::labels(egress, &wanted).await, Default::default()) {
         Ok(labels) => labels,
-        Err(error) => {
-            unread(mbid, "wikidata_genre_labels", &error);
-            return Genres::Unread;
-        }
+        Err(error) => return Err(("wikidata_genre_labels", error)),
     };
     // Only the music genres have labels here: the others are left out.
     let names: Vec<String> = item_extra_facts(item, &labels, Extra::Music)
         .into_iter()
         .map(|(_, name)| name)
         .collect();
-    match crate::music_sources::genres(&[], &names) {
-        genres if genres.is_empty() => Genres::Missing,
-        genres => Genres::Value(genres),
-    }
+    Ok(crate::music_sources::genres(&[], &names))
 }
 
 /// Logs a transient failure by its class, with the entity and the step; never a URL.

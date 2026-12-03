@@ -1587,32 +1587,48 @@ fn detail(row: &Value) -> Result<ResourceDetail, ApiError> {
     // The read's card, with up to ten possible duplicates.
     let mut card = card(row)?;
     card.maybe_same = same_events(row);
-    fact_credits(&mut card, doc.as_ref(), details.facts.as_ref());
+    let mut details = details;
+    fact_credits(&mut card, doc.as_ref(), &mut details.facts);
     Ok(ResourceDetail { card, details })
 }
 /// A read's credits of the facts it shows: the stored document's credit of its `genre` or
-/// `rating` (MusicBrainz's), with that fact.
+/// `rating` (MusicBrainz's), with that fact; and MusicBrainz's credit of a `genre` fact an also-on
+/// source took from MusicBrainz (`music_sources::genre_facts`), from the page its
+/// `genre_credit` fact names. That fact is never shown.
 fn fact_credits(
     card: &mut Card,
     doc: Option<&ResourceMeta>,
-    facts: Option<&std::collections::BTreeMap<String, String>>,
+    facts: &mut Option<std::collections::BTreeMap<String, String>>,
 ) {
-    let Some(doc) = doc else {
-        return;
-    };
+    let source_page = facts
+        .as_mut()
+        .and_then(|f| f.remove(crate::music_sources::GENRE_CREDIT_FACT));
+    if facts.as_ref().is_some_and(|f| f.is_empty()) {
+        *facts = None;
+    }
+    let shown = |name: &str| facts.as_ref().is_some_and(|f| f.contains_key(name));
+    let stored = doc.map(|d| d.credits.as_slice()).unwrap_or_default();
     for (field, name) in [
         (model::CreditField::Genre, "genre"),
         (model::CreditField::Rating, "rating"),
     ] {
-        let shown = facts.is_some_and(|f| f.contains_key(name));
-        if let Some(credit) = doc
-            .credits
+        if !shown(name) {
+            continue;
+        }
+        let credit = stored
             .iter()
             .find(|c| c.field == field)
-            .filter(|_| shown)
-        {
+            .cloned()
+            .or_else(|| {
+                // Several values of the fact read as one, joined with "; ": its first page.
+                let page = source_page.as_deref()?.split("; ").next()?;
+                (field == model::CreditField::Genre)
+                    .then(|| model::Credit::musicbrainz(field, page))
+                    .and_then(model::Credit::bounded)
+            });
+        if let Some(credit) = credit {
             card.credits.retain(|c| c.field != field);
-            card.credits.push(credit.clone());
+            card.credits.push(credit);
         }
     }
     card.credits.sort_by_key(|c| c.field);

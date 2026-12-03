@@ -444,6 +444,52 @@ async fn a_musicbrainz_card_s_labels_carry_their_credit(pool: PgPool) {
     );
 }
 
+/// A card built from a MusicBrainz catalogue card credits its labels on a read; with the
+/// MusicBrainz catalogue switched off it shows no labels, and no credit of them either.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_catalogue_switched_off_takes_its_labels_credit_along(pool: PgPool) {
+    let uri = "https://musicbrainz.org/release-group/8e8a594f-2175-37b0-b3a6-0d6c3b2a6a8a";
+    let id = pinakes_core::store::ensure_resource(&pool, uri)
+        .await
+        .unwrap();
+    let mut doc = ResourceMeta::new(uri, pinakes_core::catalogue::join::SOURCE, 86400);
+    doc.name = Some("Kind of Blue".into());
+    doc.set_type("MusicAlbum");
+    doc.labels = vec!["jazz".into(), "modal-jazz".into()];
+    doc.catalogue = Some(pinakes_core::model::CatalogueRef {
+        catalogue: "musicbrainz".into(),
+        source_id: "release-group/8e8a594f-2175-37b0-b3a6-0d6c3b2a6a8a".into(),
+        hash: "00".into(),
+        summary: None,
+    });
+    pinakes_core::store::save_document(&pool, &id, 0, &doc)
+        .await
+        .unwrap();
+    let read = |config: Config| {
+        let app = app(&pool, config);
+        let path = format!("/v1/resources/{id}");
+        async move { common::get(&app, &path).await }
+    };
+    let on = read(Config::default()).await;
+    assert_eq!(
+        on["labels"],
+        serde_json::json!(["jazz", "modal-jazz"]),
+        "{on}"
+    );
+    let fields: Vec<&str> = on["credits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["field"].as_str().unwrap())
+        .collect();
+    assert_eq!(fields, ["labels"], "{on}");
+    let mut config = Config::default();
+    config.catalogues.musicbrainz.enabled = false;
+    let off = read(config).await;
+    assert!(off.get("labels").is_none(), "{off}");
+    assert_eq!(off["credits"], serde_json::json!([]), "{off}");
+}
+
 /// A card whose link someone referenced is listed once: as the resource.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_referenced_card_is_listed_once(pool: PgPool) {

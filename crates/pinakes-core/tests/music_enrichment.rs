@@ -36,6 +36,12 @@ const KIND_OF_BLUE: &str =
     "https://musicbrainz.org/release-group/8e8a594f-2175-38c7-a871-abb68ec363e7";
 const GET_LUCKY: &str = "https://musicbrainz.org/recording/833f00e1-781f-4edd-90e4-e52712618862";
 const COLBURN: &str = "https://musicbrainz.org/artist/e7528aba-c5e2-4917-9a52-9b61d56f9a13";
+/// Miles Davis's artist page on Spotify, which MusicBrainz's URL lookup relates to his artist
+/// (the answer is built in code).
+const SPOTIFY_MILES: &str = "https://open.spotify.com/artist/0kbYTNQb4Pb1rPbbaF0pT4";
+/// Kind of Blue's album on Spotify, which the lookup relates to the release (as the release's own
+/// relations name it).
+const SPOTIFY_KIND_OF_BLUE: &str = "https://open.spotify.com/album/1weenld61qoidwYuZ1GESA";
 
 /// The Wikidata answers the fake serves by the item asked (`wd-entities-{Q}`, `wd-pages-{Q}`,
 /// `wd-p18-{Q}`): a request for any other is a request the tests never expect.
@@ -163,6 +169,9 @@ struct Mode {
     labels_busy: bool,
     /// Wikidata answers the read of the genres' items (`GENRES`) with 503 (Retry-After: 120).
     genre_items_busy: bool,
+    /// Wikidata's answer to a read of several genres' items together is over the read's cap;
+    /// one genre's alone is not.
+    genre_items_over_cap: bool,
 }
 /// The genres Miles Davis's item (Q93341) names, with the English label and the class (P31) the
 /// fake answers for each, written in code (not recorded): two labels spelled with " music", as
@@ -437,6 +446,22 @@ impl Transport for Recorded {
             {
                 (200, 0, br#"{"release-count":0,"releases":[]}"#.to_vec())
             }
+            // MusicBrainz's URL lookup: Miles Davis's Spotify page is related to his artist, Kind
+            // of Blue's to the release.
+            ("musicbrainz.org", "/ws/2/url") => {
+                let resource = query("resource");
+                let mut relation = match resource.as_str() {
+                    SPOTIFY_MILES => json!({"target-type": "artist",
+                        "artist": {"id": MILES_MBID, "name": "Miles Davis"}}),
+                    SPOTIFY_KIND_OF_BLUE => json!({"target-type": "release",
+                        "release": {"id": "4c8af71f-5746-4981-92d7-0d6c64db1155", "title": "Kind of Blue"}}),
+                    other => panic!("an unexpected URL lookup: {other}"),
+                };
+                relation["type"] = json!("free streaming");
+                relation["ended"] = json!(false);
+                let answer = json!({"resource": resource, "relations": [relation]});
+                (200, 60, serde_json::to_vec(&answer).unwrap())
+            }
             ("musicbrainz.org", path) => {
                 let file = match path.trim_start_matches("/ws/2/") {
                     "artist/b5416a54-4941-4fcf-b2a0-7f98da6f9344" => "mb-artist-sefa.json",
@@ -523,6 +548,12 @@ impl Transport for Recorded {
                             .split('|')
                             .all(|id| GENRES.iter().any(|(q, _, _)| *q == id)) =>
                 {
+                    if mode.genre_items_over_cap && query("ids").contains('|') {
+                        return Err(pinakes_core::resolver::egress::BodyTooLarge {
+                            cap: 8 * 1024 * 1024,
+                        }
+                        .into());
+                    }
                     if mode.genre_items_busy {
                         return Ok(Fetched {
                             retry_after_secs: 120,
@@ -2045,6 +2076,187 @@ async fn an_entity_without_genres_takes_its_item_s(pool: PgPool) {
     );
     assert_eq!(musicbrainz(&own), [CreditField::Genre, CreditField::Rating]);
     assert!(!asked_labels(&t));
+}
+
+/// A music link's card (Miles Davis's Spotify page) takes the genres of the entity MusicBrainz
+/// relates it to, through the `musicbrainz` source, as the entity's own MusicBrainz page shows
+/// them: MusicBrainz's top genres, with the fact that names his page for MusicBrainz's credit;
+/// MusicBrainz listing none, his own item's music genres (the film genre left out), with no
+/// such fact. Genres of several items read together over the read's cap are read one at a time.
+/// A busy Wikidata leaves the genres out of the run and brings it back after Wikidata's wait; the
+/// keys and links stand. An album link takes its release group's genres.
+#[tokio::test]
+async fn a_music_link_takes_its_entity_s_genres() {
+    use pinakes_core::also_on::{self, musicbrainz::MusicBrainzSource, Keep, Source, Subject};
+    const FILLED: &str = "jazz; bebop; hard bop; modal jazz; jazz fusion";
+    let lookup = |mode: Mode, uri: &'static str| async move {
+        let t = Recorded::new(mode);
+        let cx = also_on::Context {
+            egress: Egress::with_backends(
+                common::unpaced_egress_config(),
+                Arc::new(PublicDns),
+                t.clone(),
+            ),
+            config: Arc::new(Config::default()),
+        };
+        let subject = Subject {
+            id: String::new(),
+            uri: uri.into(),
+            status: "ok".into(),
+            type_name: Some(
+                if uri == SPOTIFY_MILES {
+                    "Person"
+                } else {
+                    "MusicAlbum"
+                }
+                .into(),
+            ),
+            doc: None,
+            keys: vec![],
+            first_seen_at: None,
+            candidates: vec![],
+        };
+        (MusicBrainzSource.lookup(&cx, &subject).await.unwrap(), t)
+    };
+    let fact = |found: &also_on::Found, name: &str| -> Option<String> {
+        let values: Vec<&str> = found
+            .facts
+            .iter()
+            .filter(|f| f.name == name)
+            .map(|f| f.value.as_str())
+            .collect();
+        assert!(values.len() <= 1, "{name}: {values:?}");
+        values.first().map(|v| v.to_string())
+    };
+    let (found, t) = lookup(Mode::default(), SPOTIFY_MILES).await;
+    assert!(found
+        .keys
+        .iter()
+        .any(|k| k.key == format!("mb:artist:{MILES_MBID}")));
+    assert_eq!(
+        fact(&found, "genre").as_deref(),
+        Some("jazz; jazz fusion; modal jazz")
+    );
+    assert_eq!(fact(&found, "genre_credit").as_deref(), Some(MILES));
+    assert!(!t.seen().iter().any(|u| u.contains("www.wikidata.org")));
+    for mode in [
+        Mode {
+            no_genres: true,
+            ..Default::default()
+        },
+        Mode {
+            no_genres: true,
+            genre_items_over_cap: true,
+            ..Default::default()
+        },
+    ] {
+        let (found, t) = lookup(mode, SPOTIFY_MILES).await;
+        assert_eq!(fact(&found, "genre").as_deref(), Some(FILLED));
+        assert_eq!(fact(&found, "genre_credit"), None);
+        assert!(found.retry_after.is_none() && found.keep_stored == Keep::Nothing);
+        // Over the cap together: each of the seven genres read alone.
+        let alone = t
+            .seen()
+            .iter()
+            .filter(|u| u.contains("props=claims%7Csitelinks%2Furls") && !u.contains("Q93341"))
+            .filter(|u| !u.contains("%7CQ"))
+            .count();
+        assert_eq!(alone, if mode.genre_items_over_cap { 7 } else { 0 });
+    }
+    let busy = Mode {
+        no_genres: true,
+        labels_busy: true,
+        ..Default::default()
+    };
+    let (found, _) = lookup(busy, SPOTIFY_MILES).await;
+    assert_eq!(fact(&found, "genre"), None);
+    assert!(found
+        .keys
+        .iter()
+        .any(|k| k.key == format!("mb:artist:{MILES_MBID}")));
+    // The run comes back after Wikidata's own wait; the keys and links it found replace the
+    // earlier ones (the genres alone are out of this run).
+    assert_eq!(found.retry_after, Some(std::time::Duration::from_secs(120)));
+    assert_eq!(found.keep_stored, Keep::Nothing);
+    // An album link takes its release group's genres, credited to the release group's page.
+    let (found, t) = lookup(Mode::default(), SPOTIFY_KIND_OF_BLUE).await;
+    assert!(found
+        .keys
+        .iter()
+        .any(|k| k.key == "mb:release-group:8e8a594f-2175-38c7-a871-abb68ec363e7"));
+    assert_eq!(
+        fact(&found, "genre").as_deref(),
+        Some("jazz; cool jazz; modal jazz")
+    );
+    assert_eq!(fact(&found, "genre_credit").as_deref(), Some(KIND_OF_BLUE));
+    assert!(t
+        .seen()
+        .iter()
+        .any(|u| u.contains("/ws/2/release-group/8e8a594f-2175-38c7-a871-abb68ec363e7")));
+}
+
+/// A read shows the `genre` fact a music link's source gave and turns the source's
+/// `genre_credit` fact into MusicBrainz's credit, never showing it; Wikidata's genres alone
+/// (no such fact) carry no credit. A search row shows no facts and no such credit.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_music_link_s_musicbrainz_genres_are_credited_on_its_read(pool: PgPool) {
+    tag(&pool, &[SPOTIFY_MILES]).await;
+    let (id, _, _) = identity(SPOTIFY_MILES).unwrap();
+    let mut doc = ResourceMeta::new(SPOTIFY_MILES, "media", 86400);
+    doc.name = Some("Miles Davis".into());
+    doc.set_type("Person");
+    pinakes_core::store::save_document(&pool, &id, 0, &doc)
+        .await
+        .unwrap();
+    let facts = |rows: &[(&str, &str)]| {
+        let pool = pool.clone();
+        let id = id.clone();
+        let rows: Vec<(String, String)> = rows
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect();
+        async move {
+            sqlx::query("DELETE FROM resource_fact WHERE resource_id=$1")
+                .bind(&id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            for (name, value) in rows {
+                sqlx::query("INSERT INTO resource_fact(resource_id,name,value,source,expires_at) VALUES($1,$2,$3,'musicbrainz',now()+interval '1 day')")
+                    .bind(&id)
+                    .bind(name)
+                    .bind(value)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        }
+    };
+    let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
+    facts(&[
+        ("genre", "jazz; jazz fusion; modal jazz"),
+        ("genre_credit", MILES),
+    ])
+    .await;
+    let read = call(&app, "GET", &format!("/v1/resources/{id}"), None).await;
+    assert_eq!(
+        read["facts"]["genre"], "jazz; jazz fusion; modal jazz",
+        "{read}"
+    );
+    assert!(read["facts"].get("genre_credit").is_none(), "{read}");
+    assert_eq!(read["credits"], json!([musicbrainz_credit("genre", MILES)]));
+    let search = call(&app, "GET", "/v1/search?q=Miles", None).await;
+    assert_eq!(search["items"][0]["id"], id.as_str());
+    assert_eq!(search["items"][0]["credits"], json!([]));
+    facts(&[("genre", "jazz; bebop")]).await;
+    let read = call(&app, "GET", &format!("/v1/resources/{id}"), None).await;
+    assert_eq!(read["facts"]["genre"], "jazz; bebop", "{read}");
+    assert_eq!(read["credits"], json!([]));
+    // The credit's fact alone shows nothing.
+    facts(&[("genre_credit", MILES)]).await;
+    let read = call(&app, "GET", &format!("/v1/resources/{id}"), None).await;
+    assert!(read["facts"].is_null(), "{read}");
+    assert_eq!(read["credits"], json!([]));
 }
 
 /// Every route that shows a card's image and description shows their credits: a read by URI and

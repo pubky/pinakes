@@ -187,6 +187,34 @@ impl MusicBrainzSource {
                     .push(crate::also_on::Fact::new("video_mbid", &video.mbid));
             }
         }
+        // The card's genres, as the entity's own MusicBrainz page shows them (an album's: its
+        // release group's), within the enrichment's time (`limits.music_enrichment_timeout_ms`).
+        // A MusicBrainz or Wikidata read that fails for now, or runs out of time, leaves the genres
+        // out of this run (their earlier rows go with it; the keys and links stand, as found) and
+        // brings the run back after its wait. Boxed: their state machines stay off the lookup's
+        // stack.
+        if !found.keys.is_empty() {
+            let budget =
+                std::time::Duration::from_millis(cx.config.web.music_enrichment_timeout_ms);
+            let genres = tokio::time::timeout(
+                budget,
+                Box::pin(async {
+                    match genre_entity(cx, base, kind, &ids).await? {
+                        Some(entity) => genre_facts(cx, &entity).await,
+                        None => Ok(vec![]),
+                    }
+                }),
+            )
+            .await
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("the genres' reads ran out of time")));
+            match genres {
+                Ok(facts) => found.facts.extend(facts),
+                Err(error) => {
+                    let wait = crate::also_on::media::retry_wait(&error);
+                    found.retry_after = Some(std::time::Duration::from_secs(wait));
+                }
+            }
+        }
         // A Discogs master is a release group, whose MusicBrainz entry names no service pages
         // (its editions have them): the one Wikidata item MusicBrainz relates it to names the
         // album's, when the item names this release group back. The entity is the read above.
@@ -204,6 +232,42 @@ impl MusicBrainzSource {
             }
         }
         Ok(found)
+    }
+}
+
+/// The entity whose genres a link's card takes ([`genre_facts`]): the one entity the link is
+/// (read again from the egress's cache), or for releases (an album, its editions) the release
+/// group they all belong to. `None` when there is no such one entity, or MusicBrainz has none.
+async fn genre_entity(
+    cx: &Context,
+    base: &str,
+    kind: MbKind,
+    ids: &[String],
+) -> Result<Option<musicbrainz::Entity>> {
+    let entity = |kind: MbKind, id: String| async move {
+        secondary(musicbrainz::entity(&cx.egress, base, kind, &id).await).map(Option::flatten)
+    };
+    match (kind, ids) {
+        (MbKind::Release, [_, ..]) => {
+            let mut group = None;
+            for id in ids {
+                let Some(release) = entity(MbKind::Release, id.clone()).await? else {
+                    return Ok(None);
+                };
+                match (&group, release.release_group) {
+                    (_, None) => return Ok(None),
+                    (None, Some(g)) => group = Some(g),
+                    (Some(seen), Some(g)) if *seen != g => return Ok(None),
+                    _ => {}
+                }
+            }
+            match group {
+                Some(group) => entity(MbKind::ReleaseGroup, group).await,
+                None => Ok(None),
+            }
+        }
+        (_, [one]) => entity(kind, one.clone()).await,
+        _ => Ok(None),
     }
 }
 

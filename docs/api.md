@@ -608,6 +608,9 @@ is CC0 and has no credit). A card that shows them credits `musicbrainz`:
 - a MusicBrainz page's `genre` fact when the genres are MusicBrainz's, and its `rating` and
   `rating_count` facts ([MusicBrainz facts](#musicbrainz-facts)), on the resource read and the
   MCP `card` tool, which show facts;
+- a music link's `genre` fact when the [`musicbrainz` source](sources/musicbrainz.md#facts)
+  gave it MusicBrainz's genres (a Spotify artist's page, say), on the resource read and the MCP
+  `card` tool;
 - a MusicBrainz catalogue card's `labels` (its genres there,
   [`musicbrainz` catalogue](sources/musicbrainz_catalogue.md)), on every card that shows them.
 
@@ -3050,7 +3053,9 @@ painter's item also names literary and art genres, which are left out) as its `g
 their English labels, written as MusicBrainz writes
 genres: in lower case, without a trailing " music" (`rock music` is `rock`, `hip hop music` is
 `hip hop`); any other label stays as it is, in lower case. Each genre counts once after that, in
-the item's order, at most 10 and at most 256 bytes in all, joined with `; `. A recording takes
+the item's order, at most 10 and at most 256 bytes in all, joined with `; `. A music link the
+[`musicbrainz` source](sources/musicbrainz.md#facts) relates to an entity takes the same genres
+as a `genre` fact. A recording takes
 its own item's only, never its work's. Wikidata's genres have no credit. A failed read keeps the
 genres the card had from the item.
 
