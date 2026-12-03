@@ -204,6 +204,7 @@ source's page.
 | [`podcasts`](podcasts.md) | Apple Podcasts, Podcast Index and Wikidata for a show | None |
 | [`product_keys`](product_keys.md) | A product's own barcode as its key | None |
 | [`own_ids`](own_ids.md) | An official record's own DOI or Wikidata item as its key | None |
+| [`wikidata_ids`](wikidata_ids.md) | The Wikidata item of a link that is some service's page for one of its identifiers | None |
 | [`open_food_facts`](open_food_facts.md#also-on) | A product's barcode on Open Food, Beauty, Products and Pet Food Facts | None |
 | [`stack_exchange`](stack_exchange.md#also-on) | A question's ID, and the original of a duplicate | None |
 | [`media_records`](media_records.md#also-on) | `titles`: the title of a media page the page hook could not name in time | None |

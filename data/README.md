@@ -20,6 +20,7 @@ the repository.
 | `event-adapters.json` | One entry per event platform | `event/adapters/mod.rs` (and a test in `config.rs`) | By hand |
 | `interstitial-markers.json` | Markers of a bot wall or challenge page | `resolver/interstitial.rs` | By hand |
 | `spellings.json` | The tracking parameters Pinakes drops, test vectors of the URI-only spelling rules and the identifier pages ([docs/api.md](../docs/api.md#spelling-vectors)); its hash is `/v1/info` `spelling_rules` | `alias.rs` (`spelling_rules`, `TRACKING`, `web_page`), `tests/spellings.rs` | Add a link by hand, then copy over it the file `cargo test -p pinakes-core --test spellings` writes with this build's answers |
+| `wikidata-id-properties.json` | Wikidata's identifier properties with a distinct-values constraint and their formatter URLs (Wikidata, CC0, read through QLever) | `also_on/wikidata_ids.rs` | `scripts/wikidata-id-properties` |
 
 The licence files next to them (`LICENSE.schemaorg.txt`, `LICENSE.cldr.txt`, `LICENSE.rails.txt`,
 `LICENSE.tzf-rel.md`, `oembed-LICENSE`) hold the upstream licence texts. Each upstream data set

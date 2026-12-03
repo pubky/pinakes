@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Write data/wikidata-id-properties.json: the Wikidata identifier properties a shared link can be
+read back to its item through (catalogue ids join, `also_on::wikidata_ids`).
+
+A property is listed when it is an external identifier (datatype `external-id`) and no sandbox property, has a distinct-values
+constraint (Q21502410, not deprecated: one value names one item) and has a formatter URL (P1630,
+not deprecated) on an http(s) host with one `$1`. Each entry keeps its formatter URLs and whether its
+format constraint's pattern (P1793) allows a `/` in a value (a value read from a link with a `/` in
+it is refused otherwise). Read from QLever's Wikidata endpoint (no key).
+
+usage: scripts/wikidata-id-properties [OUT]   (default data/wikidata-id-properties.json)
+"""
+import json
+import os
+import re
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+ENDPOINT = "https://qlever.dev/api/wikidata"
+QUERY = """PREFIX wd: <http://www.wikidata.org/entity/>
+PREFIX p: <http://www.wikidata.org/prop/>
+PREFIX ps: <http://www.wikidata.org/prop/statement/>
+PREFIX pq: <http://www.wikidata.org/prop/qualifier/>
+PREFIX wikibase: <http://wikiba.se/ontology#>
+PREFIX wdt: <http://www.wikidata.org/prop/direct/>
+SELECT ?prop ?kind ?value WHERE {
+  ?prop wikibase:propertyType wikibase:ExternalId .
+  # Never a sandbox property (Q18720640): anyone may set it to anything.
+  FILTER NOT EXISTS { ?prop wdt:P31 wd:Q18720640 }
+  { ?prop p:P2302 ?c . ?c ps:P2302 wd:Q21502410 . ?c wikibase:rank ?r . FILTER(?r != wikibase:DeprecatedRank)
+    BIND("distinct" AS ?kind) BIND("" AS ?value) }
+  UNION { ?prop p:P1630 ?s . ?s ps:P1630 ?value . ?s wikibase:rank ?r . FILTER(?r != wikibase:DeprecatedRank)
+    BIND("formatter" AS ?kind) }
+  UNION { ?prop p:P2302 ?c . ?c ps:P2302 wd:Q21502404 . ?c pq:P1793 ?value . ?c wikibase:rank ?r .
+    FILTER(?r != wikibase:DeprecatedRank) BIND("format" AS ?kind) }
+}"""
+# Formatter hosts that serve other sites' pages (archives, redirectors, Wikimedia's tools): a link
+# there is no page of the identifier's own service.
+PROXY_HOSTS = ("example.com", "example.org", "example.net", "web.archive.org", "archive.org/wayback", "archive.ph", "archive.today", "toolforge.org",
+               "wmflabs.org", "wmcloud.org", "webcache.googleusercontent.com", "translate.goog")
+FORMATTER = re.compile(r"^https?://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+(:[0-9]+)?/[^\s$]*\$1[^\s$]*$")
+
+
+def main():
+    here = os.path.dirname(os.path.abspath(__file__))
+    out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(here, "..", "data", "wikidata-id-properties.json")
+    contact = os.environ.get("PINAKES__HTTP__CONTACT", "")
+    request = urllib.request.Request(
+        ENDPOINT + "?" + urllib.parse.urlencode({"query": QUERY}),
+        headers={"accept": "application/sparql-results+json",
+                 "user-agent": "pinakes wikidata-id-properties (+https://pubky.app" + (f"; {contact}" if contact else "") + ")"},
+    )
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(request, timeout=600) as answer:
+                rows = json.load(answer)["results"]["bindings"]
+            break
+        except urllib.error.HTTPError as error:
+            # A busy endpoint: wait and ask again, at most six times.
+            if error.code not in (429, 502, 503, 504) or attempt == 5:
+                raise
+            time.sleep(30 * (attempt + 1))
+    props = {}
+    for row in rows:
+        pid = row["prop"]["value"].rsplit("/", 1)[1]
+        entry = props.setdefault(pid, {"distinct": False, "formatters": set(), "formats": set()})
+        kind, value = row["kind"]["value"], row.get("value", {}).get("value", "")
+        if kind == "distinct":
+            entry["distinct"] = True
+        elif (kind == "formatter" and FORMATTER.match(value.lower()) and value.count("$1") == 1
+              and not any(h in value.lower().split("/")[2] for h in PROXY_HOSTS)):
+            entry["formatters"].add(value)
+        elif kind == "format":
+            entry["formats"].add(value)
+    listed = {}
+    for pid, entry in props.items():
+        if not entry["distinct"] or not entry["formatters"]:
+            continue
+        listed[pid] = {
+            "formatters": sorted(entry["formatters"])[:8],
+            # A `/` in a value only where the format constraint's pattern writes one.
+            "slash": any("/" in f for f in entry["formats"]),
+        }
+    ordered = dict(sorted(listed.items(), key=lambda kv: int(kv[0][1:])))
+    # One property a line, so a refresh's diff reads property by property.
+    with open(out, "w") as f:
+        f.write('{"source": "Wikidata (CC0), read through QLever", "properties": {\n')
+        f.write(",\n".join(f"{json.dumps(pid)}: {json.dumps(entry, ensure_ascii=False, sort_keys=True)}"
+                            for pid, entry in ordered.items()))
+        f.write("\n}}\n")
+    print(f"{len(ordered)} properties written to {out}")
+
+
+main()
