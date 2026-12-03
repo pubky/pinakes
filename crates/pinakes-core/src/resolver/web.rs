@@ -81,6 +81,22 @@ pub const ATTRIBUTES: &[&str] = &[
     "diet",
     "rating",
     "rating_count",
+    // What a Wikipedia article's card takes from its Wikidata item (`wikipedia::FACTS`; `genre`
+    // and `published` are above).
+    "born",
+    "died",
+    "birthplace",
+    "occupation",
+    "started",
+    "date",
+    "country",
+    "location",
+    "organizer",
+    "sport",
+    "located_in",
+    "founded",
+    "headquarters",
+    "creator",
 ];
 pub struct WebResolver {
     pub oembed_policy: super::cards::OembedPolicy,
@@ -157,8 +173,11 @@ impl WebResolver {
             doc.event.warnings.push("venue_unavailable".into());
         }
     }
-    /// A Wikipedia article's card from its REST summary; `None` falls back to the page (a
-    /// missing article, a page outside the article namespace, a failed request).
+    /// A Wikipedia article's card from its REST summary, with what the Wikidata item the summary
+    /// names adds (`wikipedia::apply_item`), read within `limits.music_enrichment_timeout_ms`. An
+    /// item read that fails or runs out of time leaves the summary's card (an `Article`) and reads
+    /// the card again early (`limits.music_enrichment_retry_secs`). `None` falls back to the page
+    /// (a missing article, a page outside the article namespace, a failed request).
     async fn wikipedia_card(
         &self,
         uri: &str,
@@ -181,9 +200,38 @@ impl WebResolver {
             }
         };
         let v: Value = serde_json::from_slice(&fetched.body).ok()?;
-        crate::wikipedia::summary_card(uri, article, &v, self.config.ttl_secs)?
-            .bounded(ATTRIBUTES)
-            .ok()
+        let mut doc = crate::wikipedia::summary_card(uri, article, &v, self.config.ttl_secs)?;
+        if let Some(qid) = crate::wikipedia::summary_item(&v) {
+            let budget = Duration::from_millis(self.config.music_enrichment_timeout_ms);
+            let read =
+                tokio::time::timeout(budget, crate::wikipedia::read_item(&self.egress, &qid)).await;
+            let complete = match &read {
+                Ok(Ok(Some(item))) => {
+                    crate::wikipedia::apply_item(&mut doc, item);
+                    item.labels_read
+                }
+                Ok(Ok(None)) => true,
+                Ok(Err(error)) => {
+                    tracing::debug!(
+                        kind = crate::resolver::error_class(error),
+                        "Wikidata item failed; the article's card waits for it"
+                    );
+                    false
+                }
+                Err(_) => {
+                    tracing::debug!(subject = %qid, "Wikidata item timed out");
+                    false
+                }
+            };
+            if !complete {
+                let at = chrono::Utc::now()
+                    + chrono::Duration::seconds(
+                        self.config.music_enrichment_retry_secs.min(i64::MAX as u64) as i64,
+                    );
+                doc.refresh_by = Some(doc.refresh_by.map_or(at, |by| by.min(at)));
+            }
+        }
+        doc.bounded(ATTRIBUTES).ok()
     }
     /// A MusicBrainz page's card from the entity MusicBrainz serves (`None`: not such a page, an
     /// entity MusicBrainz doesn't know, or an answer over its cap, so the page is read). A busy
