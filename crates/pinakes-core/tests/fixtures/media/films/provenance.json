@@ -45,6 +45,16 @@
     "status": 404,
     "url": "https://api.tvmaze.com/lookup/shows?imdb=tt0077651"
   },
+  "tvmaze-imdb-tt0133093": {
+    "bytes": 4,
+    "content_type": "application/json; charset=UTF-8",
+    "file": "tvmaze-imdb-tt0133093.json",
+    "note": "TVmaze has no show for The Matrix (a film).",
+    "recorded_at": "2026-12-03T06:33:39+00:00",
+    "sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
+    "status": 404,
+    "url": "https://api.tvmaze.com/lookup/shows?imdb=tt0133093"
+  },
   "tvmaze-imdb-tt0903747": {
     "bytes": 4,
     "content_type": "application/json",
@@ -72,5 +82,25 @@
     "sha256": "74234e98afe7498fb5daf1f36ac2d78acc339464f950703b8c019892f982b90b",
     "status": 404,
     "url": "https://api.tvmaze.com/lookup/shows?imdb=tt9999999"
+  },
+  "wikidata-q83495": {
+    "bytes": 249602,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-q83495.json.gz",
+    "note": "The Matrix (Q83495): P4947 603, P345 tt0133093, sitelinks.",
+    "recorded_at": "2026-12-03T06:33:39+00:00",
+    "sha256": "9de886ac307dbf57c477df8431d1ad0bd9484932e2261cde0e90067f7dce37a4",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q83495&props=claims%7Csitelinks%2Furls&format=json"
+  },
+  "wikidata-search-p4947-603": {
+    "bytes": 680,
+    "content_type": "application/json; charset=utf-8",
+    "file": "wikidata-search-p4947-603.json",
+    "note": "Wikidata search for TMDB movie 603 (P4947).",
+    "recorded_at": "2026-12-03T06:33:39+00:00",
+    "sha256": "cc6ce5b53d564c322f64a98e4753e07bb64accce4b83bb2fc709b16e3148120a",
+    "status": 200,
+    "url": "https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=haswbstatement%3AP4947%3D603&srlimit=5&format=json"
   }
 }
