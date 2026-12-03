@@ -902,9 +902,28 @@ pub async fn delete_orphans(pool: &PgPool, grace_days: u32) -> Result<u64> {
 }
 /// [`delete_orphans`]' default bound on what one batch deletes (`limits.cleanup_cascade_rows`).
 pub const CLEANUP_CASCADE_ROWS: i64 = 5000;
+/// A derivation `d` that still holds its child: not lapsed past the grace ($1 days), from a parent
+/// `p` that is not an orphan past it.
+macro_rules! live_derivation {
+    () => {
+        "(d.expires_at IS NULL OR d.expires_at>now()-$1*interval '1 day') AND (p.orphaned_at IS NULL OR p.orphaned_at>=now()-$1*interval '1 day' OR EXISTS(SELECT 1 FROM effective_reference f WHERE f.resource_id=p.id))"
+    };
+}
 /// What makes `r` an orphan past its grace ($1 days, $3 hours for one nothing ever referenced):
-/// nothing references it, no live derivation or venue holds it, and no job leases it.
-const ORPHAN: &str = "r.orphaned_at<now()-least($1*24,$3)*interval '1 hour' AND (r.orphaned_at=r.created_at OR r.orphaned_at<now()-$1*interval '1 day') AND NOT EXISTS(SELECT 1 FROM effective_reference f WHERE f.resource_id=r.id) AND NOT EXISTS(SELECT 1 FROM resource_derivation d JOIN resource p ON p.id=d.parent_id WHERE (d.child_id=r.id OR d.child_id IN(SELECT alias_id FROM resource_alias WHERE root_id=r.id)) AND (d.expires_at IS NULL OR d.expires_at>now()-$1*interval '1 day') AND (p.orphaned_at IS NULL OR p.orphaned_at>=now()-$1*interval '1 day' OR EXISTS(SELECT 1 FROM effective_reference f WHERE f.resource_id=p.id))) AND NOT EXISTS(SELECT 1 FROM resource v WHERE v.venue_id=r.id) AND NOT EXISTS(SELECT 1 FROM occurrence o WHERE o.venue_id=r.id) AND (r.lease_until IS NULL OR r.lease_until<now())";
+/// nothing references it, no live derivation or venue holds it, and no job leases it. A
+/// derivation holds it as its child or as the child of one of its aliases: two probes, by
+/// `resource_derivation_child_idx` and by `resource_alias_root_idx`, never one scan of every
+/// derivation for each resource. The reference test is probed per resource (`OFFSET 0` keeps
+/// it a subplan): as an anti join the view's branches cannot be read by resource, so a batch's
+/// re-check would read every reference.
+const ORPHAN: &str = concat!(
+    "r.orphaned_at<now()-least($1*24,$3)*interval '1 hour' AND (r.orphaned_at=r.created_at OR r.orphaned_at<now()-$1*interval '1 day') AND NOT EXISTS(SELECT 1 FROM effective_reference f WHERE f.resource_id=r.id OFFSET 0) AND ",
+    "NOT EXISTS(SELECT 1 FROM resource_derivation d JOIN resource p ON p.id=d.parent_id WHERE d.child_id=r.id AND ",
+    live_derivation!(),
+    ") AND NOT EXISTS(SELECT 1 FROM resource_alias a JOIN resource_derivation d ON d.child_id=a.alias_id JOIN resource p ON p.id=d.parent_id WHERE a.root_id=r.id AND ",
+    live_derivation!(),
+    ") AND NOT EXISTS(SELECT 1 FROM resource v WHERE v.venue_id=r.id) AND NOT EXISTS(SELECT 1 FROM occurrence o WHERE o.venue_id=r.id) AND (r.lease_until IS NULL OR r.lease_until<now())"
+);
 /// `delete_orphans`, with a resource nothing ever referenced (one only previewed) kept for
 /// `preview_grace_hours` instead, at most `grace_days`. Such a resource still has the orphan time
 /// it was created with; a reference clears it, and losing the last reference sets a later one.
@@ -943,10 +962,16 @@ pub async fn delete_orphans_within(
     }
     Ok(deleted)
 }
+/// A batch's check under the write order: those of the picked candidates (`$2`) still orphans,
+/// with their documents, locked. Their documents are read by ID too: a join alone cannot read
+/// the document view's branches by ID, and would read every resource.
+fn recheck_statement() -> String {
+    format!("SELECT r.id,r.resolver,r.ever_existed,d.doc FROM resource r JOIN resource_document d ON d.id=r.id WHERE r.id=ANY($2) AND d.id=ANY($2) AND {ORPHAN} ORDER BY r.id FOR UPDATE OF r SKIP LOCKED")
+}
 /// One batch: the resources deleted, and whether more candidates may wait. The candidates are
-/// found before any lock (the search reads every reference), then taken in turn while what they
-/// delete with them (a feed's occurrences) stays within `cascade_rows`; under the locks only those
-/// are checked again and deleted.
+/// found before any lock (the search walks every orphaned resource), then taken in turn while
+/// what they delete with them (a feed's occurrences) stays within `cascade_rows`; under the locks
+/// only those are checked again and deleted.
 async fn delete_orphan_batch(
     pool: &PgPool,
     grace_days: u32,
@@ -985,8 +1010,12 @@ async fn delete_orphan_batch(
     // Orphans are many resources' rows, and deleting them reaches their references, aliases and
     // links.
     crate::store::lock_writers(&mut tx, crate::store::WriteOrder::Exclusive).await?;
-    let rows = sqlx::query(&format!("SELECT r.id,r.resolver,r.ever_existed,d.doc FROM resource r JOIN resource_document d ON d.id=r.id WHERE r.id=ANY($2) AND {ORPHAN} ORDER BY r.id FOR UPDATE OF r SKIP LOCKED"))
-        .bind(grace_days as f64).bind(&picked).bind(preview_grace_hours as f64).fetch_all(&mut *tx).await?;
+    let rows = sqlx::query(&recheck_statement())
+        .bind(grace_days as f64)
+        .bind(&picked)
+        .bind(preview_grace_hours as f64)
+        .fetch_all(&mut *tx)
+        .await?;
     // Their hint pairs cascade away with them. The hint rows are taken without waiting: an orphan
     // whose unit or pairs a hint pass holds is left for the next run (`same_recording::held`,
     // `same_event::held`). The recordings and units that named the others refill once the rows
@@ -1286,5 +1315,125 @@ mod tests {
         assert!(keys[0].starts_with("[\"uid:"), "{keys:?}");
         assert!(!keys.concat().contains("SECRET"), "{keys:?}");
         assert_eq!(stored_key("not a key"), "not a key");
+    }
+
+    /// The orphan re-check a cleanup batch runs under the write order reads only what its
+    /// candidates need, never a table whole: their derivations by index (as children, and as
+    /// children through an alias of theirs), their references and documents by resource. 100
+    /// candidates among about 33,000 resources, 30,000 live derivations, 3,000 aliases and 60,000
+    /// references read at most 400 rows of each, with the plan for the batch's values and the
+    /// generic plan a prepared statement may switch to. Both statements of a batch find the same
+    /// orphans: a lapsed derivation or none holds nothing, a live one holds its child and its
+    /// alias's root, a reference holds what it names.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn the_orphan_recheck_reads_only_its_candidates_rows(pool: PgPool) {
+        let mut conn = pool.acquire().await.unwrap();
+        for statement in [
+            "SET session_replication_role = replica",
+            // 3,000 feeds that derive 30,000 events, all live, each event tagged twice; 3,000
+            // of the events aliases of others.
+            "INSERT INTO resource(id,uri) SELECT md5(p||n),'https://example.org/'||p||n FROM generate_series(1,30000) n,unnest(ARRAY['f','c']) p WHERE p='c' OR n<=3000",
+            "INSERT INTO resource_derivation(parent_id,child_id,adapter) SELECT md5('f'||(1+n%3000)),md5('c'||n),'meetup' FROM generate_series(1,30000) n",
+            "INSERT INTO resource_alias(alias_id,root_id,basis) SELECT md5('c'||n),md5('c'||(n+15000)),'canonical' FROM generate_series(1,3000) n",
+            "INSERT INTO reference(resource_id,author,kind,object_path,label,created_at) SELECT md5('c'||n),lpad((n%500)::text,52,'a'),'tag','/pub/test/tags/'||n||'/'||k,'event',now()-k*interval '1 day' FROM generate_series(1,30000) n,generate_series(1,2) k",
+            // 100 resources orphaned 30 days ago and their 25 aliases: by n%5, the child of a
+            // live derivation, the root of an alias that is one, the child of a lapsed one, free,
+            // referenced.
+            "INSERT INTO resource(id,uri,created_at,orphaned_at) SELECT md5('o'||n),'https://example.org/o'||n,now()-interval '40 days',now()-interval '30 days' FROM generate_series(1,100) n",
+            "INSERT INTO resource(id,uri) SELECT md5('oa'||n),'https://example.org/oa'||n FROM generate_series(1,100) n WHERE n%5=1",
+            "INSERT INTO resource_alias(alias_id,root_id,basis) SELECT md5('oa'||n),md5('o'||n),'canonical' FROM generate_series(1,100) n WHERE n%5=1",
+            "INSERT INTO resource_derivation(parent_id,child_id,adapter,expires_at) SELECT md5('f'||n),CASE n%5 WHEN 1 THEN md5('oa'||n) ELSE md5('o'||n) END,'meetup',CASE WHEN n%5=2 THEN now()-interval '30 days' END FROM generate_series(1,100) n WHERE n%5 IN (0,1,2)",
+            "INSERT INTO reference(resource_id,author,kind,object_path,created_at) SELECT md5('o'||n),lpad(n::text,52,'b'),'embed','/pub/test/embeds/'||n,now() FROM generate_series(1,100) n WHERE n%5=4",
+            "RESET session_replication_role",
+            "ANALYZE",
+        ] {
+            sqlx::raw_sql(statement).execute(&mut *conn).await.unwrap();
+        }
+        let orphans: Vec<String> = sqlx::query_scalar(
+            "SELECT md5('o'||n) FROM generate_series(1,100) n WHERE n%5 IN (2,3) ORDER BY 1",
+        )
+        .fetch_all(&mut *conn)
+        .await
+        .unwrap();
+        let ids: Vec<String> =
+            sqlx::query_scalar("SELECT md5('o'||n) FROM generate_series(1,100) n")
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+        let search = format!("SELECT r.id FROM resource r WHERE {ORPHAN} ORDER BY r.id LIMIT $2");
+        let found: Vec<String> = sqlx::query_scalar(&search)
+            .bind(7.0f64)
+            .bind(1000i64)
+            .bind(24.0f64)
+            .fetch_all(&mut *conn)
+            .await
+            .unwrap();
+        assert_eq!(found, orphans, "the candidate search");
+        sqlx::raw_sql(&format!(
+            "PREPARE recheck(float8,text[],float8) AS {}",
+            recheck_statement()
+        ))
+        .execute(&mut *conn)
+        .await
+        .unwrap();
+        let batch = format!("'{{{}}}'", ids.join(","));
+        let mut tx = sqlx::Connection::begin(&mut *conn).await.unwrap();
+        let rows: Vec<String> = sqlx::query(&format!("EXECUTE recheck(7,{batch},24)"))
+            .fetch_all(&mut *tx)
+            .await
+            .unwrap()
+            .iter()
+            .map(|row| row.get("id"))
+            .collect();
+        tx.rollback().await.unwrap();
+        assert_eq!(rows, orphans, "the re-check");
+        for mode in ["force_custom_plan", "force_generic_plan"] {
+            let mut tx = sqlx::Connection::begin(&mut *conn).await.unwrap();
+            sqlx::raw_sql(&format!("SET LOCAL plan_cache_mode = {mode}"))
+                .execute(&mut *tx)
+                .await
+                .unwrap();
+            let plan: Value = sqlx::query_scalar(&format!(
+                "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE recheck(7,{batch},24)"
+            ))
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+            tx.rollback().await.unwrap();
+            // The rows the plan reads of each table (kept or filtered out, in every loop), and
+            // whether it scans one whole.
+            fn walk(
+                node: &Value,
+                read: &mut std::collections::HashMap<String, f64>,
+                seq: &mut Vec<String>,
+            ) {
+                let n = |k: &str| node[k].as_f64().unwrap_or(0.0);
+                if let Some(table) = node["Relation Name"].as_str() {
+                    *read.entry(table.to_owned()).or_default() +=
+                        (n("Actual Rows") + n("Rows Removed by Filter")) * n("Actual Loops");
+                    if node["Node Type"] == "Seq Scan" {
+                        seq.push(table.to_owned());
+                    }
+                }
+                for child in node["Plans"].as_array().into_iter().flatten() {
+                    walk(child, read, seq);
+                }
+            }
+            let (mut read, mut seq) = (Default::default(), vec![]);
+            walk(&plan[0]["Plan"], &mut read, &mut seq);
+            let rows = |table: &str| read.get(table).copied().unwrap_or(0.0);
+            // The tables the seed fills (the empty ones, scanned at no cost, aside).
+            let filled = [
+                "resource_derivation",
+                "reference",
+                "resource_alias",
+                "resource",
+            ];
+            assert!(
+                !seq.iter().any(|table| filled.contains(&table.as_str()))
+                    && filled.iter().all(|table| rows(table) <= 400.0),
+                "{mode}: scans {seq:?}, rows read {read:?}\n{plan}"
+            );
+        }
     }
 }
