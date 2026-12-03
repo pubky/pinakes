@@ -452,7 +452,7 @@ async fn run(pool: sqlx::PgPool, f: Fixture) -> Result<()> {
     // answers (`Source::e2e`) answer only a request that carries it.
     for source in pinakes_core::sources::REGISTRY
         .iter()
-        .filter(|s| s.credentials().is_some_and(|c| c.token) && s.e2e().is_some())
+        .filter(|s| pinakes_core::sources::takes_token(**s) && s.e2e().is_some())
     {
         cfg.sources.0.insert(
             source.name().into(),

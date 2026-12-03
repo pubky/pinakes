@@ -728,7 +728,7 @@ impl Default for Switch {
 pub struct SourcesConfig(pub BTreeMap<String, Switch>);
 impl SourcesConfig {
     pub fn enabled(&self, name: &str) -> bool {
-        let needs_token = by_name(name).is_some_and(|s| s.credentials().is_some_and(|c| c.token));
+        let needs_token = by_name(name).is_some_and(takes_token);
         match self.0.get(name) {
             Some(s) => s.enabled && (!needs_token || self.token(name).is_some()),
             None => !needs_token,
@@ -756,10 +756,7 @@ impl SourcesConfig {
                 continue;
             };
             if let Some(token) = switch.token.as_deref().filter(|t| !t.is_empty()) {
-                anyhow::ensure!(
-                    source.credentials().is_some_and(|c| c.token),
-                    "[sources.{name}] takes no token"
-                );
+                anyhow::ensure!(takes_token(source), "[sources.{name}] takes no token");
                 anyhow::ensure!(
                     token.len() <= 256 && token.bytes().all(|b| b.is_ascii_graphic()),
                     "[sources.{name}] token must be at most 256 printable characters"
@@ -1000,6 +997,12 @@ fn alias_root_by_with(
 pub fn invalid(uri: &str) -> bool {
     REGISTRY.iter().any(|s| s.invalid(uri))
 }
+
+/// Whether a source reads with the operator's token (`Credentials::token`), and so is off
+/// without one.
+pub fn takes_token(source: &dyn Source) -> bool {
+    source.credentials().is_some_and(|c| c.token)
+}
 /// The host rates of the sources that ask their hosts, for hosts the operator did not set: one
 /// rate per host, the lowest when two sources name it. A source asks its hosts while it is on, or
 /// while its also-on half (the also-on source of the same name, which reads the same service) is;
@@ -1016,7 +1019,8 @@ pub fn budgets(config: &Config) -> impl Iterator<Item = (&'static str, f64)> {
                     .credentials()
                     .filter(|c| c.key && config.sources.key(s.name()).is_some());
                 keyed
-                    .map_or(s.budgets(), |c| c.keyed_budgets.unwrap_or(s.budgets()))
+                    .and_then(|c| c.keyed_budgets)
+                    .unwrap_or(s.budgets())
                     .iter()
                     .copied()
             }),
@@ -1680,7 +1684,7 @@ mod tests {
     fn every_keyed_service_is_counted_by_name() {
         let mut keyed: Vec<&str> = REGISTRY
             .iter()
-            .filter(|s| s.credentials().is_some_and(|c| c.token))
+            .filter(|s| takes_token(**s))
             .map(|s| s.name())
             .collect();
         keyed.extend(
@@ -2461,9 +2465,9 @@ mod tests {
     fn switches_and_names() {
         let mut config = Config::default();
         let Some(source) = crate::test_support::needs_one(
-            REGISTRY.iter().find(|s| {
-                !s.credentials().is_some_and(|c| c.token) && s.reads(s.examples()[0].uri)
-            }),
+            REGISTRY
+                .iter()
+                .find(|s| !takes_token(**s) && s.reads(s.examples()[0].uri)),
             "an official source without a token that reads its first example",
         ) else {
             return;
@@ -2682,10 +2686,10 @@ mod tests {
                 let name = source.name();
                 assert_eq!(
                     paced(&on, host),
-                    !source.credentials().is_some_and(|c| c.token),
+                    !takes_token(*source),
                     "{name}: {host} with the default switches"
                 );
-                if source.credentials().is_some_and(|c| c.token) {
+                if takes_token(*source) {
                     continue;
                 }
                 assert_eq!(on.egress.source_rates[*host], *rate, "{name}");
