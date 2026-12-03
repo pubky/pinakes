@@ -1,6 +1,6 @@
 //! Catalogues: the open catalogues Pinakes imports in bulk (Wikidata, MusicBrainz, OpenStreetMap,
-//! OpenAlex, Podcast Index, Tranco, software packages, GLEIF), one card per item in `catalogue_card`
-//! and one state row per catalogue in `catalogue_state`.
+//! OpenAlex, Podcast Index, Tranco, software packages, GLEIF, Open Food Facts), one card per item
+//! in `catalogue_card` and one state row per catalogue in `catalogue_state`.
 //!
 //! The contract the importers and the readers share:
 //!
@@ -33,6 +33,7 @@ pub mod gleif;
 pub mod join;
 pub mod musicbrainz;
 pub mod openalex;
+pub mod openfoodfacts;
 pub mod osm;
 pub mod podcastindex;
 pub mod robots;
@@ -56,10 +57,11 @@ pub enum Catalogue {
     Tranco,
     Software,
     Gleif,
+    Openfoodfacts,
 }
 impl Catalogue {
     /// Every catalogue, in the order of `locks::CATALOGUE`.
-    pub const ALL: [Catalogue; 8] = [
+    pub const ALL: [Catalogue; 9] = [
         Catalogue::Wikidata,
         Catalogue::Musicbrainz,
         Catalogue::Osm,
@@ -68,6 +70,7 @@ impl Catalogue {
         Catalogue::Tranco,
         Catalogue::Software,
         Catalogue::Gleif,
+        Catalogue::Openfoodfacts,
     ];
     /// The name in `catalogue_card.catalogue`, `catalogue_state.catalogue`, `[catalogues.<name>]`,
     /// the metrics' `catalogue` label and `pinakesd catalogue drop <name>`.
@@ -81,6 +84,7 @@ impl Catalogue {
             Catalogue::Tranco => "tranco",
             Catalogue::Software => "software",
             Catalogue::Gleif => "gleif",
+            Catalogue::Openfoodfacts => "openfoodfacts",
         }
     }
     pub fn parse(name: &str) -> Option<Self> {
@@ -98,9 +102,9 @@ impl Catalogue {
     /// alert fires: the source's own publication rhythm and a margin. Wikidata's change stream,
     /// OpenStreetMap's daily diffs, Tranco's daily list and the package registries: two days.
     /// MusicBrainz's dumps, twice a week: five days. Podcast Index's weekly database: nine days.
-    /// OpenAlex's quarterly snapshot: 100 days. GLEIF's golden copy, published three times a day:
-    /// two days. The one place these live; `/metrics` exports them
-    /// as `pinakes_catalogue_max_update_lag_seconds`.
+    /// OpenAlex's quarterly snapshot: 100 days. GLEIF's golden copy, published three times a day,
+    /// and Open Food Facts' daily delta files: two days. The one place these live; `/metrics`
+    /// exports them as `pinakes_catalogue_max_update_lag_seconds`.
     pub fn max_update_lag(self) -> std::time::Duration {
         const DAY: u64 = 86400;
         std::time::Duration::from_secs(match self {
@@ -108,7 +112,8 @@ impl Catalogue {
             | Catalogue::Osm
             | Catalogue::Tranco
             | Catalogue::Software
-            | Catalogue::Gleif => 2 * DAY,
+            | Catalogue::Gleif
+            | Catalogue::Openfoodfacts => 2 * DAY,
             Catalogue::Musicbrainz => 5 * DAY,
             Catalogue::Podcastindex => 9 * DAY,
             Catalogue::Openalex => 100 * DAY,
@@ -119,13 +124,18 @@ impl Catalogue {
     pub fn twin(self) -> Option<&'static str> {
         match self {
             Catalogue::Gleif => Some("gleif"),
+            Catalogue::Openfoodfacts => Some("open_food_facts"),
             _ => None,
         }
     }
     /// The credit a card built from this catalogue's card carries, where its licence asks for
     /// one (OpenStreetMap's cards never build one: their credit is added where they are listed).
     pub fn attribution(self) -> Option<&'static str> {
-        None
+        match self {
+            // The database's licence asks for its credit wherever its data is shown.
+            Catalogue::Openfoodfacts => Some("© Open Food Facts contributors, ODbL 1.0"),
+            _ => None,
+        }
     }
     /// The advisory lock its importer holds (`locks::CATALOGUE`).
     pub fn lock_key(self) -> i64 {
@@ -142,6 +152,7 @@ impl Catalogue {
             Catalogue::Tranco => "catalogue tranco",
             Catalogue::Software => "catalogue software",
             Catalogue::Gleif => "catalogue gleif",
+            Catalogue::Openfoodfacts => "catalogue openfoodfacts",
         }
     }
     /// A sub-source a card of this catalogue may name (`Card::source`): the catalogue itself, or
@@ -156,6 +167,7 @@ impl Catalogue {
             Catalogue::Tranco => &["tranco"],
             Catalogue::Software => &["crates.io", "f-droid", "flathub"],
             Catalogue::Gleif => &["gleif"],
+            Catalogue::Openfoodfacts => &["openfoodfacts"],
         }
     }
 }
@@ -183,6 +195,7 @@ pub struct CataloguesConfig {
     pub tranco: CatalogueSwitch,
     pub software: CatalogueSwitch,
     pub gleif: CatalogueSwitch,
+    pub openfoodfacts: CatalogueSwitch,
 }
 impl Default for CataloguesConfig {
     fn default() -> Self {
@@ -197,6 +210,7 @@ impl Default for CataloguesConfig {
             tranco: CatalogueSwitch::default(),
             software: CatalogueSwitch::default(),
             gleif: CatalogueSwitch::default(),
+            openfoodfacts: CatalogueSwitch::default(),
         }
     }
 }
@@ -291,6 +305,7 @@ impl CataloguesConfig {
                 Catalogue::Tranco => self.tranco.enabled,
                 Catalogue::Software => self.software.enabled,
                 Catalogue::Gleif => self.gleif.enabled,
+                Catalogue::Openfoodfacts => self.openfoodfacts.enabled,
             }
     }
     /// The catalogues that are on.
@@ -333,7 +348,8 @@ impl CataloguesConfig {
             Catalogue::Podcastindex
             | Catalogue::Tranco
             | Catalogue::Software
-            | Catalogue::Gleif => serde_json::json!({}),
+            | Catalogue::Gleif
+            | Catalogue::Openfoodfacts => serde_json::json!({}),
         }
     }
     /// `limit` of Wikidata or MusicBrainz; none for the others.
@@ -632,7 +648,8 @@ pub fn valid_key(key: &str) -> bool {
 /// case (`hubs::key::mb`), a crate's name lower case with `-` for `_` (`packages::Package::key`),
 /// an arXiv ID without its version, an F-Droid package and a Flathub ID as those stores spell them
 /// (`apps`), a homepage's host lower case, punycode, without `www.` or a final dot, an OSM object
-/// as `osm:<type>/<id>`, a LEI upper case with valid check digits, and a `url:` key a resource ID.
+/// as `osm:<type>/<id>`, a LEI upper case with valid check digits, a barcode as its GTIN-13, and a
+/// `url:` key a resource ID.
 /// `None` for one that is not valid in its kind.
 pub fn stored_key(key: &str) -> Option<String> {
     use crate::lookups::{packages, papers};
@@ -653,6 +670,8 @@ pub fn stored_key(key: &str) -> Option<String> {
         "isrc" => crate::music::isrc(value).map(|isrc| format!("isrc:{isrc}")),
         // A LEI as GLEIF and the `gleif` source write it (upper case, its check digits valid).
         "lei" => crate::lei::lei(value).map(|lei| format!("lei:{lei}")),
+        // A barcode as its GTIN-13 (`barcode::gtin13`), as the also-on sources key a product.
+        "gtin" => crate::barcode::gtin13(value).map(|gtin| format!("gtin:{gtin}")),
         "openalex" => Some(format!("openalex:{}", value.to_ascii_uppercase())),
         "wikidata" => crate::hubs::key::wikidata(&value.to_ascii_uppercase()),
         "mb" => {
@@ -1697,7 +1716,7 @@ mod tests {
     #[test]
     fn the_enabled_set_follows_both_switches() {
         let mut config = CataloguesConfig::default();
-        assert_eq!(config.enabled_set().len(), 8);
+        assert_eq!(config.enabled_set().len(), 9);
         config.osm.enabled = false;
         config.tranco.enabled = false;
         assert_eq!(
@@ -1708,7 +1727,8 @@ mod tests {
                 "openalex",
                 "podcastindex",
                 "software",
-                "gleif"
+                "gleif",
+                "openfoodfacts"
             ]
         );
         assert!(!config.enabled(Catalogue::Osm));
@@ -2107,7 +2127,7 @@ mod tests {
             ]
         );
         let locks: BTreeSet<_> = Catalogue::ALL.iter().map(|c| c.lock_key()).collect();
-        assert_eq!(locks.len(), 8);
+        assert_eq!(locks.len(), 9);
     }
     #[test]
     fn regions_are_planet_or_a_region_path() {

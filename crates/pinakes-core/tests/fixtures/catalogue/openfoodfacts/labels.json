@@ -1,0 +1,71 @@
+{
+ "en:contains-gmos": {
+  "name": {
+   "en": "Contains GMOs",
+   "fr": "Contient des OGMs"
+  }
+ },
+ "en:eu-organic": {
+  "name": {
+   "en": "EU Organic",
+   "fr": "Bio européen"
+  },
+  "wikidata": {
+   "en": "Q380448"
+  }
+ },
+ "en:kosher": {
+  "name": {
+   "en": "Kosher",
+   "fr": "Kascher"
+  },
+  "wikidata": {
+   "en": "Q1076110"
+  }
+ },
+ "en:no-gluten": {
+  "name": {
+   "en": "No gluten",
+   "fr": "Sans gluten"
+  },
+  "wikidata": {
+   "en": "Q2632776"
+  }
+ },
+ "en:no-palm-oil": {
+  "name": {
+   "en": "No palm oil",
+   "fr": "Sans huile de palme"
+  }
+ },
+ "en:organic": {
+  "name": {
+   "en": "Organic",
+   "fr": "Bio"
+  },
+  "wikidata": {
+   "en": "Q380778"
+  }
+ },
+ "en:orthodox-union-kosher": {
+  "name": {
+   "en": "Orthodox Union Kosher"
+  },
+  "wikidata": {
+   "en": "Q358284"
+  }
+ },
+ "fr:ab-agriculture-biologique": {
+  "name": {
+   "fr": "AB Agriculture Biologique"
+  },
+  "wikidata": {
+   "en": "Q396709"
+  }
+ },
+ "sv:svenskt-sigill": {
+  "wikidata": {
+   "en": "Q10685699"
+  }
+ }
+}
