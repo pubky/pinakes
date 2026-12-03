@@ -785,7 +785,7 @@ mod tests {
         };
         let table = status_table(&config, &[state]);
         let lines: Vec<_> = table.lines().collect();
-        assert_eq!(lines.len(), 8);
+        assert_eq!(lines.len(), 9);
         assert!(lines[0].starts_with("catalogue"));
         let osm: Vec<_> = lines[3].split_whitespace().collect();
         assert_eq!(
