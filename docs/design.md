@@ -316,7 +316,11 @@ Search filters places and events by `bbox` or by `near` and `radius` ([Search](a
 ## ODbL dump
 
 Facts derived from OpenStreetMap live only in the `osm_place` table, the OpenStreetMap
-catalogue's cards, `osm_rename`, `osm_successor` and `osm_removed`, and Pinakes publishes them under the ODbL as a file: `GET /v1/dumps/osm_place.ndjson.gz`, written every 24 hours
+catalogue's cards, `osm_rename`, `osm_successor` and `osm_removed`, and in two stores whose
+OpenStreetMap values are read from those tables alone: the map cells (`catalogue_map_cell`: per
+cell, level, catalogue and type, how many cards have a point there and the sums of their
+coordinates) and the text index (the searchable text and points of the cards, and an
+`osm_place` row's display name). Pinakes publishes the tables under the ODbL as a file: `GET /v1/dumps/osm_place.ndjson.gz`, written every 24 hours
 (`limits.osm_dump_every_hours`). Its first line is the licence notice, then one line per cached
 OSM object with every version the API has served, then, while the catalogue is on, one line per
 imported place, rename, successor and removed object. It contains no Pubky references or scores. Each

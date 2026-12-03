@@ -577,7 +577,7 @@ fn token(s: &str, min: usize, max: usize) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 fn uuid(s: &str) -> bool {
-    crate::links::mbid(s).as_deref() == Some(s)
+    crate::links::is_mbid(s)
 }
 fn soundcloud_name(s: &str) -> bool {
     token(s, 1, 128)

@@ -123,18 +123,18 @@ pub fn app_from_uri(uri: &str) -> Option<App> {
     Some(App { store, id })
 }
 
-/// The store IDs an app's Wikidata item names, one value each at its best rank, as keys. An
-/// item whose Google Play and F-Droid packages differ names no `android:` key: either could be
-/// another build.
+/// The store IDs an app's Wikidata item names, as keys: of each store's best-rank values, the
+/// one that is that store's ID (`hubs::wikidata::single`; a value that is no such ID is left
+/// out first, two IDs give none). An item whose Google Play and F-Droid packages differ names no
+/// `android:` key: either could be another build.
 pub fn item_keys(item: &Value) -> Vec<Key> {
     let one = |store: Store| -> Option<String> {
-        let mut values: Vec<&str> = super::wikidata::best_values(item, store.property());
-        values.sort_unstable();
-        values.dedup();
-        match values.as_slice() {
-            [value] => store.id(value),
-            _ => None,
-        }
+        crate::hubs::wikidata::single(
+            super::wikidata::best_values(item, store.property())
+                .into_iter()
+                .filter_map(|v| store.id(v)),
+            |_| true,
+        )
     };
     let mut keys = vec![];
     let android = match (one(Store::GooglePlay), one(Store::FDroid)) {
@@ -155,6 +155,17 @@ pub fn item_keys(item: &Value) -> Vec<Key> {
         }
     }
     keys
+}
+
+/// Whether `hub`, the item found by an app's own store ID, is that one page's: of its best-rank
+/// IDs on that store, those that are the store's IDs, it names `app`'s alone
+/// (`hubs::wikidata::only`). An item naming another ID there too (two packages of one app) is not.
+pub fn own_store(hub: &crate::hubs::wikidata::Item, app: &App) -> bool {
+    let ids = hub
+        .id(app.store.property())
+        .iter()
+        .filter_map(|v| app.store.id(v));
+    crate::hubs::wikidata::only(ids, &app.id, |_| true)
 }
 
 /// The fact an app's store card is compared by when no Wikidata item joins its stores
@@ -196,7 +207,7 @@ pub const KEY_FORMS: &[(&str, &str)] = &[
     ("wikidata", "Q42"),
 ];
 pub mod also_on {
-    use super::{app_from_uri, app_match, item_keys, Store};
+    use super::{app_from_uri, app_match, item_keys, own_store, Store};
     use crate::{
         also_on::{self, Context, Source, Subject},
         hubs,
@@ -259,7 +270,7 @@ pub mod also_on {
                 if let Some((raw, _)) = item(cx, &hub.qid).await? {
                     // An item naming several IDs on this store is not this one page's: links
                     // only.
-                    if hubs::wikidata::only_value(&hub, pid, &app.id) {
+                    if own_store(&hub, &app) {
                         found.push_key(items::key(&hub.qid));
                         for key in item_keys(&raw) {
                             found.push_key(key);
@@ -670,5 +681,39 @@ mod tests {
         assert!(item_keys(&split).is_empty());
         let agree = json!({"claims": {"P3418": [claim("a.b.c")], "P3597": [claim("a.b.c")]}});
         assert_eq!(item_keys(&agree).len(), 1);
+        // A value that is no package beside a valid one is left out first, as
+        // `hubs::wikidata::single` does: the valid one is the key.
+        let malformed =
+            json!({"claims": {"P3418": [claim("org.example.app"), claim("not a package!")]}});
+        let keys: Vec<String> = item_keys(&malformed)
+            .iter()
+            .map(|k| k.to_string())
+            .collect();
+        assert_eq!(keys, ["android:org.example.app"]);
+        // Read from the app's own Google Play page, the same item is that page's: the value
+        // that is no package is left out there too, and the same package twice is one.
+        let app =
+            app_from_uri("https://play.google.com/store/apps/details?id=org.example.app").unwrap();
+        let hub = |values: &[&str]| crate::hubs::wikidata::Item {
+            ids: [(
+                "P3418".to_owned(),
+                values.iter().map(|v| v.to_string()).collect(),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        assert!(own_store(
+            &hub(&["org.example.app", "not a package!"]),
+            &app
+        ));
+        assert!(own_store(
+            &hub(&["org.example.app", "org.example.app"]),
+            &app
+        ));
+        assert!(!own_store(
+            &hub(&["org.example.app", "org.example.other"]),
+            &app
+        ));
+        assert!(!own_store(&hub(&["org.example.other"]), &app));
     }
 }

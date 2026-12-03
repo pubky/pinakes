@@ -228,7 +228,10 @@ impl WikidataIds {
         let mut items = BTreeSet::new();
         for (pid, value) in readings(&subject.uri) {
             match wikidata::item_with(&cx.egress, &pid, &value).await? {
-                wikidata::Found::One(item) if wikidata::only_value(&item, &pid, &value) => {
+                // Every value counts (the formatter table has no format to leave one out by).
+                wikidata::Found::One(item)
+                    if wikidata::only_value(&item, &pid, &value, |_| true) =>
+                {
                     items.insert(item.qid.clone());
                 }
                 // Several items carry it, or the one that does carries other values too: it

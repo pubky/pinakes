@@ -24,6 +24,14 @@ impl Property {
         crate::hubs::wikidata::template_value(self.template, uri).filter(|v| (self.valid)(v))
     }
 }
+/// Whether `table`'s property `pid` takes `value` as one of its IDs: what `hubs::wikidata::only`
+/// leaves out first. A property `table` does not list takes every value, so another value ties.
+pub fn accepts(table: &[Property], pid: &str, value: &str) -> bool {
+    table
+        .iter()
+        .find(|p| p.pid == pid)
+        .is_none_or(|p| (p.valid)(value))
+}
 pub(crate) const fn property(
     pid: &'static str,
     site: &'static str,
@@ -634,6 +642,16 @@ fn strip_unowned(doc: &mut crate::model::ResourceMeta) {
     doc.credits.retain(|c| !gone(c.provider));
 }
 
+/// An IMDb ID of any kind: a title's (`tt`), a person's (`nm`), a company's (`co`), a
+/// character's (`ch`), an event's (`ev`) or a news item's (`ni`), then 7 to 10 digits. Of an
+/// item's IMDb IDs these all count (`hubs::wikidata::single`): a person's beside a title's is
+/// another thing the item names, not another spelling of the title's, so the two tie.
+pub fn imdb_any(v: &str) -> bool {
+    ["tt", "nm", "co", "ch", "ev", "ni"].iter().any(|kind| {
+        v.strip_prefix(kind)
+            .is_some_and(|d| (7..=10).contains(&d.len()) && d.bytes().all(|b| b.is_ascii_digit()))
+    })
+}
 /// An IMDb title ID.
 pub fn imdb(v: &str) -> bool {
     v.strip_prefix("tt")

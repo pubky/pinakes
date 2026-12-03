@@ -1062,6 +1062,14 @@ pub mod wikidata {
             .filter(|s| s["snaktype"].as_str().unwrap_or("value") == "value")
             .collect()
     }
+    /// A property's datatype (`external-id`, `url`, …), from its statements (`claims`, its list):
+    /// it is the same in each of them, whatever their rank.
+    pub fn datatype(claims: &Value) -> Option<&str> {
+        claims
+            .as_array()?
+            .iter()
+            .find_map(|c| c["mainsnak"]["datatype"].as_str())
+    }
     /// The one value of a property that identifies or links (an external ID, an official
     /// website), from its best-rank values ([`best`]): of the `valid` ones, each distinct value
     /// counted once, there must be exactly one. Two valid values are a tie, which nothing breaks,
@@ -1548,12 +1556,27 @@ pub mod wikidata {
             n => Found::Ambiguous(n),
         }
     }
-    /// Whether `value` is the only value `item` carries for `property` at its best rank. An item
-    /// with several (a game and its expansion pass, two packages of one app, two pages of one
-    /// place) is not one page's: its Q-id is no key of a page that is one of them.
-    pub fn only_value(item: &Item, property: &str, value: &str) -> bool {
-        let values = item.id(property);
-        !values.is_empty() && values.iter().all(|v| v == value)
+    /// Whether `value` is the one value `item` carries for `property` at its best rank, by the
+    /// rule of [`single`]: of the values `valid` accepts (and `value` itself, the ID at hand),
+    /// each distinct one counted once, `value` is the only one. An item with several (a game and
+    /// its expansion pass, two packages of one app, two pages of one place) is not one page's: its
+    /// Q-id is no key of a page that is one of them.
+    pub fn only_value(
+        item: &Item,
+        property: &str,
+        value: &str,
+        valid: impl Fn(&str) -> bool,
+    ) -> bool {
+        only(item.id(property), value, valid)
+    }
+    /// [`only_value`] for a property's best-rank `values` ([`best`]) read from a raw item.
+    pub fn only<V: AsRef<str>>(
+        values: impl IntoIterator<Item = V>,
+        value: &str,
+        valid: impl Fn(&str) -> bool,
+    ) -> bool {
+        let values = values.into_iter().map(|v| v.as_ref().to_owned());
+        single(values, |v| v == value || valid(v)).as_deref() == Some(value)
     }
 }
 
@@ -2391,6 +2414,15 @@ mod tests {
         assert_eq!(wikidata::single(["x", "1"], digits), Some("1"));
         assert_eq!(wikidata::single(["x"], digits), None);
         assert_eq!(wikidata::single(Vec::<&str>::new(), digits), None);
+        // "Names this value alone" by the same rule: the value at hand, the same value twice, an
+        // invalid value beside it (alone), another valid value (not alone), none.
+        let digit = |v: &str| v.bytes().all(|b| b.is_ascii_digit());
+        assert!(wikidata::only(["1"], "1", digit));
+        assert!(wikidata::only(["1", "1"], "1", digit));
+        assert!(wikidata::only(["1", "x"], "1", digit));
+        assert!(!wikidata::only(["1", "2"], "1", digit));
+        assert!(!wikidata::only(["2"], "1", digit));
+        assert!(!wikidata::only(Vec::<&str>::new(), "1", digit));
         // Every reader follows it: the files of a claim list, the classes of an item.
         let files = serde_json::json!({"claims": {"P18": [
             {"mainsnak": {"snaktype": "value", "datatype": "commonsMedia", "datavalue": {"value": "a.jpg"}}},
@@ -2403,5 +2435,85 @@ mod tests {
             {"rank": "deprecated", "mainsnak": {"snaktype": "value", "datavalue": {"value": {"id": "Q3"}}}}
         ]}}}});
         assert_eq!(wikidata::parse_entities(&item)[0].instance_of, ["Q5", "Q2"]);
+    }
+
+    /// No code but `wikidata::best` and `wikidata::datatype` reads a Wikidata statement (its
+    /// rank, its main snak): every reader takes its best-rank values from there. Test modules may
+    /// build statements. The other `rank` and `preferred` fields read are other services' (a
+    /// taxon's rank, a search row's, ROR's preferred ID).
+    #[test]
+    fn only_best_reads_a_statement() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let tokens = [
+            r#"["rank"]"#,
+            r#"get("rank")"#,
+            r#""preferred""#,
+            r#""deprecated""#,
+            r#""mainsnak""#,
+        ];
+        let others: &[(&str, &str)] = &[
+            ("src/api/mod.rs", r#"["rank"]"#),
+            ("src/sources/gbif.rs", r#"["rank"]"#),
+            ("src/sources/inaturalist.rs", r#"["rank"]"#),
+            ("src/sources/ror.rs", r#""preferred""#),
+        ];
+        // `text` without its `#[cfg(test)]` modules (`mod x {`, at any depth) and the helpers
+        // whose first lines are named: each from its line to the line that closes it, the first
+        // one after it that is its indent and `}` (as rustfmt writes them).
+        let code = |text: &str, helpers: &[&str]| -> String {
+            let mut starts: Vec<usize> = text
+                .match_indices("#[cfg(test)]")
+                .map(|(at, _)| at)
+                .filter(|at| {
+                    let item = text[at + "#[cfg(test)]".len()..].trim_start();
+                    let item = item.strip_prefix("pub ").unwrap_or(item);
+                    item.starts_with("mod ")
+                        && item
+                            .find('{')
+                            .is_some_and(|o| !item[..o].contains([';', '\n']))
+                })
+                .collect();
+            starts.extend(helpers.iter().map(|h| text.find(h).expect(h)));
+            starts.sort_unstable();
+            let mut code = text.to_owned();
+            for at in starts.into_iter().rev() {
+                let line = code[..at].rfind('\n').map_or(0, |n| n + 1);
+                let close = format!("\n{}}}\n", &code[line..at]);
+                let end = code[at..].find(&close).expect("a closed block") + at + close.len();
+                code.replace_range(line..end - 1, "");
+            }
+            code
+        };
+        let mut stack = vec![root.join("src")];
+        let mut found = vec![];
+        let mut read_hubs = false;
+        while let Some(dir) = stack.pop() {
+            for e in std::fs::read_dir(&dir).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    stack.push(path);
+                    continue;
+                }
+                if !path.extension().is_some_and(|x| x == "rs") || path.ends_with("tests.rs") {
+                    continue;
+                }
+                let name = path.strip_prefix(root).unwrap().display().to_string();
+                let text = std::fs::read_to_string(&path).unwrap();
+                let helpers: &[&str] = if name == "src/hubs.rs" {
+                    read_hubs = true;
+                    &["pub fn best(", "pub fn datatype("]
+                } else {
+                    &[]
+                };
+                let code = code(&text, helpers);
+                for token in tokens {
+                    if code.contains(token) && !others.contains(&(name.as_str(), token)) {
+                        found.push(format!("{name}: {token}"));
+                    }
+                }
+            }
+        }
+        assert!(read_hubs);
+        assert!(found.is_empty(), "{found:#?}");
     }
 }

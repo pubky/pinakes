@@ -275,12 +275,12 @@ pub const WIKIDATA: &[Property] = &[
     property("P8729", "AniList", "https://anilist.co/anime/$1", digits),
 ];
 
-/// The item's one IMDb title ID.
+/// The item's one IMDb title ID: its one IMDb ID (`wikidata::single`; a value that is no IMDb ID
+/// is left out first, a person's or a company's beside the title's ties), when that is a title's.
 fn item_imdb(item: &wikidata::Item) -> Option<String> {
-    match item.id("P345") {
-        [tt] if imdb(tt) => Some(tt.clone()),
-        _ => None,
-    }
+    wikidata::single(item.id("P345"), |v| media::imdb_any(v))
+        .filter(|tt| imdb(tt))
+        .cloned()
 }
 
 /// The source: Wikidata, Letterboxd and TVmaze.
@@ -419,7 +419,10 @@ impl Source for Films {
                 Film::Imdb(_) | Film::Tvmaze(_) => ("P345", tt.clone().unwrap_or_default()),
                 other => property_of(other),
             };
-            let own = wikidata::only_value(item, property, &value);
+            let own = wikidata::only_value(item, property, &value, |v| match property {
+                "P345" => media::imdb_any(v),
+                _ => media::accepts(WIKIDATA, property, v),
+            });
             if let Some(key) = crate::hubs::key::wikidata(&item.qid).filter(|_| own) {
                 found.keys.push(Key {
                     key,
@@ -475,6 +478,34 @@ impl Source for Films {
 mod tests {
     use super::*;
     use crate::also_on::media::fixture;
+
+    /// The item's IMDb title is its one valid best-rank value (`wikidata::single`): a value
+    /// that is no title ID beside one is left out, two titles are a tie.
+    #[test]
+    fn the_items_one_imdb_title() {
+        let item = |values: &[&str]| wikidata::Item {
+            ids: [(
+                "P345".to_owned(),
+                values.iter().map(|v| v.to_string()).collect(),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        assert_eq!(
+            item_imdb(&item(&["tt0111161"])).as_deref(),
+            Some("tt0111161")
+        );
+        assert_eq!(
+            item_imdb(&item(&["tt0111161", "not an id"])).as_deref(),
+            Some("tt0111161")
+        );
+        assert_eq!(item_imdb(&item(&["tt0111161", "tt0068646"])), None);
+        // A person's or a company's IMDb ID beside the title's is another thing the item names:
+        // a tie, no title.
+        assert_eq!(item_imdb(&item(&["tt0111161", "nm0000209"])), None);
+        assert_eq!(item_imdb(&item(&["tt0111161", "co0040938"])), None);
+        assert_eq!(item_imdb(&item(&["nm0000209"])), None);
+    }
 
     /// Its links are typed by what they are, whatever their pages call themselves
     /// (`media::link_type`); a page under an object is not typed.

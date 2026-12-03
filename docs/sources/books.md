@@ -89,9 +89,9 @@ and the source runs again later.
 1. The source finds the one Wikidata item that carries the link's value. The search index only
    proposes: each hit is read back and its value compared exactly. An ID that two items carry is
    ambiguous and gives nothing.
-2. The item must name exactly one Open Library ID (P648), of a work or of an edition. When it
-   names none, or several, and is an edition of exactly one work (P629), the source reads that
-   work's item for the ID.
+2. The item must name one Open Library ID (P648), of a work or of an edition: a value that is
+   no such ID is left out, and the same ID twice is one. When it names none, or several, and is
+   an edition of exactly one work (P629), the source reads that work's item for the ID.
 3. That work or edition is then looked up as above. The Open Library page is a link, and the
    page's links to its own service are left out.
 

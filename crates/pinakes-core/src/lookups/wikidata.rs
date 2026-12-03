@@ -71,6 +71,15 @@ impl Property {
     }
 }
 
+/// Whether `table`'s property `pid` takes `value` as one of its IDs: what `hubs::wikidata::only`
+/// leaves out first. A property `table` does not list takes every value, so another value ties.
+pub fn accepts(table: &[Property], pid: &str, value: &str) -> bool {
+    table
+        .iter()
+        .find(|p| p.pid == pid)
+        .is_none_or(|p| (p.valid)(value))
+}
+
 /// A slug or package name: letters, digits and `-_.`.
 fn slug(v: &str) -> bool {
     plain(v, 200, |c| c.is_ascii_alphanumeric() || "-_.".contains(c))

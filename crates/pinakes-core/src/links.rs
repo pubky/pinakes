@@ -403,6 +403,12 @@ impl MbKind {
     }
 }
 
+/// Whether `s` is an MBID in its canonical form ([`mbid`], lower case): the check every reader of
+/// a Wikidata item's MusicBrainz IDs leaves other values out by (`hubs::wikidata::single`,
+/// `only`), so a value is read alike whichever side compares it.
+pub fn is_mbid(s: &str) -> bool {
+    mbid(s).as_deref() == Some(s)
+}
 /// A canonical MBID: 36 bytes, lower-case hex in 8-4-4-4-12 groups. Upper case is folded; any
 /// other spelling is refused.
 pub fn mbid(s: &str) -> Option<String> {

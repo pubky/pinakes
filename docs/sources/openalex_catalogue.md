@@ -16,6 +16,7 @@ the catalogue without a fetch.
 | Card types | `ScholarlyArticle`, `Book`, `Chapter`, `Dataset`, `Thesis`, `Report`, `CreativeWork` |
 | Keys | `doi:…`, `openalex:W…`, `pmid:…`, `pmcid:PMC…`, `arxiv:…`, `url:…` |
 | Credit | `from: "openalex"`; the card's link is its DOI or its openalex.org page |
+| Licence | CC0: nothing to show |
 | Switch | `[catalogues.openalex] enabled`, on by default; `min_citations` (50) |
 
 ## What it reads

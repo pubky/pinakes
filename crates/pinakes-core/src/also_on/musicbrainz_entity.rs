@@ -251,8 +251,15 @@ async fn own_wikidata_key(
 fn keys_entity(entity: &musicbrainz::Entity, item: &wikidata::Item) -> bool {
     use crate::music_enrichment::{mbid_property, ItemKind};
     ItemKind::of(item) == ItemKind::of_entity(entity.kind)
-        && item.id(mbid_property(entity.kind)) == [entity.mbid.as_str()]
-        && (entity.kind != MbKind::ReleaseGroup || item.id("P4404").is_empty())
+        && wikidata::only_value(
+            item,
+            mbid_property(entity.kind),
+            &entity.mbid,
+            crate::links::is_mbid,
+        )
+        // A release group's item names no recording (a value that is no MBID names none).
+        && (entity.kind != MbKind::ReleaseGroup
+            || !item.id("P4404").iter().any(|v| crate::links::is_mbid(v)))
 }
 
 #[cfg(test)]
@@ -303,5 +310,113 @@ mod tests {
         ] {
             assert!(own_wikidata_item(&entity(MbKind::ReleaseGroup, urls)).is_none());
         }
+    }
+
+    /// Both directions read an item's MBIDs by one rule (`hubs::wikidata::single`): a value that
+    /// is no MBID is left out first and the same MBID twice is one. The recording's page takes the
+    /// item (`keys_entity`, `is_item_of`) exactly when the item, read from a service's link, keys
+    /// that recording (`music_sources::found`); another MBID beside it is a tie for both.
+    #[test]
+    fn both_directions_read_an_items_mbids_alike() {
+        let recording = musicbrainz::Entity {
+            kind: MbKind::Recording,
+            mbid: "b1a9c0e9-d987-4042-ae91-78d6a3267d69".into(),
+            title: None,
+            urls: vec![],
+            isrcs: vec![],
+            barcode: None,
+            release_group: None,
+            artist: None,
+            artist_ids: vec![],
+            disambiguation: None,
+            video: false,
+            length_ms: None,
+            artist_type: None,
+            about: Default::default(),
+        };
+        let item = |values: &[&str]| wikidata::Item {
+            qid: "Q1".into(),
+            ids: [(
+                "P4404".to_owned(),
+                values.iter().map(|v| v.to_string()).collect(),
+            )]
+            .into(),
+            ..Default::default()
+        };
+        let own = "mb:recording:b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+        let other = "00000000-0000-4000-8000-000000000001";
+        for (values, takes) in [
+            (&[recording.mbid.as_str()][..], true),
+            (&[recording.mbid.as_str(), "not an mbid"][..], true),
+            (
+                &[recording.mbid.as_str(), recording.mbid.as_str()][..],
+                true,
+            ),
+            (&[recording.mbid.as_str(), other][..], false),
+            // Only the canonical (lower-case) form is an MBID on either side.
+            (&["B1A9C0E9-D987-4042-AE91-78D6A3267D69"][..], false),
+        ] {
+            let it = item(values);
+            assert_eq!(keys_entity(&recording, &it), takes, "{values:?}");
+            assert_eq!(
+                crate::music_enrichment::is_item_of(
+                    crate::music_enrichment::ItemKind::Recording,
+                    &recording.mbid,
+                    &it
+                ),
+                takes,
+                "{values:?}"
+            );
+            let keys = crate::music_sources::found(&it, Level::Track).keys;
+            assert_eq!(keys.iter().any(|k| k.key == own), takes, "{values:?}");
+        }
+    }
+
+    /// A value that is no MBID names nothing: an item whose only release group value is junk
+    /// names none (so a release group may take it), and a release group's item whose only
+    /// recording value is junk names no recording.
+    #[test]
+    fn a_value_that_is_no_mbid_names_nothing() {
+        use crate::music_enrichment::{is_item_of, ItemKind};
+        let group = "b1392450-e666-3926-a536-22c65f834433";
+        let item = |ids: &[(&str, &str)]| wikidata::Item {
+            qid: "Q1".into(),
+            ids: ids
+                .iter()
+                .map(|(p, v)| (p.to_string(), vec![v.to_string()]))
+                .collect(),
+            ..Default::default()
+        };
+        let junk = item(&[("P436", "not an mbid")]);
+        assert!(is_item_of(ItemKind::ReleaseGroup, group, &junk));
+        let other = item(&[("P436", "00000000-0000-4000-8000-000000000001")]);
+        assert!(!is_item_of(ItemKind::ReleaseGroup, group, &other));
+        let entity = musicbrainz::Entity {
+            kind: MbKind::ReleaseGroup,
+            mbid: group.into(),
+            title: None,
+            urls: vec![],
+            isrcs: vec![],
+            barcode: None,
+            release_group: None,
+            artist: None,
+            artist_ids: vec![],
+            disambiguation: None,
+            video: false,
+            length_ms: None,
+            artist_type: None,
+            about: Default::default(),
+        };
+        assert!(keys_entity(
+            &entity,
+            &item(&[("P436", group), ("P4404", "x")])
+        ));
+        assert!(!keys_entity(
+            &entity,
+            &item(&[
+                ("P436", group),
+                ("P4404", "b1a9c0e9-d987-4042-ae91-78d6a3267d69")
+            ])
+        ));
     }
 }
