@@ -11,7 +11,8 @@
 //!   switched off leaves search and lookups at once while its rows stay.
 //! - [`Card`] is one item as an importer reads it; [`Card::checked`] turns it into the row that
 //!   is stored ([`Row`]): its link normalized as a referenced link is, its labels valid tag labels
-//!   ([`label`]), its keys and links checked and bounded, and its content hash.
+//!   ([`label`]), its keys and links checked and bounded, its identifiers ([`Ids`]) bounded, and
+//!   its content hash.
 //! - [`run`] holds the importer trait ([`run::Importer`]) and the task that runs one importer:
 //!   its lock, the free-disk check, one large full import at a time, and its progress.
 //! - [`store`] is the batch writer ([`store::upsert`], [`store::remove`],
@@ -460,6 +461,75 @@ pub const NAME_CAP: usize = 512;
 pub const KEY_CAP: usize = 512;
 /// The largest `details` object (bytes of its JSON text), as a resource's document.
 pub const DETAILS_CAP: usize = model::DOCUMENT_CAP;
+/// The largest `ids` object (bytes of its JSON text as PostgreSQL prints it): the table's check.
+/// The largest item measured (Wikidata's best-known 30,000 items) holds 34 KB.
+pub const IDS_CAP: usize = 65_536;
+/// The most values one identifier scheme keeps (35 of the 30,000 best-known Wikidata items have a
+/// property with more).
+pub const ID_VALUES_CAP: usize = 32;
+/// The longest identifier value kept (bytes): a longer one is left out, never cut (a cut ID names
+/// something else).
+pub const ID_VALUE_CAP: usize = 512;
+/// The longest scheme name (bytes).
+pub const ID_SCHEME_CAP: usize = 64;
+
+/// What identifies a catalogue's item in other databases and links to its pages, as its source
+/// gives them: scheme -> values. Data only: no join, key, link or field is built from them. The
+/// scheme is the source's own name of the identifier (a Wikidata property, `P846`; a sitelink's
+/// site, `enwiki`; a MusicBrainz relation type, `discogs`; an OSM tag, `ref:isil`); the values are
+/// as the source writes them, in its order, each once.
+pub type Ids = std::collections::BTreeMap<String, Vec<String>>;
+
+/// `ids` as stored: schemes of 1 to [`ID_SCHEME_CAP`] bytes with no control or invisible
+/// character, values trimmed, of 1 to [`ID_VALUE_CAP`] bytes with no control or invisible
+/// character and no credential, each once, at most [`ID_VALUES_CAP`] a scheme, schemes with no
+/// value left out; schemes in order while the whole stays within [`IDS_CAP`] (the rest left out).
+pub fn stored_ids(ids: &Ids) -> Ids {
+    let shown = |t: &str| !t.chars().any(|c| c.is_control() || invisible(c));
+    let mut out = Ids::new();
+    // `{}` and, per scheme, `"scheme": [...]` and the `, ` before it.
+    let mut size = 2;
+    for (scheme, values) in ids {
+        if scheme.is_empty() || scheme.len() > ID_SCHEME_CAP || !shown(scheme) {
+            continue;
+        }
+        let mut seen = BTreeSet::new();
+        let kept: Vec<String> = values
+            .iter()
+            .map(|v| v.trim())
+            .filter(|v| {
+                !v.is_empty()
+                    && v.len() <= ID_VALUE_CAP
+                    && shown(v)
+                    && !crate::capability::contains_credential(v)
+                    && seen.insert(*v)
+            })
+            .take(ID_VALUES_CAP)
+            .map(str::to_owned)
+            .collect();
+        if kept.is_empty() {
+            continue;
+        }
+        let entry = jsonb_text_len(&serde_json::Value::String(scheme.clone()))
+            + 2
+            + jsonb_text_len(&serde_json::json!(kept))
+            + if out.is_empty() { 0 } else { 2 };
+        if size + entry > IDS_CAP {
+            continue;
+        }
+        size += entry;
+        out.insert(scheme.clone(), kept);
+    }
+    out
+}
+/// Adds `value` under `scheme` (each value once, in order).
+pub fn add_id(ids: &mut Ids, scheme: &str, value: impl Into<String>) {
+    let value = value.into();
+    let values = ids.entry(scheme.to_owned()).or_default();
+    if !values.contains(&value) {
+        values.push(value);
+    }
+}
 
 /// The key a link people share for an item is stored under in `keys`: `url:` and the resource ID
 /// of the link's root (the normalized link, `identity::resource_id`, or the root its spelling
@@ -668,6 +738,9 @@ pub struct Card {
     /// Per-source extras (an address, opening hours, a bounding box, a release date): a JSON
     /// object of at most [`DETAILS_CAP`] bytes.
     pub details: serde_json::Map<String, serde_json::Value>,
+    /// The item's identifiers in other databases and its links there ([`Ids`]), kept as data.
+    #[serde(default)]
+    pub ids: Ids,
 }
 /// Why a card is not stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -697,6 +770,10 @@ pub struct Row {
     pub lat: Option<f64>,
     pub fame: f32,
     pub details: serde_json::Map<String, serde_json::Value>,
+    /// Left out of the hashed text when empty, so a card without identifiers keeps the hash it
+    /// had before the column existed (and is not written again for it).
+    #[serde(skip_serializing_if = "Ids::is_empty")]
+    pub ids: Ids,
     /// BLAKE3 of the fields above, as stored.
     #[serde(skip)]
     pub content_hash: [u8; 32],
@@ -735,8 +812,9 @@ impl Card {
     /// The row this card is stored as, or why it is not: its link normalized as a referenced
     /// link is (`model::identity`), its type one Pinakes knows, a name, its texts without control
     /// characters and within their caps, its labels tag labels, its keys and related links valid
-    /// and each once, its point on the globe, its fame within 0–1 and its details within their
-    /// cap. Entries of a list that are not valid are left out; the card stays.
+    /// and each once, its point on the globe, its fame within 0–1, its details within their cap
+    /// and its identifiers as [`stored_ids`] keeps them. Entries of a list that are not valid are
+    /// left out; the card stays.
     pub fn checked(&self, catalogue: Catalogue) -> Result<Row, Reject> {
         let source = if self.source.is_empty() {
             catalogue.name().to_owned()
@@ -866,6 +944,7 @@ impl Card {
             lat,
             fame,
             details,
+            ids: stored_ids(&self.ids),
             content_hash: [0; 32],
         };
         row.content_hash = *blake3::hash(
@@ -1258,6 +1337,39 @@ pub(crate) mod testgen {
 mod tests {
     use super::testgen::{spelled, url, Gen as Rng};
     use super::*;
+
+    /// Identifiers are kept as given but bounded: no empty, control, invisible or over-long
+    /// value or scheme, no credential, each value once, at most `ID_VALUES_CAP` a scheme, and
+    /// the whole within `IDS_CAP` (whole schemes left out, never a cut value).
+    #[test]
+    fn stored_ids_are_bounded() {
+        let mut ids = Ids::new();
+        for v in [" 2435099 ", "2435099", "", "a\u{200b}b", "x\ny"] {
+            ids.entry("P846".into()).or_default().push(v.into());
+        }
+        ids.insert("P1".into(), vec!["v".repeat(ID_VALUE_CAP + 1)]);
+        ids.insert("P2".into(), (0..40).map(|n| n.to_string()).collect());
+        ids.insert("".into(), vec!["x".into()]);
+        ids.insert("s".repeat(ID_SCHEME_CAP + 1), vec!["x".into()]);
+        ids.insert(
+            "P3".into(),
+            vec!["https://user:secret@example.org/".into(), "ok".into()],
+        );
+        let stored = stored_ids(&ids);
+        assert_eq!(stored["P846"], ["2435099"]);
+        assert!(!stored.contains_key("P1"));
+        assert_eq!(stored["P2"].len(), ID_VALUES_CAP);
+        assert_eq!(stored["P3"], ["ok"]);
+        assert_eq!(stored.len(), 3);
+        // Over the cap: the schemes that would pass it are left out, the rest kept whole.
+        let big: Ids = (0..400)
+            .map(|n| (format!("P{}", n + 1), vec!["v".repeat(300)]))
+            .collect();
+        let stored = stored_ids(&big);
+        let size = jsonb_text_len(&serde_json::to_value(&stored).unwrap());
+        assert!(size <= IDS_CAP && size > IDS_CAP - 400, "{size}");
+        assert!(stored.values().all(|v| v[0].len() == 300));
+    }
 
     /// Labels become valid Pubky tag labels: lower case, one hyphen for each run of spaces,
     /// commas, colons and underscores, no control characters; a label longer than 20 characters

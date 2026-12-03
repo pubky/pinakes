@@ -88,6 +88,8 @@ const GENRE_LIST: usize = 256;
 const ISRCS: usize = 64;
 const CREDITS: usize = 64;
 const SECONDARY: usize = 16;
+/// The most IPI and ISNI codes, ISWCs of one work, and label entries read of a line.
+const CODES: usize = 32;
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -130,12 +132,28 @@ struct Relation {
     ended: bool,
     #[serde(deserialize_with = "nullable")]
     url: UrlTarget,
+    #[serde(deserialize_with = "nullable")]
+    work: WorkTarget,
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]
 struct UrlTarget {
     #[serde(deserialize_with = "nullable")]
     resource: String,
+}
+/// A work a recording's relation names: its ISWCs.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct WorkTarget {
+    #[serde(deserialize_with = "capped::<_, _, CODES>")]
+    iswcs: Vec<String>,
+}
+/// A release's label entry: its catalogue number.
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct LabelInfo {
+    #[serde(rename = "catalog-number", deserialize_with = "nullable")]
+    catalog_number: String,
 }
 
 #[derive(Deserialize, Default)]
@@ -157,6 +175,10 @@ pub struct ArtistLine {
     genres: Vec<Genre>,
     #[serde(deserialize_with = "capped::<_, _, RELATIONS>")]
     relations: Vec<Relation>,
+    #[serde(deserialize_with = "capped::<_, _, CODES>")]
+    ipis: Vec<String>,
+    #[serde(deserialize_with = "capped::<_, _, CODES>")]
+    isnis: Vec<String>,
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -200,6 +222,12 @@ pub struct ReleaseLine {
     relations: Vec<Relation>,
     #[serde(deserialize_with = "capped::<_, _, MEDIA>")]
     media: Vec<Medium>,
+    #[serde(deserialize_with = "nullable")]
+    barcode: String,
+    #[serde(deserialize_with = "nullable")]
+    asin: String,
+    #[serde(rename = "label-info", deserialize_with = "capped::<_, _, CODES>")]
+    label_info: Vec<LabelInfo>,
 }
 #[derive(Deserialize, Default)]
 #[serde(default)]
@@ -267,9 +295,13 @@ pub enum Rec {
     Group(GroupRec),
     /// A release crediting the artist (`artist/<mbid>`): one per release.
     Credited,
-    /// A release of the release group (`release-group/<mbid>`): its MBID and the album pages
-    /// its URL relations name.
-    Release { release: String, links: Vec<String> },
+    /// A release of the release group (`release-group/<mbid>`): its MBID, the album pages
+    /// its URL relations name, and its identifiers (barcode, catalogue numbers, ASIN).
+    Release {
+        release: String,
+        links: Vec<String>,
+        ids: Vec<(String, String)>,
+    },
     /// A recording on one release, or on none (`recording/<mbid>`): one per release.
     Track(TrackRec),
     /// A recording carrying the ISRC (`isrc/<ISRC>`): its MBID.
@@ -298,6 +330,8 @@ pub struct ArtistRec {
     pub links: Vec<String>,
     pub homepages: Vec<String>,
     pub wikipedia: Vec<String>,
+    /// Identifiers kept as data ([`ids`]): its URL relations, IPI and ISNI codes.
+    pub ids: Vec<(String, String)>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct GroupRec {
@@ -313,6 +347,8 @@ pub struct GroupRec {
     pub wikidata: Vec<String>,
     pub links: Vec<String>,
     pub wikipedia: Vec<String>,
+    /// Identifiers kept as data ([`ids`]): its URL relations.
+    pub ids: Vec<(String, String)>,
 }
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct TrackRec {
@@ -335,6 +371,9 @@ pub struct TrackRec {
     pub group_title: String,
     pub group_date: String,
     pub group_genres: Vec<(String, u64)>,
+    /// Identifiers kept as data ([`ids`]): the recording's URL relations and its works' ISWCs
+    /// (its ISRCs are `isrcs`).
+    pub ids: Vec<(String, String)>,
 }
 
 /// The key of an entity's records: `<entity>/<mbid>`, also its card's `source_id`. Keys sort as
@@ -466,6 +505,51 @@ fn of_kind(relations: &[Relation], wanted: &str, cap: usize) -> Vec<String> {
     out
 }
 
+/// The most identifiers kept of one record (its URL relations and codes).
+const IDS_PER_RECORD: usize = 96;
+/// The identifiers a line's relations give, kept as data on its card: each current URL
+/// relation's URL under its relation type (`discogs`, `official homepage`, `streaming`,
+/// `free streaming`, `social network`, `VIAF`, …), and the ISWCs of the works a recording
+/// performs (`iswc`). Sorted, so the order of the dump's lists never changes the card.
+fn relation_ids(relations: &[Relation]) -> BTreeSet<(String, String)> {
+    let mut out = BTreeSet::new();
+    for (kind, url) in urls(relations) {
+        if !kind.is_empty() && url.len() <= crate::catalogue::ID_VALUE_CAP {
+            out.insert((kind.to_owned(), url.to_owned()));
+        }
+    }
+    for r in relations.iter().filter(|r| r.target_type == "work") {
+        for iswc in &r.work.iswcs {
+            out.insert(("iswc".to_owned(), iswc.trim().to_owned()));
+        }
+    }
+    out
+}
+/// `codes` under `scheme`, trimmed, each once, sorted.
+fn codes<'a>(
+    scheme: &str,
+    codes: impl IntoIterator<Item = &'a String>,
+) -> BTreeSet<(String, String)> {
+    codes
+        .into_iter()
+        .map(|c| c.trim())
+        .filter(|c| !c.is_empty() && c.len() <= crate::catalogue::ID_VALUE_CAP)
+        .map(|c| (scheme.to_owned(), c.to_owned()))
+        .collect()
+}
+fn bounded(ids: BTreeSet<(String, String)>) -> Vec<(String, String)> {
+    ids.into_iter().take(IDS_PER_RECORD).collect()
+}
+/// A card's [`crate::catalogue::Ids`] from its records' pairs (each scheme's values sorted).
+fn ids(pairs: impl IntoIterator<Item = (String, String)>) -> crate::catalogue::Ids {
+    let sorted: BTreeSet<(String, String)> = pairs.into_iter().collect();
+    let mut ids = crate::catalogue::Ids::new();
+    for (scheme, value) in sorted {
+        crate::catalogue::add_id(&mut ids, &scheme, value);
+    }
+    ids
+}
+
 /// The records of an artist line.
 pub fn artist(line: &ArtistLine) -> Option<(String, Rec)> {
     let id = hubs::mbid(&line.id)?;
@@ -482,6 +566,13 @@ pub fn artist(line: &ArtistLine) -> Option<(String, Rec)> {
             links: music_links(&line.relations, Level::Artist, MbKind::Artist),
             homepages: of_kind(&line.relations, "official homepage", 2),
             wikipedia: of_kind(&line.relations, "wikipedia", 8),
+            ids: bounded(
+                relation_ids(&line.relations)
+                    .into_iter()
+                    .chain(codes("ipi", &line.ipis))
+                    .chain(codes("isni", &line.isnis))
+                    .collect(),
+            ),
         }),
     ))
 }
@@ -510,6 +601,7 @@ pub fn group(line: &GroupLine) -> Option<(String, Rec)> {
             wikidata: wikidata(&line.relations),
             links: music_links(&line.relations, Level::Album, MbKind::ReleaseGroup),
             wikipedia: of_kind(&line.relations, "wikipedia", 8),
+            ids: bounded(relation_ids(&line.relations)),
         }),
     ))
 }
@@ -562,6 +654,7 @@ fn track(
         aliases: aliases(&recording.aliases),
         genres: genres(&recording.genres),
         links: music_links(&recording.relations, Level::Track, MbKind::Recording),
+        ids: bounded(relation_ids(&recording.relations)),
         ..TrackRec::default()
     };
     if let Some((release, release_id)) = release {
@@ -597,6 +690,17 @@ pub fn release(line: &ReleaseLine, out: &mut dyn FnMut(String, Rec)) {
                     .into_iter()
                     .filter(|l| music::discogs::of_uri(l).is_none())
                     .collect(),
+                // An edition's codes, kept on its album's card as data.
+                ids: bounded(
+                    codes("barcode", [&line.barcode])
+                        .into_iter()
+                        .chain(codes("asin", [&line.asin]))
+                        .chain(codes(
+                            "catalog-number",
+                            line.label_info.iter().map(|l| &l.catalog_number),
+                        ))
+                        .collect(),
+                ),
             },
         );
     }
@@ -818,6 +922,7 @@ fn artist_card(mbid: &str, recs: Vec<Rec>, releases: u64) -> Option<Card> {
         related_uris: a.homepages,
         fame: fame(releases),
         details,
+        ids: ids(a.ids),
         ..Card::default()
     })
 }
@@ -825,14 +930,23 @@ fn artist_card(mbid: &str, recs: Vec<Rec>, releases: u64) -> Option<Card> {
 fn group_card(mbid: &str, recs: Vec<Rec>, releases: u64) -> Option<Card> {
     let mut group = None;
     let mut links = BTreeSet::new();
+    let mut release_ids = BTreeSet::new();
     for rec in recs {
         match rec {
             Rec::Group(g) => group = Some(g),
-            Rec::Release { links: more, .. } => links.extend(more),
+            Rec::Release {
+                links: more,
+                ids: codes,
+                ..
+            } => {
+                links.extend(more);
+                release_ids.extend(codes);
+            }
             _ => {}
         }
     }
     let g = group?;
+    let ids = ids(g.ids.iter().cloned().chain(release_ids));
     links.extend(g.links);
     let kind = match (g.primary_type.as_str(), g.secondary_types.as_slice()) {
         ("", []) => "Release".to_owned(),
@@ -880,6 +994,7 @@ fn group_card(mbid: &str, recs: Vec<Rec>, releases: u64) -> Option<Card> {
         keys,
         fame: fame(releases),
         details,
+        ids,
         ..Card::default()
     })
 }
@@ -985,6 +1100,11 @@ fn recording_card(mbid: &str, recs: Vec<Rec>, tracks_seen: u64, shared: &Shared)
         keys,
         fame: fame(releases),
         details,
+        ids: ids(first
+            .ids
+            .iter()
+            .cloned()
+            .chain(first.isrcs.iter().map(|i| ("isrc".to_owned(), i.clone())))),
         ..Card::default()
     })
 }
@@ -1002,6 +1122,97 @@ mod tests {
     struct Inner {
         #[serde(deserialize_with = "capped::<_, _, 100>")]
         items: Vec<u32>,
+    }
+
+    fn lines(entity: &str) -> Vec<String> {
+        std::fs::read_to_string(format!(
+            "{}/tests/fixtures/catalogue/musicbrainz/{entity}.jsonl",
+            env!("CARGO_MANIFEST_DIR")
+        ))
+        .unwrap()
+        .lines()
+        .map(str::to_owned)
+        .collect()
+    }
+
+    /// The real dump lines keep their identifiers on their cards as data: an artist's URL
+    /// relations by type and its ISNI, a release group's relations and its releases' codes, a
+    /// recording's ISRCs and its works' ISWCs; each sorted, so the dump's order never matters.
+    #[test]
+    fn real_lines_keep_their_identifiers() {
+        line_budget();
+        let artist: ArtistLine = serde_json::from_str(&lines("artist")[0]).unwrap();
+        let (k, rec) = super::artist(&artist).unwrap();
+        let card = Item::of(
+            &k,
+            vec![rec],
+            &[0, 1, 0, 0, 0, 0, 0],
+            &mut Shared::default(),
+        )
+        .card
+        .unwrap();
+        assert_eq!(card.ids["isni"], ["0000000088743773"]);
+        assert!(
+            card.ids.keys().any(|k| k == "discogs" || k == "wikidata"),
+            "{:?}",
+            card.ids
+        );
+        let row = card
+            .checked(crate::catalogue::Catalogue::Musicbrainz)
+            .unwrap();
+        assert_eq!(row.ids, card.ids);
+        // A recording on no release: its ISRC and its work's ISWC.
+        let mut recs = vec![];
+        for line in lines("recording") {
+            line_budget();
+            let r: RecordingLine = serde_json::from_str(&line).unwrap();
+            standalone(&r, &mut |k, rec| recs.push((k, rec)));
+        }
+        let iswc = recs
+            .iter()
+            .filter_map(|(k, rec)| match rec {
+                Rec::Track(t) => Some((k, t)),
+                _ => None,
+            })
+            .find(|(_, t)| t.ids.iter().any(|(s, _)| s == "iswc"))
+            .expect("a recording with an ISWC");
+        let card = Item::of(
+            iswc.0,
+            vec![Rec::Track(iswc.1.clone())],
+            &[0, 0, 0, 0, 0, 1, 0],
+            &mut Shared::default(),
+        )
+        .card
+        .unwrap();
+        assert_eq!(card.ids["iswc"], ["T-030.091.329-4"]);
+        assert_eq!(card.ids["isrc"], ["USAT20003751"]);
+        // A release group takes its releases' codes: a barcode and catalogue number given in
+        // any order make the same card.
+        let release = |barcode: &str, catno: &str| Rec::Release {
+            release: barcode.into(),
+            links: vec![],
+            ids: vec![
+                ("barcode".into(), barcode.into()),
+                ("catalog-number".into(), catno.into()),
+            ],
+        };
+        let group: GroupLine = serde_json::from_str(&lines("release-group")[0]).unwrap();
+        let (k, g) = super::group(&group).unwrap();
+        let card = |order: Vec<Rec>| {
+            let mut recs = vec![g.clone()];
+            recs.extend(order);
+            Item::of(&k, recs, &[0, 0, 1, 0, 2, 0, 0], &mut Shared::default())
+                .card
+                .unwrap()
+        };
+        let one = card(vec![release("2", "B"), release("1", "A")]);
+        let two = card(vec![release("1", "A"), release("2", "B")]);
+        assert_eq!(one.ids, two.ids);
+        assert_eq!(one.ids["barcode"], ["1", "2"]);
+        assert_eq!(
+            one.ids["discogs"],
+            ["https://www.discogs.com/master/270653"]
+        );
     }
 
     /// Nested lists build no more entries than the line's budget (give or take one per level):

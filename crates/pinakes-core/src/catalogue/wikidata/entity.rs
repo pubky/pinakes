@@ -15,6 +15,9 @@
 //!   Earth coordinate, else `Thing`; **fame** from the number of Wikipedia editions.
 //! - **Labels:** the items its genres (P136) and classes (P31) name, resolved to their English
 //!   labels through [`Labels`].
+//! - **Ids** ([`ids`]): every best-rank value of each identifier (datatype `external-id`) and
+//!   link (datatype `url`) property, by property, and every sitelink's title by its site, kept as
+//!   data.
 use crate::catalogue::Card;
 use crate::hubs::wikidata as hub;
 use serde_json::Value;
@@ -577,6 +580,7 @@ fn card(
     articles: &[Article],
 ) -> Option<(Card, Vec<u32>)> {
     let (item, entity) = hub_item(entity, qid);
+    let ids = ids(&entity);
     // English first, then the biggest editions: `wikipedia_articles` ranks them so.
     let canonical = &articles[0];
     let labels = &entity["labels"];
@@ -751,9 +755,50 @@ fn card(
             point: point(&entity),
             fame,
             details: serde_json::Map::new(),
+            ids,
         },
         label_items,
     ))
+}
+
+/// The item's identifiers as the card keeps them ([`crate::catalogue::Ids`]): each property of
+/// datatype `external-id` or `url` with its best-rank values (preferred if any, else normal; never
+/// deprecated; no qualifiers or references), under the property's ID; and each sitelink's title
+/// under its site's name (`enwiki`, `commonswiki`, `specieswiki`). `Card::checked` bounds them.
+pub fn ids(entity: &Value) -> crate::catalogue::Ids {
+    let mut ids = crate::catalogue::Ids::new();
+    for (property, claims) in entity["claims"].as_object().into_iter().flatten() {
+        let Some(claims) = claims.as_array() else {
+            continue;
+        };
+        // A property's datatype is the same in each of its claims.
+        let datatype = claims
+            .iter()
+            .find_map(|c| c["mainsnak"]["datatype"].as_str());
+        if !matches!(datatype, Some("external-id" | "url")) || !valid_property(property) {
+            continue;
+        }
+        for value in best(entity, property, crate::catalogue::ID_VALUES_CAP * 2) {
+            if let Some(value) = value.as_str() {
+                crate::catalogue::add_id(&mut ids, property, value);
+            }
+        }
+    }
+    for (site, link) in entity["sitelinks"].as_object().into_iter().flatten() {
+        if let Some(title) = link["title"].as_str() {
+            crate::catalogue::add_id(&mut ids, site, title);
+        }
+    }
+    ids
+}
+/// A property ID: `P` and a number without leading zeros.
+fn valid_property(p: &str) -> bool {
+    p.strip_prefix('P').is_some_and(|d| {
+        !d.is_empty()
+            && d.len() <= 10
+            && !d.starts_with('0')
+            && d.bytes().all(|b| b.is_ascii_digit())
+    })
 }
 
 /// The item's coordinate on Earth (P625 with globe Q2), the first at the best rank.
@@ -1152,6 +1197,72 @@ mod tests {
                 assert_eq!(card.source_id, *id);
             }
         }
+    }
+
+    /// Every identifier and link property is kept at its best rank (all its values, never a
+    /// deprecated one), with every sitelink; other datatypes are not.
+    #[test]
+    fn ids_keep_every_identifier_link_and_sitelink() {
+        let labels = Labels::new();
+        let snak = |datatype: &str, value: Value, rank: &str| {
+            serde_json::json!({"rank": rank, "mainsnak": {"snaktype": "value", "datatype": datatype,
+                "datavalue": {"value": value}}})
+        };
+        let mut e = entity(serde_json::json!({
+            "P846": [snak("external-id", "2435099".into(), "normal"), snak("external-id", "999".into(), "deprecated")],
+            "P214": [snak("external-id", "113230702".into(), "normal"), snak("external-id", "1".into(), "preferred"),
+                     snak("external-id", "2".into(), "preferred")],
+            "P856": [snak("url", "https://example.org/".into(), "normal")],
+            "P31": [snak("wikibase-item", serde_json::json!({"id": "Q5"}), "normal")],
+            "P1476": [snak("monolingualtext", serde_json::json!({"text": "x", "language": "en"}), "normal")],
+            "P0": [snak("external-id", "bad property".into(), "normal")]
+        }));
+        e["sitelinks"]["commonswiki"] =
+            serde_json::json!({"site": "commonswiki", "title": "Category:Seven"});
+        e["sitelinks"]["specieswiki"] =
+            serde_json::json!({"site": "specieswiki", "title": "Septem"});
+        let card = parse_entity(e, &labels).card.unwrap();
+        let want: crate::catalogue::Ids = [
+            ("P846", vec!["2435099"]),
+            ("P214", vec!["1", "2"]),
+            ("P856", vec!["https://example.org/"]),
+            ("enwiki", vec!["Seven"]),
+            ("commonswiki", vec!["Category:Seven"]),
+            ("specieswiki", vec!["Septem"]),
+        ]
+        .into_iter()
+        .map(|(k, v)| (k.to_owned(), v.into_iter().map(str::to_owned).collect()))
+        .collect();
+        assert_eq!(card.ids, want);
+        // Stored as they are, and part of the content hash.
+        let row = card.checked(crate::catalogue::Catalogue::Wikidata).unwrap();
+        assert_eq!(row.ids, want);
+        let mut less = card.clone();
+        less.ids.remove("P846");
+        assert_ne!(
+            less.checked(crate::catalogue::Catalogue::Wikidata)
+                .unwrap()
+                .content_hash,
+            row.content_hash
+        );
+    }
+
+    /// The real Douglas Adams (Q42): his GBIF-less person item keeps his VIAF, ISNI, GND, IMDb and
+    /// MusicBrainz identifiers and his articles, in a few kilobytes.
+    #[test]
+    fn a_real_item_keeps_its_identifiers() {
+        let lines = fixture();
+        let adams = parse_line(&lines["Q42"], &Labels::new()).card.unwrap();
+        for p in ["P214", "P213", "P227", "P345", "P434", "enwiki", "dewiki"] {
+            assert!(adams.ids.contains_key(p), "{p}: {:?}", adams.ids.keys());
+        }
+        assert_eq!(adams.ids["P345"], ["nm0010930"]);
+        let row = adams
+            .checked(crate::catalogue::Catalogue::Wikidata)
+            .unwrap();
+        assert_eq!(row.ids, adams.ids, "nothing cut");
+        let size = crate::catalogue::jsonb_text_len(&serde_json::to_value(&row.ids).unwrap());
+        assert!(size < crate::catalogue::IDS_CAP, "{size}");
     }
 
     #[test]

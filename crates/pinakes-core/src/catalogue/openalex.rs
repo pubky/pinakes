@@ -853,18 +853,43 @@ where
 struct Ids {
     pmid: Option<String>,
     pmcid: Option<String>,
+    /// Microsoft Academic Graph's ID (a number; OpenAlex writes it as text).
+    mag: Option<serde_json::Value>,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct Location {
     landing_page_url: Option<String>,
     pdf_url: Option<String>,
-    source: Option<Named>,
+    source: Option<Venue>,
+}
+/// A location's source (a journal, a repository): its name and identifiers.
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Venue {
+    display_name: Option<String>,
+    id: Option<String>,
+    issn_l: Option<String>,
+    #[serde(deserialize_with = "nullable")]
+    issn: Vec<Option<String>>,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct Authorship {
-    author: Option<Named>,
+    author: Option<Author>,
+    #[serde(deserialize_with = "nullable")]
+    institutions: Vec<Option<Institution>>,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Author {
+    display_name: Option<String>,
+    orcid: Option<String>,
+}
+#[derive(Debug, Default, Deserialize)]
+#[serde(default)]
+struct Institution {
+    ror: Option<String>,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -1060,6 +1085,12 @@ fn card(id: &str, work: &Work) -> Option<Card> {
     if work.is_retracted {
         details.insert("retracted".into(), json!(true));
     }
+    let ids = work_ids(
+        id,
+        work,
+        doi.as_deref(),
+        arxiv.as_ref().map(|a| a.to_string()),
+    );
     Some(Card {
         source_id: id.to_owned(),
         uri,
@@ -1070,8 +1101,91 @@ fn card(id: &str, work: &Work) -> Option<Card> {
         keys,
         fame: citation_fame(work.cited_by_count),
         details,
+        ids,
         ..Card::default()
     })
+}
+
+/// The most authors and the most locations whose identifiers a work keeps.
+const ID_AUTHORS: usize = 64;
+const ID_LOCATIONS: usize = 16;
+/// A work's identifiers, kept as data under OpenAlex's own names, each as the bare ID (the URL
+/// form OpenAlex writes, `https://orcid.org/…`, cut to its last part): `openalex`, `doi`, `mag`,
+/// `pmid`, `pmcid`, `arxiv`; its locations' sources (`source`: OpenAlex's `S…`, `issn_l`,
+/// `issn`), its authors' `orcid` and their institutions' `ror`.
+fn work_ids(
+    id: &str,
+    work: &Work,
+    doi: Option<&str>,
+    arxiv: Option<String>,
+) -> crate::catalogue::Ids {
+    use crate::catalogue::add_id;
+    let bare = |v: &str| -> Option<String> {
+        let v = v.trim().trim_end_matches('/');
+        let v = v.rsplit('/').next().unwrap_or(v).trim();
+        (!v.is_empty()).then(|| v.to_owned())
+    };
+    let mut ids = crate::catalogue::Ids::new();
+    add_id(&mut ids, "openalex", id);
+    if let Some(doi) = doi {
+        add_id(&mut ids, "doi", doi);
+    }
+    match &work.ids.mag {
+        Some(serde_json::Value::String(m)) if crate::lookups::digits(m) => {
+            add_id(&mut ids, "mag", m.as_str())
+        }
+        Some(serde_json::Value::Number(m)) => add_id(&mut ids, "mag", m.to_string()),
+        _ => {}
+    }
+    for (scheme, value) in [("pmid", &work.ids.pmid), ("pmcid", &work.ids.pmcid)] {
+        if let Some(v) = value.as_deref().and_then(bare) {
+            add_id(&mut ids, scheme, v);
+        }
+    }
+    if let Some(arxiv) = arxiv {
+        add_id(&mut ids, "arxiv", arxiv);
+    }
+    let venues = work
+        .primary_location
+        .iter()
+        .chain(work.locations.iter().flatten())
+        .take(ID_LOCATIONS)
+        .filter_map(|l| l.source.as_ref());
+    for venue in venues {
+        if let Some(v) = venue.id.as_deref().and_then(bare) {
+            add_id(&mut ids, "source", v);
+        }
+        if let Some(v) = venue
+            .issn_l
+            .as_deref()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+        {
+            add_id(&mut ids, "issn_l", v);
+        }
+        for issn in venue.issn.iter().flatten().take(8) {
+            let issn = issn.trim();
+            if !issn.is_empty() {
+                add_id(&mut ids, "issn", issn);
+            }
+        }
+    }
+    for a in work.authorships.iter().flatten().take(ID_AUTHORS) {
+        if let Some(v) = a
+            .author
+            .as_ref()
+            .and_then(|a| a.orcid.as_deref())
+            .and_then(bare)
+        {
+            add_id(&mut ids, "orcid", v);
+        }
+        for i in a.institutions.iter().flatten().take(8) {
+            if let Some(v) = i.ror.as_deref().and_then(bare) {
+                add_id(&mut ids, "ror", v);
+            }
+        }
+    }
+    ids
 }
 
 /// Where a run is: the snapshot it reads and the files it has written.
@@ -1372,7 +1486,18 @@ mod tests {
             row.keys
         );
         assert!(!row.labels.is_empty());
+        // Its identifiers, kept as data: bare IDs under OpenAlex's names.
+        assert_eq!(kidney.ids["pmid"], ["35490842"]);
+        assert_eq!(kidney.ids["doi"], ["10.1016/j.kint.2022.02.042"]);
+        assert_eq!(kidney.ids["source"][0], "S97303050");
+        assert_eq!(kidney.ids["issn_l"], ["0085-2538"]);
+        assert_eq!(kidney.ids["issn"], ["0085-2538", "1523-1755"]);
+        assert!(kidney.ids["orcid"].contains(&"0009-0002-3828-0450".to_owned()));
+        assert_eq!(row.ids, kidney.ids);
         let iccv = cards.iter().find(|c| c.source_id == "W3205276578").unwrap();
+        assert_eq!(iccv.ids["mag"], ["3205276578"]);
+        assert_eq!(iccv.ids["arxiv"], ["2104.04167"]);
+        assert!(iccv.ids["ror"].contains(&"00892tw58".to_owned()));
         assert!(
             iccv.keys.contains(&"arxiv:2104.04167".to_owned()),
             "{:?}",
