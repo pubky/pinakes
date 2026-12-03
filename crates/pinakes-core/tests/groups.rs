@@ -1287,8 +1287,8 @@ async fn together(pool: &PgPool, a: &str, b: &str) -> bool {
 }
 
 /// A Wikipedia article typed as an event series by its item is a search unit without a date and
-/// keeps its item's key as evidence, so two editions join as any two articles do; an undated
-/// event page is no unit, and an event page's hub keys stay no evidence.
+/// keeps its item's key as evidence, so two editions join as any two articles do; a dated event
+/// page's hub keys stay no evidence.
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_article_about_an_event_joins_its_other_edition(pool: PgPool) {
     let mut ids = vec![];
@@ -1307,6 +1307,12 @@ async fn an_article_about_an_event_joins_its_other_edition(pool: PgPool) {
         let mut d = ResourceMeta::new(uri, source, 86400);
         d.name = Some("24 Hours of Daytona".into());
         d.set_type("EventSeries");
+        if source == "web" {
+            // A dated event page: a unit, whose hub keys are still no evidence.
+            d.name = Some("Rolex 24 at Daytona 2027".into());
+            d.set_type("SportsEvent");
+            d.start = Some(chrono::Utc::now() + chrono::Duration::days(30));
+        }
         store_document(&pool, &id, &d).await;
         sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) VALUES($1,'wikidata:Q216330','test','test',now()+interval '1 day')")
             .bind(&id)
@@ -1315,16 +1321,16 @@ async fn an_article_about_an_event_joins_its_other_edition(pool: PgPool) {
             .unwrap();
         ids.push(id);
     }
-    // Each article is a unit of its own though it has no date; the undated event page is none.
+    // Each article is a unit of its own though it has no date; so is the dated event page.
     let units: Vec<String> =
         sqlx::query_scalar("SELECT id FROM search_unit WHERE id=ANY($1) ORDER BY id")
             .bind(&ids)
             .fetch_all(&pool)
             .await
             .unwrap();
-    let mut articles = ids[..2].to_vec();
-    articles.sort();
-    assert_eq!(units, articles);
+    let mut all = ids.clone();
+    all.sort();
+    assert_eq!(units, all);
     common::regroup_all(&pool, &groups::GroupConfig::default()).await;
     assert!(common::one_group(&pool, &[&ids[0], &ids[1]]).await);
     assert!(!together(&pool, &ids[0], &ids[2]).await);

@@ -890,28 +890,35 @@ impl ResourceMeta {
         }
     }
     /// What a Wikipedia article's stored card took from its Wikidata item and this reading,
-    /// which did not read it ([`Self::unread_item`]), lacks: its type (this reading's is the
-    /// summary's `Article`), its point and each of its facts (`wikipedia::FACTS`). Only from a
-    /// stored card of the same article (`source` `wikipedia`). Whether it took any.
+    /// which did not read it ([`Self::unread_item`]), lacks. A reading without the item (the
+    /// summary's `Article`) takes the stored card's type, point and facts
+    /// (`wikipedia::FACTS`); one that read the item but not the labels its facts name keeps its
+    /// own type, point and dates, and takes only the stored facts that name items on a card of
+    /// its own type (`wikipedia::item_facts`). Only from a stored card of the same article
+    /// (`source` `wikipedia`). Whether it took any.
     fn keep_item(&mut self, stored: &ResourceMeta) -> bool {
         if self.source != "wikipedia" || stored.source != "wikipedia" || self.url != stored.url {
             return false;
         }
         let mut took = false;
-        if self.type_name == "Article" && stored.type_name != "Article" {
-            self.type_name = stored.type_name.clone();
-            self.type_path = stored.type_path.clone();
-            took = true;
-        }
-        if self.location.is_none() && stored.location.is_some() {
-            self.location = stored.location.clone();
-            self.location_source = stored.location_source.clone();
-            took = true;
-        }
-        for name in crate::wikipedia::FACTS {
-            if let (None, Some(value)) = (self.attributes.get(*name), stored.attributes.get(*name))
-            {
-                self.attributes.insert((*name).to_owned(), value.clone());
+        let names = if self.type_name == "Article" {
+            if stored.type_name != "Article" {
+                self.type_name = stored.type_name.clone();
+                self.type_path = stored.type_path.clone();
+                took = true;
+            }
+            if self.location.is_none() && stored.location.is_some() {
+                self.location = stored.location.clone();
+                self.location_source = stored.location_source.clone();
+                took = true;
+            }
+            crate::wikipedia::FACTS.to_vec()
+        } else {
+            crate::wikipedia::item_facts(&self.type_name)
+        };
+        for name in names {
+            if let (None, Some(value)) = (self.attributes.get(name), stored.attributes.get(name)) {
+                self.attributes.insert(name.to_owned(), value.clone());
                 took = true;
             }
         }

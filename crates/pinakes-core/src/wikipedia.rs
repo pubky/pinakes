@@ -305,6 +305,14 @@ pub const FACTS: &[&str] = &[
 ];
 /// The facts of a card of `type_name`: by the first of person, event, place, organization and
 /// creative work its type is; none for an `Article` or any other type.
+/// The names of the facts that name items (read with their labels) on a card of `type_name`.
+pub(crate) fn item_facts(type_name: &str) -> Vec<&'static str> {
+    family(type_name)
+        .iter()
+        .filter(|f| matches!(f.kind, Kind::Item))
+        .map(|f| f.name)
+        .collect()
+}
 fn family(type_name: &str) -> &'static [ItemFact] {
     if type_name == "Article" {
         return &[];
@@ -1023,6 +1031,19 @@ mod tests {
         assert_eq!(labels_failed.attributes["started"], "1963");
         assert_eq!(labels_failed.attributes["country"], "United States");
         assert_eq!(labels_failed.type_name, "EventSeries");
+        // An item that now types the card another kind keeps its own type and no point of the
+        // stored card's, and takes no fact of the stored card's kind.
+        let mut retyped = race.clone();
+        retyped
+            .attributes
+            .retain(|k, _| !FACTS.contains(&k.as_str()));
+        retyped.set_type("Person");
+        retyped.location = None;
+        retyped.unread_item = true;
+        retyped.keep_enriched(&stored);
+        assert_eq!(retyped.type_name, "Person");
+        assert!(retyped.location.is_none());
+        assert_eq!(card_facts(&retyped), None);
 
         let mut other = summary;
         other.unread_item = true;
