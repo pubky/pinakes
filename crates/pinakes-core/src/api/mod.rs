@@ -1966,8 +1966,10 @@ struct CardUnits {
 /// (two recordings of one ISRC are two things, and a Wikidata item holding that ISRC stands for
 /// neither). Their unit IDs are their IDs. Whether one stands for the card on a page is decided
 /// there: only a resource listed on it (a unit of its own, with a reference that counts, through
-/// every filter) leaves the card out ([`not_hidden`]).
-const REPLACERS: &str = "SELECT c.id,x.id FROM catalogue_card c JOIN resource x ON x.catalogue_card=c.id WHERE c.id=ANY($1) UNION SELECT c.id,x.id FROM catalogue_card c JOIN resource_key k ON k.source='catalogue' AND k.key=ANY(c.keys) JOIN resource x ON x.id=k.resource_id JOIN catalogue_card y ON y.id=x.catalogue_card WHERE c.id=ANY($1) AND y.catalogue<>c.catalogue AND y.catalogue=ANY($2) AND y.keys@>ARRAY[k.key] AND NOT EXISTS(SELECT 1 FROM catalogue_card o WHERE o.keys@>ARRAY[k.key] AND o.catalogue IN (c.catalogue,y.catalogue) AND o.id NOT IN (c.id,y.id))";
+/// every filter) leaves the card out ([`not_hidden`]). The other holders of the key are read
+/// through the key index alone: their catalogue is compared so that no index serves it (`||''`),
+/// else a generic plan may read every card of both catalogues to find them.
+const REPLACERS: &str = "SELECT c.id,x.id FROM catalogue_card c JOIN resource x ON x.catalogue_card=c.id WHERE c.id=ANY($1) UNION SELECT c.id,x.id FROM catalogue_card c JOIN resource_key k ON k.source='catalogue' AND k.key=ANY(c.keys) JOIN resource x ON x.id=k.resource_id JOIN catalogue_card y ON y.id=x.catalogue_card WHERE c.id=ANY($1) AND y.catalogue<>c.catalogue AND y.catalogue=ANY($2) AND y.keys@>ARRAY[k.key] AND NOT EXISTS(SELECT 1 FROM catalogue_card o WHERE o.keys@>ARRAY[k.key] AND o.catalogue||'' IN (c.catalogue,y.catalogue) AND o.id NOT IN (c.id,y.id))";
 /// `units` with the resources that stand for each card ([`REPLACERS`]) added to its `hidden_by`.
 async fn with_replacers(
     pool: &PgPool,
@@ -2041,13 +2043,16 @@ async fn ambiguous_keys(
     // Through the key index (the bitmap of a key's cards), at most two cards of the catalogue per
     // key: a key held once is one index entry however many cards the catalogue holds, and a key
     // many cards of the catalogue hold costs two of them. Another catalogue's check of that key
-    // goes once through its holders (the key index does not tell catalogues apart).
+    // goes once through its holders (the key index does not tell catalogues apart). The
+    // catalogue is tested outside the key's subquery (`OFFSET 0` keeps it there), so no index
+    // of the catalogue's cards is read beside the key's: that would be every card of the
+    // catalogue, for each key.
     let ambiguous: Vec<(String, String)> = read_cards(pool, Plan::KeyIndex, deadline, |sql| {
         sql.push("SELECT p.k,p.catalogue FROM unnest(")
             .push_bind(keys.clone())
             .push("::text[],")
             .push_bind(catalogues.clone())
-            .push("::text[]) AS p(k,catalogue) CROSS JOIN LATERAL (SELECT count(*) AS n FROM (SELECT 1 FROM catalogue_card c WHERE c.keys@>ARRAY[p.k] AND c.catalogue=p.catalogue LIMIT 2) two) m WHERE m.n>1");
+            .push("::text[]) AS p(k,catalogue) CROSS JOIN LATERAL (SELECT count(*) AS n FROM (SELECT 1 FROM (SELECT c.catalogue FROM catalogue_card c WHERE c.keys@>ARRAY[p.k] OFFSET 0) h WHERE h.catalogue=p.catalogue LIMIT 2) two) m WHERE m.n>1");
     })
     .await?;
     Ok(ambiguous.into_iter().collect())
@@ -6859,6 +6864,127 @@ pub async fn uncurate_group(
 mod tests {
     use super::state::{PreviewSlot, Previews};
     use super::*;
+
+    /// The other holders of a shared key ([`REPLACERS`]' `NOT EXISTS`) are read through the key
+    /// index alone, in a custom plan and in the generic plan a prepared statement turns to after
+    /// five runs, while the key index holds entries it has not merged yet (as after an import,
+    /// before a vacuum) and the resource tables are analyzed: never through an index of the
+    /// catalogues' cards, which reads every card of both. The index entries read stay the same as MusicBrainz grows from 3,000 to 23,000.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn replacers_read_a_keys_holders_through_the_key_index(pool: PgPool) {
+        let cards = |catalogue: &'static str, from: i32, count: i32| {
+            let pool = pool.clone();
+            async move {
+                sqlx::query("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,keys,fame,content_hash,seen_generation) SELECT $1,$1,'x/'||n,'https://'||$1||'.example/'||n,'Thing','Thing '||n,ARRAY[$1||':'||n],0,sha256(($1||n)::bytea),1 FROM generate_series($2::int,$2+$3-1) n")
+                    .bind(catalogue)
+                    .bind(from)
+                    .bind(count)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+                sqlx::query("ANALYZE catalogue_card,resource,resource_key")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        };
+        // No vacuum merges the key index's pending entries while the test reads.
+        sqlx::query("ALTER TABLE catalogue_card SET (autovacuum_enabled=false)")
+            .execute(&pool)
+            .await
+            .unwrap();
+        // A Wikidata item and a MusicBrainz artist sharing a key, and the resource built from the
+        // artist holding it.
+        let ids: Vec<i64> = sqlx::query_scalar("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,keys,fame,content_hash,seen_generation) VALUES ('wikidata','wikidata','Q1','https://en.wikipedia.org/wiki/Item_1','MusicGroup','Shared Band',ARRAY['wikidata:Q1','mb:artist:m'],1,sha256('w'),1),('musicbrainz','musicbrainz','artist/m','https://musicbrainz.org/artist/m','MusicGroup','Shared Band',ARRAY['mb:artist:m'],1,sha256('a'),1) RETURNING id")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO resource(id,uri,catalogue_card,status) VALUES (md5('x'),'https://musicbrainz.org/artist/m',$1,'ok')")
+            .bind(ids[1])
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) VALUES (md5('x'),'mb:artist:m','catalogue','catalogue',now()+interval '30 days')")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for catalogue in [
+            "osm",
+            "openalex",
+            "podcastindex",
+            "tranco",
+            "software",
+            "gleif",
+            "openfoodfacts",
+        ] {
+            cards(catalogue, 0, 300).await;
+        }
+        cards("musicbrainz", 0, 3000).await;
+        let catalogues: Vec<String> = crate::catalogue::Catalogue::ALL
+            .iter()
+            .map(|c| c.name().to_owned())
+            .collect();
+        // The catalogue_card indexes each plan reads, and the entries read from them.
+        let reads = || async {
+            let mut found = vec![];
+            for mode in ["force_custom_plan", "force_generic_plan"] {
+                // A statement prepared in SQL, as the pool's are: values bound to an `EXPLAIN`
+                // are planned as constants, a custom plan whatever `plan_cache_mode` says.
+                let mut tx = pool.begin().await.unwrap();
+                for statement in [
+                    format!("SET LOCAL plan_cache_mode = {mode}"),
+                    format!("PREPARE replacers(bigint[],text[]) AS {REPLACERS}"),
+                ] {
+                    sqlx::raw_sql(&statement).execute(&mut *tx).await.unwrap();
+                }
+                let plan: Value = sqlx::query_scalar(&format!(
+                    "EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE replacers('{{{}}}','{{{}}}')",
+                    ids.iter().map(i64::to_string).collect::<Vec<_>>().join(","),
+                    catalogues.join(",")
+                ))
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap();
+                sqlx::raw_sql("DEALLOCATE replacers")
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                tx.rollback().await.unwrap();
+                fn walk(node: &Value, out: &mut BTreeMap<String, u64>) {
+                    if node["Relation Name"] == "catalogue_card" && node["Node Type"] == "Seq Scan"
+                    {
+                        *out.entry("seq scan".into()).or_default() += 1;
+                    }
+                    if let Some(index) = node["Index Name"]
+                        .as_str()
+                        .filter(|i| i.starts_with("catalogue_card"))
+                    {
+                        let rows = |k: &str| node[k].as_f64().unwrap_or(0.0);
+                        *out.entry(index.to_owned()).or_default() +=
+                            (rows("Actual Rows") * rows("Actual Loops").max(1.0)) as u64;
+                    }
+                    for child in node["Plans"].as_array().into_iter().flatten() {
+                        walk(child, out);
+                    }
+                }
+                let mut out = BTreeMap::new();
+                walk(&plan[0]["Plan"], &mut out);
+                found.push((mode, out));
+            }
+            found
+        };
+        let small = reads().await;
+        for (mode, read) in &small {
+            assert_eq!(
+                read.keys().map(String::as_str).collect::<Vec<_>>(),
+                ["catalogue_card_keys_idx", "catalogue_card_pkey"],
+                "{mode}: {read:?}"
+            );
+        }
+        cards("musicbrainz", 3000, 20_000).await;
+        let grown = reads().await;
+        assert_eq!(grown, small, "index entries read");
+    }
 
     /// A refund goes into the minute it was charged in: once that minute's entry has ended and a
     /// new one began, the units stay spent; within it, they come back.

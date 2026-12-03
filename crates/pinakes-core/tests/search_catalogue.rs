@@ -1449,6 +1449,102 @@ async fn card_reads_without_text_skip_a_catalogue_that_is_off(pool: PgPool) {
     }
 }
 
+/// The catalogue indexes and the index entries the shared-key check (`ambiguous_keys`, the card
+/// read through `catalogue_card_keys_idx`) read: each index scan's entries, over its loops.
+fn key_check_reads(plans: &[Value]) -> (std::collections::BTreeSet<String>, u64) {
+    fn walk(node: &Value, indexes: &mut std::collections::BTreeSet<String>, entries: &mut u64) {
+        if let Some(index) = node["Index Name"].as_str() {
+            indexes.insert(index.to_owned());
+            let rows = |k: &str| node[k].as_f64().unwrap_or(0.0);
+            *entries += (rows("Actual Rows") * rows("Actual Loops").max(1.0)) as u64;
+        }
+        for child in node["Plans"].as_array().into_iter().flatten() {
+            walk(child, indexes, entries);
+        }
+    }
+    let (mut indexes, mut entries) = (Default::default(), 0);
+    for plan in plans
+        .iter()
+        .flat_map(|p| p.as_array().cloned().unwrap_or_default())
+    {
+        if plan.to_string().contains("\"catalogue_card_keys_idx\"") {
+            walk(&plan["Plan"], &mut indexes, &mut entries);
+        }
+    }
+    (indexes, entries)
+}
+
+/// A key two catalogues' listed cards share is checked through the key index alone: the
+/// catalogue is never narrowed through an index of its cards (ANDed with the key's bitmap, that
+/// is every card of the catalogue, once per key), so the index entries the check reads stay the
+/// same however many cards the catalogues hold.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_shared_key_check_reads_the_key_index_alone(pool: PgPool) {
+    const MBID: &str = "0383dadf-2a4e-4d10-a46a-e9e041da8eb3";
+    let mut item = card(1, "Shared Band", "MusicGroup", &[], None, 1.0);
+    item.keys.push(format!("mb:artist:{MBID}"));
+    import(&pool, Catalogue::Wikidata, &[item]).await;
+    let mut artist = card(2, "Shared Band", "MusicGroup", &[], None, 1.0);
+    artist.source_id = format!("artist/{MBID}");
+    artist.uri = format!("https://musicbrainz.org/artist/{MBID}");
+    artist.keys = vec![format!("mb:artist:{MBID}")];
+    import(&pool, Catalogue::Musicbrainz, &[artist]).await;
+    // Many catalogues' cards (each a small share of the table, which an index of the catalogue
+    // would narrow to) and many MusicBrainz cards, none holding the key.
+    let more = |catalogue: &'static str, from: i32, count: i32| {
+        let pool = pool.clone();
+        async move {
+            sqlx::query("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,keys,fame,content_hash,seen_generation) SELECT $1,$1,'x/'||n,'https://'||$1||'.example/'||n,'Thing','Thing '||n,ARRAY[$1||':'||n],0,sha256(($1||n)::bytea),1 FROM generate_series($2::int,$2+$3-1) n")
+                .bind(catalogue)
+                .bind(from)
+                .bind(count)
+                .execute(&pool)
+                .await
+                .unwrap();
+            sqlx::query("ANALYZE catalogue_card")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+    };
+    for catalogue in [
+        "osm",
+        "openalex",
+        "podcastindex",
+        "tranco",
+        "software",
+        "gleif",
+        "openfoodfacts",
+    ] {
+        more(catalogue, 0, 300).await;
+    }
+    more("musicbrainz", 0, 3000).await;
+    let app = app(&pool, Config::default());
+    let check = || async {
+        api::record_card_read_plans();
+        let page = names(&common::get(&app, "/v1/search?limit=20").await);
+        assert_eq!(
+            page.iter().filter(|n| *n == "Shared Band").count(),
+            1,
+            "merged: {page:?}"
+        );
+        key_check_reads(&api::card_read_plans())
+    };
+    let (indexes, entries) = check().await;
+    assert_eq!(
+        indexes.into_iter().collect::<Vec<_>>(),
+        ["catalogue_card_keys_idx"]
+    );
+    more("musicbrainz", 3000, 20_000).await;
+    let (indexes, grown) = check().await;
+    assert_eq!(
+        indexes.into_iter().collect::<Vec<_>>(),
+        ["catalogue_card_keys_idx"]
+    );
+    assert_eq!(grown, entries, "index entries read");
+    assert!(entries <= 8, "{entries} index entries read");
+}
+
 /// One character found inside names (a CJK character here), which the index leaves to Postgres,
 /// still lists the catalogue cards that hold it: the best known of each catalogue's best known
 /// (twice the candidates), read in fame order, with the character in their name.
