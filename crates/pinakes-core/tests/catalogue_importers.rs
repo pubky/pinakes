@@ -2755,3 +2755,74 @@ async fn tranco_sites_removed_past_a_tenth_are_read_again_within_a_week(pool: Pg
     assert!(soon >= 48, "{soon} of 58 due within a week");
     assert!(due_in(hosts[0].clone()).await > 80.0);
 }
+
+/// The sites a round's reads take past a tenth of the cards are made due within a week before
+/// their cards are removed: a run cut off between the two (here the removal fails) leaves them
+/// due within a week, with their cards, not at the usual 90-day re-read.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_tranco_run_cut_before_its_removal_has_set_the_week_s_re_read(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), without_large);
+    let list = dir.path().join("list.csv");
+    let hosts: Vec<String> = (1..=60).map(|n| format!("site{n}.example")).collect();
+    let text: String = hosts
+        .iter()
+        .enumerate()
+        .map(|(i, h)| format!("{},{h}\n", i + 1))
+        .collect();
+    std::fs::write(&list, text).unwrap();
+    let sites = Sites::default();
+    for host in &hosts {
+        sites.page(&format!("https://{host}/"), host);
+    }
+    let importer = Arc::new(tranco_over(&list, &sites, &[]));
+    run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "tranco", None).await, 60);
+    // A removal that leaves fewer than 50 of the 60 cards (more than ten gone, and more than a
+    // tenth) fails: rounds that remove ten or fewer in all go through, and the first round past
+    // that is cut off before its cards go.
+    sqlx::query(
+        "CREATE FUNCTION cut_tranco_removal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF (SELECT count(*) FROM catalogue_card WHERE catalogue='tranco')<50 THEN RAISE EXCEPTION 'cut off'; END IF; \
+         RETURN NULL; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TRIGGER cut_tranco_removal AFTER DELETE ON catalogue_card FOR EACH STATEMENT EXECUTE FUNCTION cut_tranco_removal()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Every site answers 404 (a blanket answer).
+    for host in &hosts {
+        sites.set(&format!("https://{host}/"), 404, "text/plain", vec![]);
+    }
+    sqlx::query("UPDATE catalogue_site SET due_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cut = run::run_once(importer.clone(), &ctx, Run::Update, |_| {})
+        .await
+        .unwrap_err();
+    assert!(format!("{cut:#}").contains("cut off"), "{cut:#}");
+    // The cut round's sites: read (404) and still carded. Each is due within a week.
+    let due: Vec<(String, f64)> = sqlx::query_as(
+        "SELECT s.host,extract(epoch FROM s.due_at-now())::float8/86400 FROM catalogue_site s \
+         JOIN catalogue_card c ON c.catalogue='tranco' AND c.source_id=s.host WHERE s.outcome IS DISTINCT FROM 'ok'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let all: Vec<(String, Option<String>, f64)> = sqlx::query_as(
+        "SELECT host,outcome,extract(epoch FROM due_at-now())::float8/86400 FROM catalogue_site ORDER BY host",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(!due.is_empty(), "no cut round: {all:?}");
+    for (host, days) in &due {
+        assert!(*days <= 7.01, "{host} due in {days} days");
+    }
+}
