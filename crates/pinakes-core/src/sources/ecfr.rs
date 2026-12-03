@@ -200,6 +200,9 @@ impl Source for Ecfr {
     fn name(&self) -> &'static str {
         "ecfr"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("eCFR")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {

@@ -4338,6 +4338,75 @@ async fn host_and_category_facets_count_what_their_filters_take(pool: PgPool) {
     assert_eq!(all["facets"]["category"].as_array().unwrap().len(), 2);
 }
 
+/// The host facet names each host once, as its cards are named: the source that reads its links
+/// (X), else the name its documents give most often that is not the host itself (ties by
+/// text), else the also-on sources' name (Netflix), else the host without `www.`. A card shows
+/// the same name.
+#[sqlx::test(migrations = "../../migrations")]
+async fn host_facet_names_each_host_once(pool: PgPool) {
+    let links: [(&str, &str); 9] = [
+        ("https://x.com/jack/status/20", "x.com"),
+        ("https://www.netflix.com/title/80057281", "www.netflix.com"),
+        ("https://www.privacyguides.org/en/", "www.privacyguides.org"),
+        ("https://www.tie.example.org/a", "Zeta"),
+        ("https://www.tie.example.org/b", "Alpha"),
+        ("https://www.tie.example.org/c", "www.tie.example.org"),
+        ("https://www.tie.example.org/d", "TIE.example.org"),
+        ("https://most.example.net/a", "Most"),
+        ("https://most.example.net/b", "Most"),
+    ];
+    let more = [("https://most.example.net/c", "Less")];
+    for (i, (uri, site)) in links.iter().chain(&more).enumerate() {
+        let id = store::ensure_resource(&pool, uri).await.unwrap();
+        let mut doc = ResourceMeta::new(uri, "web", 86400);
+        doc.name = Some(format!("Link {i}"));
+        doc.site = (*site).into();
+        store::save_document(&pool, &id, 0, &doc).await.unwrap();
+        sqlx::query("INSERT INTO reference(resource_id,author,kind,label,object_path,created_at) VALUES($1,$2,'tag','sites',$3,now())")
+            .bind(&id)
+            .bind(author(i))
+            .bind(format!("/pub/app/tags/s{i}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
+    let (code, page) = call(&app, "GET", "/v1/search?facet=host&limit=50", None).await;
+    assert_eq!(code, 200, "{page}");
+    assert_eq!(
+        page["facets"]["host"],
+        json!([
+            {"host":"www.tie.example.org","site":"Alpha","count":4},
+            {"host":"most.example.net","site":"Most","count":3},
+            {"host":"www.netflix.com","site":"Netflix","count":1},
+            {"host":"www.privacyguides.org","site":"privacyguides.org","count":1},
+            {"host":"x.com","site":"X","count":1}
+        ]),
+        "{page}"
+    );
+    let cards: HashMap<String, String> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| {
+            (
+                c["uri"].as_str().unwrap().to_owned(),
+                c["site"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    for (uri, want) in [
+        ("https://x.com/jack/status/20", "X"),
+        ("https://www.netflix.com/title/80057281", "Netflix"),
+        ("https://www.privacyguides.org/en/", "privacyguides.org"),
+        ("https://www.tie.example.org/a", "Zeta"),
+        ("https://www.tie.example.org/c", "tie.example.org"),
+        ("https://most.example.net/c", "Less"),
+    ] {
+        assert_eq!(cards.get(uri).map(String::as_str), Some(want), "{uri}");
+    }
+}
+
 /// `host` takes up to 10 hosts, comma-separated: links on any of them, each host exactly as the
 /// links' URLs name it (spaces around one left out). One host finds what it found before; a
 /// repeat counts once; the host facet

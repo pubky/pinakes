@@ -204,6 +204,9 @@ impl Source for Twitch {
     fn name(&self) -> &'static str {
         "twitch"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("Twitch")
+    }
     /// A video's title is its creator's own text, as a TikTok's or a reel's is.
     fn social(&self, doc: &ResourceMeta) -> bool {
         // A video, and a profile (its bio is its author's own text).

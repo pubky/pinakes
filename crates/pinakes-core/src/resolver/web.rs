@@ -831,6 +831,14 @@ pub fn extract(uri: &str, fetched: &Fetched, ttl: u64) -> anyhow::Result<Extract
     }
     if let Some(site) = meta.get("og:site_name") {
         out.doc.site = site.chars().take(128).collect();
+    } else if let Some(site) = meta.get("application-name").filter(|s| {
+        // Only where nothing named the site yet (its JSON-LD site node comes first).
+        !s.trim().is_empty()
+            && Url::parse(uri)
+                .ok()
+                .is_some_and(|u| u.host_str() == Some(out.doc.site.as_str()))
+    }) {
+        out.doc.site = site.chars().take(128).collect();
     }
     if let Some(alias) = meta_head
         .get("og:url")
@@ -2701,6 +2709,35 @@ mod tests {
             ["https://example.org/a", "https://example.org/a/"]
         );
     }
+    /// A page's own name for its site: `og:site_name`, else its JSON-LD `WebSite` name, else its
+    /// `application-name`; a blank one names nothing, and the host stays.
+    #[test]
+    fn a_page_names_its_site_by_og_then_jsonld_then_application_name() {
+        let page = |head: &str| {
+            let fetched = Fetched::answer(
+                Url::parse("https://example.org/a").unwrap(),
+                200,
+                "text/html".into(),
+                head.as_bytes().into(),
+            );
+            extract("https://example.org/a", &fetched, 100)
+                .unwrap()
+                .doc
+                .site
+        };
+        let app = r#"<meta name="application-name" content="Example App">"#;
+        let og = r#"<meta property="og:site_name" content="Example OG">"#;
+        let ld = r#"<script type="application/ld+json">{"@type":"WebSite","name":"Example LD","url":"https://example.org/"}</script>"#;
+        assert_eq!(page(&format!("<title>T</title>{app}")), "Example App");
+        assert_eq!(page(&format!("<title>T</title>{app}{og}")), "Example OG");
+        assert_eq!(page(&format!("<title>T</title>{ld}{app}")), "Example LD");
+        assert_eq!(
+            page(r#"<title>T</title><meta name="application-name" content="  ">"#),
+            "example.org"
+        );
+        assert_eq!(page("<title>T</title>"), "example.org");
+    }
+
     /// Every text of a card is entity-decoded exactly once: the HTML parser decodes the title and
     /// meta values, JSON-LD (an article, an event as Luma publishes it) is decoded here, and a
     /// double-escaped `&amp;amp;` keeps one level.

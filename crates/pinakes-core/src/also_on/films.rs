@@ -355,6 +355,9 @@ impl Source for Films {
     fn id(&self) -> &'static str {
         "films"
     }
+    fn link_site(&self, uri: &str) -> Option<&'static str> {
+        film(uri).map(|f| site(&f))
+    }
     fn applies(&self, subject: &Subject) -> bool {
         title(&subject.uri).is_some()
     }

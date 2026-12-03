@@ -155,10 +155,20 @@ pub fn service_name(uri: &str) -> Option<&'static str> {
         .find_map(|s| s.service_name(host, &url))
 }
 
-/// The site a card names: the app path segment of a `pubky://` object, else the service a link
-/// is on when its URL alone says (a music service, a Wikipedia edition, MusicBrainz, Wikidata, a
-/// service the lookups know), so a card not read yet never shows a raw host for it, else the
-/// document's site or the host.
+/// The site a card names, the first of:
+/// 1. the app path segment of a `pubky://` object;
+/// 2. the service a link is on when its URL alone says (a music service, a Wikipedia edition,
+///    MusicBrainz, Wikidata, a service the lookups know), so a card not read yet never shows a
+///    raw host for it;
+/// 3. the name of the source that reads the link ([`source_site`]), whatever its read stored;
+/// 4. the name the read gave (`doc_site`: the page's `og:site_name`, its JSON-LD site name or
+///    `application-name`, or what its source stored), as [`site_name`] cleans it, unless it only
+///    spells the host;
+/// 5. the name the also-on sources' own links give the service ([`link_site`]: `Netflix`,
+///    `Letterboxd`), for a page that names no site;
+/// 6. the host without a leading `www.`.
+///
+/// Computed when the card is served, so it is the same on every stored card at once.
 pub fn site(uri: &str, doc_site: Option<&str>, host: Option<&str>) -> Option<String> {
     if let Some(path) = uri.strip_prefix("pubky://") {
         let mut parts = path.split('/').skip(1);
@@ -168,9 +178,101 @@ pub fn site(uri: &str, doc_site: Option<&str>, host: Option<&str>) -> Option<Str
             }
         }
     }
+    let url_host = web_url(uri).and_then(|u| u.host_str().map(str::to_owned));
+    let host = present(host).or(url_host);
     service_site(uri)
-        .or_else(|| present(doc_site))
-        .or_else(|| present(host))
+        .or_else(|| source_site(uri).map(Into::into))
+        .or_else(|| doc_site.and_then(|s| site_name(s, host.as_deref())))
+        .or_else(|| link_site(uri).map(Into::into))
+        .or_else(|| host.as_deref().and_then(bare_host))
+}
+/// The one name `facet=host` gives a host (`HostFacet::site`), from a few of its links in a
+/// fixed order (`uris`) and the name its documents give most often (`doc_site`, the most
+/// frequent first, ties by text), by the order [`site`] follows for a card: the service its
+/// links are on, the source that reads them, that name, the also-on sources' name, the host
+/// without `www.`. The same set always gives the same name.
+pub fn host_site<'a>(host: &str, uris: &[&'a str], doc_site: Option<&str>) -> String {
+    uris.iter()
+        .find_map(|u| service_site(u))
+        .or_else(|| uris.iter().find_map(|u| source_site(u)).map(Into::into))
+        .or_else(|| doc_site.and_then(|s| site_name(s, Some(host))))
+        .or_else(|| uris.iter().find_map(|u| link_site(u)).map(Into::into))
+        .or_else(|| bare_host(host))
+        .unwrap_or_else(|| host.to_owned())
+}
+/// The most characters a site name keeps ([`site_name`]): a page's `og:site_name` is sometimes
+/// a whole tagline.
+pub const SITE_NAME_CAP: usize = 64;
+/// A site name as a card shows it: control and invisible characters (zero-width characters,
+/// bidirectional marks, soft hyphens, byte order marks) dropped, each run of white space one
+/// space, trimmed and cut to [`SITE_NAME_CAP`] characters. `None` when nothing is left, or when
+/// the name only spells the link's host (`www.example.org`, `example.org`, in any case): a host
+/// is no name.
+pub fn site_name(raw: &str, host: Option<&str>) -> Option<String> {
+    let mut name = String::new();
+    let mut space = false;
+    for c in raw.chars() {
+        if c.is_whitespace() {
+            space = !name.is_empty();
+        } else if !invisible(c) {
+            if space {
+                name.push(' ');
+                space = false;
+            }
+            name.push(c);
+        }
+    }
+    let mut name: String = name.chars().take(SITE_NAME_CAP).collect();
+    name.truncate(name.trim_end().len());
+    if name.is_empty() {
+        return None;
+    }
+    let spells = |h: &str| {
+        let h = h.trim_end_matches('.');
+        name.eq_ignore_ascii_case(h)
+            || h.get(4..).is_some_and(|b| {
+                h[..4].eq_ignore_ascii_case("www.") && name.eq_ignore_ascii_case(b)
+            })
+    };
+    (!host.is_some_and(spells)).then_some(name)
+}
+/// A character that shows nothing of its own: a control or format character (zero-width,
+/// bidirectional, soft hyphen, byte order mark, tag), a variation selector, a Hangul filler, or a
+/// private-use one (an icon font's glyph, empty without that font).
+fn invisible(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{00AD}' | '\u{034F}' | '\u{061C}' | '\u{115F}' | '\u{1160}' | '\u{17B4}' | '\u{17B5}'
+            | '\u{180B}'..='\u{180F}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+            | '\u{2060}'..='\u{206F}' | '\u{3164}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}'
+            | '\u{FFA0}' | '\u{FFF0}'..='\u{FFFB}' | '\u{E0000}'..='\u{E0FFF}'
+            | '\u{E000}'..='\u{F8FF}' | '\u{F0000}'..='\u{10FFFF}')
+}
+/// A host without a leading `www.` (`www.netflix.com` → `netflix.com`), as a card names a site
+/// nothing else names.
+fn bare_host(host: &str) -> Option<String> {
+    let host = host.trim_end_matches('.');
+    let bare = match host.get(..4) {
+        Some(p) if p.eq_ignore_ascii_case("www.") && host.len() > 4 => &host[4..],
+        _ => host,
+    };
+    present(Some(bare))
+}
+/// The name of the source that reads `uri`, when it names its service: an official source's
+/// ([`crate::sources::Source::site`]: `X`, `EUR-Lex`) or an event platform's
+/// ([`crate::event::adapters::Definition::site`]: `Google Calendar`). A source of many sites
+/// (a forum software, a forge) names none.
+pub fn source_site(uri: &str) -> Option<&'static str> {
+    crate::sources::reading(uri)
+        .and_then(|s| s.site(uri))
+        .or_else(|| crate::event::adapters::detect(uri).and_then(|d| d.site.as_deref()))
+}
+/// The name the also-on sources' own links give the service a link is on
+/// (`also_on::Source::link_site`: a Netflix or Letterboxd title, a Pocket Casts show).
+pub fn link_site(uri: &str) -> Option<&'static str> {
+    crate::also_on::registered()
+        .iter()
+        .find_map(|s| s.link_site(uri))
 }
 /// The service a link is on, by its URL alone.
 pub(crate) fn service_site(uri: &str) -> Option<String> {
@@ -687,6 +789,200 @@ mod tests {
             ("https://www.openstreetmap.org/user/someone", None),
         ] {
             assert_eq!(service_name(uri), name, "{uri}");
+        }
+    }
+
+    /// A card's `site`: the source's own name where a source reads the link, whatever its read
+    /// stored; else the name the read gave, cleaned; else the also-on sources' name; else the host
+    /// without `www.`. A host is never taken for a name.
+    #[test]
+    fn a_card_names_its_source_else_its_page_else_its_bare_host() {
+        let host = |u: &str| {
+            Url::parse(u)
+                .ok()
+                .and_then(|u| u.host_str().map(str::to_owned))
+        };
+        for (uri, doc_site, want) in [
+            // 3: the source's own name, over the host its read stored.
+            ("https://x.com/jack/status/20", Some("x.com"), "X"),
+            ("https://twitter.com/jack/status/20", None, "X"),
+            ("https://www.sec.gov/Archives/edgar/data/2103612/000110465926000959/0001104659-26-000959-index.htm", Some("www.sec.gov"), "SEC.gov"),
+            ("https://bsky.app/profile/bsky.app/post/3mxzez2m7wk2r", Some("bsky.app"), "Bluesky"),
+            ("https://stacker.news/items/1596515", Some("stacker.news"), "Stacker News"),
+            ("https://www.instagram.com/p/C2vXx0yPvYq/", Some("instagram.com"), "Instagram"),
+            ("https://gitlab.com/inkscape/inkscape", Some("gitlab.com"), "GitLab"),
+            // An event platform's feed.
+            ("https://calendar.google.com/calendar/ical/abc%40group.calendar.google.com/public/basic.ics", Some("calendar.google.com"), "Google Calendar"),
+            // A source of many sites names none: its host, without `www.`.
+            ("https://delvingbitcoin.org/t/unspendable-keys-in-descriptors/304", Some("delvingbitcoin.org"), "delvingbitcoin.org"),
+            ("https://salsa.debian.org/debian/apt", Some("salsa.debian.org"), "salsa.debian.org"),
+            // 4: the page's own name wins over the also-on sources' one.
+            ("https://www.themoviedb.org/movie/603-the-matrix", Some("The Movie Database"), "The Movie Database"),
+            ("https://example.org/a", Some("  Example \u{200B}Site\u{202E}\n "), "Example Site"),
+            // 5: a page that names no site takes the also-on sources' name.
+            ("https://www.netflix.com/title/80057281", Some("www.netflix.com"), "Netflix"),
+            ("https://letterboxd.com/film/arrival-2016/", Some("letterboxd.com"), "Letterboxd"),
+            ("https://pca.st/itunes/1200361736", None, "Pocket Casts"),
+            // 6: the host without `www.`; a name that only spells the host is none.
+            ("https://www.privacyguides.org/en/tools/", Some("www.privacyguides.org"), "privacyguides.org"),
+            ("https://www.privacyguides.org/en/", Some("PrivacyGuides.org"), "privacyguides.org"),
+            ("https://crates.io/crates/serde", Some(""), "crates.io"),
+            ("https://www.example.com/", Some("\u{200B} \u{FEFF}"), "example.com"),
+        ] {
+            assert_eq!(site(uri, doc_site, host(uri).as_deref()).as_deref(), Some(want), "{uri}");
+        }
+        // A pubky object stays its app's, and a link a service's URL names its service's.
+        assert_eq!(
+            site("pubky://k/pub/loopky/decks/1", Some("x"), None).as_deref(),
+            Some("loopky")
+        );
+        assert_eq!(
+            site(
+                "https://open.spotify.com/track/4uLU6hMCjMI75M1A2tKUQC",
+                Some("Spotify"),
+                Some("open.spotify.com")
+            )
+            .as_deref(),
+            Some("Spotify")
+        );
+    }
+
+    #[test]
+    fn a_site_name_is_plain_trimmed_capped_and_never_a_host() {
+        assert_eq!(
+            site_name(" A\u{00AD}cme\t\u{2066}Co\u{2069}  ", None).as_deref(),
+            Some("Acme Co")
+        );
+        assert_eq!(site_name("\u{E000}", None), None);
+        let long = "Bitkit | Bitcoin & Lightning Wallet for Android & iOS, and more and more";
+        let cut = site_name(long, None).unwrap();
+        assert_eq!(
+            cut,
+            "Bitkit | Bitcoin & Lightning Wallet for Android & iOS, and more"
+        );
+        assert_eq!(
+            site_name(&"ä".repeat(100), None).unwrap().chars().count(),
+            SITE_NAME_CAP
+        );
+        // Cut before a space: no trailing space.
+        let spaced = format!("{} b", "a".repeat(SITE_NAME_CAP - 1));
+        assert_eq!(
+            site_name(&spaced, None).unwrap(),
+            "a".repeat(SITE_NAME_CAP - 1)
+        );
+        for (name, host) in [
+            ("www.example.org", "www.example.org"),
+            ("example.org", "www.example.org"),
+            ("EXAMPLE.org", "example.org"),
+            ("example.org", "example.org."),
+        ] {
+            assert_eq!(site_name(name, Some(host)), None, "{name} on {host}");
+        }
+        assert_eq!(
+            site_name("example.org", Some("blog.example.org")).as_deref(),
+            Some("example.org")
+        );
+    }
+
+    /// The facet's one name per host, by the same order as a card's: the same input always gives
+    /// the same name, and a host nothing names is its bare host.
+    #[test]
+    fn a_host_has_one_name() {
+        assert_eq!(
+            host_site("x.com", &["https://x.com/a/status/1"], Some("x.com")),
+            "X"
+        );
+        assert_eq!(host_site("x.com", &["https://x.com/home"], None), "x.com");
+        assert_eq!(
+            host_site(
+                "www.netflix.com",
+                &["https://www.netflix.com/title/80057281"],
+                None
+            ),
+            "Netflix"
+        );
+        assert_eq!(
+            host_site(
+                "www.themoviedb.org",
+                &["https://www.themoviedb.org/movie/603"],
+                Some("The Movie Database")
+            ),
+            "The Movie Database"
+        );
+        assert_eq!(
+            host_site(
+                "www.privacyguides.org",
+                &["https://www.privacyguides.org/en/"],
+                None
+            ),
+            "privacyguides.org"
+        );
+        assert_eq!(
+            host_site("www.example.org", &[], Some(" Example ")),
+            "Example"
+        );
+        assert_eq!(
+            host_site("www.example.org", &[], Some("Example.org")),
+            "example.org"
+        );
+    }
+
+    /// Every official source that reads links names its service, unless it is a source of many
+    /// sites, whose cards keep their own names; every name is already as a card shows it. The
+    /// event platforms that name themselves do so plainly, and those whose reads give no page
+    /// (a calendar feed, an API) on one service's own hosts all do.
+    #[test]
+    fn every_source_names_its_site() {
+        const MANY: &[&str] = &[
+            "discourse",
+            "forgejo",
+            "gitlab",
+            "mastodon",
+            "open_food_facts",
+            "public_inbox",
+            "stack_exchange",
+        ];
+        for source in crate::sources::REGISTRY {
+            for example in source.examples() {
+                if !source.reads(example.uri) {
+                    continue;
+                }
+                match source.site(example.uri) {
+                    Some(name) => assert_eq!(
+                        site_name(name, None).as_deref(),
+                        Some(name),
+                        "{}",
+                        source.name()
+                    ),
+                    None => assert!(
+                        MANY.contains(&source.name()),
+                        "{} names no site for {}",
+                        source.name(),
+                        example.uri
+                    ),
+                }
+            }
+        }
+        for d in crate::event::adapters::definitions() {
+            if let Some(name) = &d.site {
+                assert_eq!(site_name(name, None).as_ref(), Some(name), "{}", d.id);
+            }
+        }
+        for id in [
+            "einundzwanzig",
+            "btcmap",
+            "google_ics",
+            "icloud",
+            "outlook",
+            "proton",
+        ] {
+            assert!(
+                crate::event::adapters::definition(id)
+                    .unwrap()
+                    .site
+                    .is_some(),
+                "{id}"
+            );
         }
     }
 

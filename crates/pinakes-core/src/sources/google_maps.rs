@@ -177,6 +177,9 @@ impl Source for GoogleMaps {
     fn name(&self) -> &'static str {
         "google_maps"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some(SITE)
+    }
     fn reads(&self, uri: &str) -> bool {
         place(uri).is_some() || short_link(uri).is_some()
     }
