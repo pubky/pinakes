@@ -404,12 +404,34 @@ impl Source for Films {
             });
         }
         if let Some(item) = &item {
-            // The Q-id is a fact: a link reaches the item one way only (the IMDb ID joins).
             found.facts.push(Fact::new("wikidata", item.qid.as_str()));
             found
                 .facts
                 .extend(title_type(item).map(|t| Fact::new("title_type", t)));
             found.links = media::links(item, WIKIDATA);
+            // The item is the title's own when the ID it was found by is its only one of that
+            // kind (an item with two IMDb IDs is not either title's): its Q-id is a key too,
+            // which joins the title's Wikidata and Wikipedia links.
+            let (property, value) = match &film {
+                Film::Imdb(_) | Film::Tvmaze(_) => ("P345", tt.clone().unwrap_or_default()),
+                other => property_of(other),
+            };
+            let own = wikidata::only_value(item, property, &value);
+            if let Some(key) = crate::hubs::key::wikidata(&item.qid).filter(|_| own) {
+                found.keys.push(Key {
+                    key,
+                    via: "wikidata".into(),
+                });
+            }
+            // Its Wikipedia editions, the major languages first, as on a Wikipedia card.
+            found
+                .links
+                .extend(crate::wikipedia::editions(item, None).into_iter().map(|mut l| {
+                    if !own {
+                        l.key = None;
+                    }
+                    l
+                }));
         }
         let Some(tt) = tt else {
             found.links.retain(|l| l.site != site(&film));

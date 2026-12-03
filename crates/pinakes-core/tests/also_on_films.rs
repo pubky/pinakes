@@ -21,8 +21,10 @@ async fn a_film_by_its_imdb_link() {
     let s = subject("https://www.imdb.com/title/tt0111161/", None, None);
     assert!(Films.applies(&s));
     let found = Films.lookup(&cx, &s).await.unwrap();
-    assert_eq!(keys(&found), ["imdb:tt0111161"]);
+    assert_eq!(keys(&found), ["imdb:tt0111161", "wikidata:Q172241"]);
     assert_eq!(found.keys[0].via, "imdb");
+    // The item names this one IMDb title: its Q-id is the title's key too.
+    assert_eq!(found.keys[1].via, "wikidata");
     assert!(found.facts.contains(&Fact::new("wikidata", "Q172241")));
     assert!(found.facts.contains(&Fact::new("title_type", "Movie")));
     assert_eq!(
@@ -71,7 +73,7 @@ async fn a_film_by_its_tmdb_link_reaches_its_imdb_id_through_wikidata() {
         )
         .await
         .unwrap();
-    assert_eq!(keys(&found), ["imdb:tt0111161"]);
+    assert_eq!(keys(&found), ["imdb:tt0111161", "wikidata:Q172241"]);
     assert_eq!(found.keys[0].via, "wikidata");
     assert!(sites(&found).contains(&"IMDb"));
     assert!(found
@@ -86,7 +88,7 @@ async fn a_netflix_link_reaches_its_title_through_wikidata() {
     let cx = cx(Recorded::new(), Config::default());
     let uri = "https://www.netflix.com/title/70143836";
     let found = Films.lookup(&cx, &subject(uri, None, None)).await.unwrap();
-    assert_eq!(keys(&found), ["imdb:tt0903747"], "{uri}");
+    assert_eq!(keys(&found), ["imdb:tt0903747", "wikidata:Q1079"], "{uri}");
     assert_eq!(found.keys[0].via, "wikidata");
     assert!(found.facts.contains(&Fact::new("title_type", "TVSeries")));
 }
@@ -102,7 +104,7 @@ async fn a_series_by_its_tvmaze_link() {
         )
         .await
         .unwrap();
-    assert_eq!(keys(&found), ["imdb:tt0903747"]);
+    assert_eq!(keys(&found), ["imdb:tt0903747", "wikidata:Q1079"]);
     assert_eq!(found.keys[0].via, "tvmaze");
     assert!(!sites(&found).contains(&"TVmaze"));
     assert!(sites(&found).contains(&"IMDb"));
@@ -217,7 +219,7 @@ async fn a_rotten_tomatoes_page_reaches_its_title_through_wikidata() {
     );
     assert!(Films.applies(&s));
     let found = Films.lookup(&cx, &s).await.unwrap();
-    assert_eq!(keys(&found), ["imdb:tt0077651"]);
+    assert_eq!(keys(&found), ["imdb:tt0077651", "wikidata:Q221103"]);
     assert_eq!(found.keys[0].via, "wikidata");
     assert!(found.facts.contains(&Fact::new("wikidata", "Q221103")));
     let sites = sites(&found);
@@ -266,4 +268,28 @@ async fn an_item_over_its_cap_is_no_answer() {
     );
     let found = Films.lookup(&cx, &s).await.unwrap();
     assert!(found.keys.is_empty() && found.links.is_empty(), "{found:?}");
+}
+
+/// A TMDB movie reaches its item by its TMDB ID (P4947): the item names that one ID, so its
+/// Q-id is a key beside the IMDb ID, and its Wikipedia editions are links, English first, as on
+/// a Wikipedia card. Every link is the title's, keyed by its IMDb ID.
+#[tokio::test]
+async fn a_tmdb_movie_gets_its_wikidata_key_and_wikipedia_editions() {
+    let cx = cx(Recorded::new(), Config::default());
+    let s = subject("https://www.themoviedb.org/movie/603", None, None);
+    let found = Films.lookup(&cx, &s).await.unwrap();
+    assert_eq!(keys(&found), ["imdb:tt0133093", "wikidata:Q83495"]);
+    let wikipedia: Vec<&str> = found
+        .links
+        .iter()
+        .filter(|l| l.site.starts_with("Wikipedia ("))
+        .map(|l| l.uri.as_str())
+        .collect();
+    assert!(wikipedia.len() > 50, "{}", wikipedia.len());
+    assert_eq!(wikipedia[0], "https://en.wikipedia.org/wiki/The_Matrix");
+    assert!(found
+        .links
+        .iter()
+        .all(|l| l.key.as_deref() == Some("imdb:tt0133093")));
+    assert!(!sites(&found).contains(&"TMDB"), "never the card's own service");
 }
