@@ -411,6 +411,50 @@ pub const WIKIDATA: &[Property] = &[
     ),
 ];
 
+/// The ways Wikidata may write an edition's ISBN: the ISBN-13 (P212) and, for a 978 ISBN, its
+/// ISBN-10 (P957), with hyphens between prefix, group, publisher, title and check digit wherever
+/// the ISBN ranges may put them (a group of 1 to 5 digits, a publisher of 1 to 7, a title of 1 to
+/// 6). Whichever of them an item carries, it is this very ISBN; a value Wikidata holds without
+/// hyphens or with misplaced ones is not searched (no match, never a wrong one).
+pub fn isbn_statements(isbn13: &str) -> Vec<(&'static str, String)> {
+    if isbn13.len() != 13 || !isbn13.bytes().all(|b| b.is_ascii_digit()) {
+        return vec![];
+    }
+    let forms = |prefix: Option<&str>, body: &str, check: &str| {
+        let mut out = vec![];
+        for group in 1..=5 {
+            for publisher in 1..=7 {
+                let Some(title) = 9usize.checked_sub(group + publisher) else {
+                    continue;
+                };
+                if !(1..=6).contains(&title) {
+                    continue;
+                }
+                let (g, rest) = body.split_at(group);
+                let (p, t) = rest.split_at(publisher);
+                out.push(match prefix {
+                    Some(prefix) => format!("{prefix}-{g}-{p}-{t}-{check}"),
+                    None => format!("{g}-{p}-{t}-{check}"),
+                });
+            }
+        }
+        out
+    };
+    let mut statements: Vec<(&'static str, String)> =
+        forms(Some(&isbn13[..3]), &isbn13[3..12], &isbn13[12..])
+            .into_iter()
+            .map(|v| ("P212", v))
+            .collect();
+    if let Some(ten) = isbn10(isbn13) {
+        statements.extend(
+            forms(None, &ten[..9], &ten[9..])
+                .into_iter()
+                .map(|v| ("P957", v)),
+        );
+    }
+    statements
+}
+
 /// The source: Open Library first, then Apple Books and Wikidata for what it names.
 pub struct Books;
 
@@ -481,6 +525,77 @@ impl Books {
         }
         Ok(Some(found))
     }
+    /// The edition's own Wikidata item: the one item carrying its ISBN, however hyphenated
+    /// ([`isbn_statements`]), in one search.
+    async fn edition_item(cx: &Context, isbn: &str) -> Result<Option<wikidata::Item>> {
+        let statements = isbn_statements(isbn);
+        let statements: Vec<(&str, &str)> =
+            statements.iter().map(|(p, v)| (*p, v.as_str())).collect();
+        match wikidata::item_with_any(&cx.egress, &statements).await {
+            Ok(wikidata::Found::One(item)) => Ok(Some(*item)),
+            Ok(_) => Ok(None),
+            // An answer over its read's cap is no answer: asking again would read the same megabytes.
+            Err(error) if crate::resolver::egress::over_cap(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+    /// What a book takes from its work's item `qid`: its authors, genres, series and first
+    /// publication as facts (`wikipedia::Extra::Book`), and the work's Wikipedia editions as
+    /// links of the work, which join nothing (no key).
+    async fn work_facts(cx: &Context, qid: &str) -> Result<Option<Found>> {
+        let Some((raw, hub)) = crate::lookups::item(cx, qid).await? else {
+            return Ok(None);
+        };
+        use crate::wikipedia::{extra_items, item_extra_facts, Extra};
+        let wanted = extra_items(&raw, Extra::Book);
+        let labels = if wanted.is_empty() {
+            Default::default()
+        } else {
+            wikidata::labels(&cx.egress, &wanted).await?
+        };
+        let mut found = Found::default();
+        for (name, value) in item_extra_facts(&raw, &labels, Extra::Book) {
+            found.facts.push(Fact::new(name, value));
+        }
+        for mut link in crate::wikipedia::editions(&hub, None) {
+            link.key = None;
+            link.kind = Some("work".into());
+            found.links.push(link);
+        }
+        Ok(Some(found))
+    }
+    /// The work's facts and Wikipedia editions ([`Self::work_facts`]), merged into `found`: its
+    /// item is the one its Open Library work names (the `wikidata` fact); without one, the work
+    /// the edition's own item (by `isbn`, its Q-id the `wikidata_edition` fact) is an edition of,
+    /// when it names exactly one.
+    async fn add_work(
+        cx: &Context,
+        found: &mut Found,
+        deferred: &mut Deferred,
+        isbn: Option<&str>,
+    ) {
+        let mut work = found
+            .facts
+            .iter()
+            .find(|f| f.name == "wikidata")
+            .map(|f| f.value.clone());
+        if let (None, Some(isbn)) = (&work, isbn) {
+            if let Some(item) = deferred.take("wikidata", Self::edition_item(cx, isbn).await) {
+                found
+                    .facts
+                    .push(Fact::new("wikidata_edition", item.qid.as_str()));
+                if let [one] = item.edition_of.as_slice() {
+                    found.facts.push(Fact::new("wikidata", one.as_str()));
+                    work = Some(one.clone());
+                }
+            }
+        }
+        if let Some(work) = work {
+            if let Some(more) = deferred.take("wikidata", Self::work_facts(cx, &work).await) {
+                Self::merge(found, more);
+            }
+        }
+    }
     fn merge(found: &mut Found, more: Found) {
         found.facts.extend(more.facts);
         for l in more.links {
@@ -542,6 +657,9 @@ impl Books {
                 Self::merge(&mut found, more);
             }
         }
+        // Any of the edition's ISBNs names it.
+        let any_isbn = isbn.clone().or_else(|| edition.isbns.first().cloned());
+        Self::add_work(cx, &mut found, &mut deferred, any_isbn.as_deref()).await;
         deferred.finish(found)
     }
     /// A book's page on another service: the one Wikidata item carrying the link's value, then
@@ -636,6 +754,7 @@ impl Books {
                     {
                         Self::merge(&mut found, more);
                     }
+                    Self::add_work(cx, &mut found, &mut deferred, None).await;
                     return deferred.finish(found);
                 }
                 WorkRecord::Redirect(to) => id = to,
@@ -859,6 +978,36 @@ mod tests {
             WorkRecord::Redirect("OL893414W".into())
         );
         assert_eq!(parse_work(404, b"{}", "OL1W").unwrap(), WorkRecord::Gone);
+    }
+
+    /// An ISBN is asked in every hyphenation the ranges allow, as ISBN-13 and (978 only) as
+    /// ISBN-10: one search of at most `SEARCH_ANY_MAX` statements.
+    #[test]
+    fn an_isbn_in_every_hyphenation() {
+        let all = isbn_statements("9780441007462");
+        assert_eq!(all.len(), 48);
+        assert!(all.len() <= wikidata::SEARCH_ANY_MAX);
+        assert!(all.contains(&("P212", "978-0-441-00746-2".into())));
+        assert!(all.contains(&("P957", "0-441-00746-5".into())));
+        assert!(all.iter().all(|(_, v)| v.split('-').count() >= 4));
+        let search = wikidata::search_lookup_any(
+            &all.iter()
+                .map(|(p, v)| (*p, v.as_str()))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
+        assert!(search.contains("%7CP957%3D0-441-00746-5"));
+        // A 979 ISBN has no ISBN-10; anything else is no ISBN.
+        assert_eq!(isbn_statements("9798999999993").len(), 24);
+        for bad in ["978044100746", "97804410074620", "978044100746X", ""] {
+            assert!(isbn_statements(bad).is_empty(), "{bad}");
+        }
+        // One statement is the plain search.
+        assert_eq!(
+            wikidata::search_lookup_any(&[("P212", "978-0-441-00746-2")]),
+            wikidata::search_lookup("P212", "978-0-441-00746-2")
+        );
+        assert_eq!(wikidata::search_lookup_any(&[]), None);
     }
 
     #[test]
