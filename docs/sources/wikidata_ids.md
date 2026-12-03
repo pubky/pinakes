@@ -1,8 +1,8 @@
 # `wikidata_ids`: a link read back to its Wikidata item by an identifier
 
 This source runs on links that are some service's page for one of Wikidata's identifiers: a GBIF
-species, an X account, a YouTube handle, a MyAnimeList entry, a Debian package, a ROR
-institution, a Met Museum object, and thousands more. It finds the one Wikidata item that
+species, an X account, a YouTube handle, a MyAnimeList entry, a Debian package, and thousands
+more. It finds the one Wikidata item that
 carries the identifier and gives the link that item's key, so the link joins the
 [group](../api.md#groups) of every other link of that item: its Wikipedia articles, its Wikidata
 item link, its pages on other services. Each link stays its own card with its own tags; the
@@ -32,8 +32,8 @@ distinct-values constraint (one value names one item) and a formatter URL (`P163
 value). A link is read back through each formatter URL on its host (`www.` and the scheme never
 matter): the part of the path, or the query parameter, where the formatter has `$1`. A path
 formatter reads only the very page it makes of the value (a trailing `/` aside): a link with a
-query, a fragment or more path after the value is no reading
-(`facebook.com/profile.php?id=…` is no page of `profile.php`). A value with
+query or a fragment is no reading (`facebook.com/profile.php?id=…` is no page of `profile.php`),
+and neither is one with more path after the value, for a property whose values hold no `/`. A value with
 a `/` counts only for a property whose format constraint writes one (an X post,
 `x.com/{account}/status/{id}`, is no account). At most three readings of one link are looked up,
 the lowest property number first.
@@ -57,8 +57,10 @@ left to that source.
 ## Keys and groups
 
 The key `wikidata:{Q-id}` joins the link as any key does: both ways and through every link with
-the same key, at most one item per group, within `groups.max_members`. A link whose own source
-names another item keeps both keys and joins neither group.
+the same key, at most one item per group, within `groups.max_members`. A link another source
+has already keyed to an item is left to it (above); only when a source that runs later (the
+packages, games and places lookups) keys a different item in the same run does the link hold
+both keys, and it then joins neither group until its next run, where this source stands down.
 
 The table is updated with `scripts/wikidata-id-properties`; a link read before keeps its key
 until its rows expire. Links already known take the source on their next also-on run, or at once
