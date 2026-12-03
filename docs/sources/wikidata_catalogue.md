@@ -77,6 +77,7 @@ lines read, the cards kept, the items without an article, Wikimedia's pages and 
 | `related_uris` | Its official websites (`P856`), at most 3, and its source code repository (below) |
 | `point` | Its coordinate on Earth (`P625`), the first at the best rank |
 | `fame` | The number of Wikipedia editions with an article, on a log scale: `ln(1 + editions) / ln(301)`, at most 1 |
+| `ids` | Every identifier (datatype `external-id`) and link (datatype `url`, web links only: no `mailto:` email address) property with its best-rank values, by property ID (`P846`, `P214`, `P856`, …), and every sitelink's title by its site (`enwiki`, `commonswiki`, `specieswiki`, `enwikiquote`, …) |
 
 Only best-rank statements count: preferred ones if the property has any, else normal ones, never
 deprecated ones.
