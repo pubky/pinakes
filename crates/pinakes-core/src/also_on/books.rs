@@ -424,7 +424,9 @@ pub fn isbn_statements(isbn13: &str) -> Vec<(&'static str, String)> {
         let mut out = vec![];
         for group in 1..=5 {
             for publisher in 1..=7 {
-                let title = 9 - group - publisher;
+                let Some(title) = 9usize.checked_sub(group + publisher) else {
+                    continue;
+                };
                 if !(1..=6).contains(&title) {
                     continue;
                 }
