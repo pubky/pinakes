@@ -55,7 +55,8 @@ thread clock (`CLOCK_THREAD_CPUTIME_ID`).
   - `sources/`: official-API sources, one module per service (`kit.rs` holds shared helpers).
   - `catalogue.rs` and `catalogue/`: the catalogues imported in bulk. `catalogue.rs` holds the
     catalogue card and its checks; `catalogue/` one importer per catalogue (`musicbrainz`,
-    `wikidata`, `osm`, `openalex`, `podcastindex`, `tranco`, `software`, `gleif`), the runner
+    `wikidata`, `osm`, `openalex`, `podcastindex`, `tranco`, `software`, `gleif`,
+    `openfoodfacts`), the runner
     that runs them (`run.rs`) and the card store (`store.rs`), the readers and downloads they
     share (`fetch.rs`, `bulk.rs`, `csv.rs`, `zip.rs`, `spill.rs`, `diff.rs`), and the joins of
     shared links with the cards (`join.rs`, `extras.rs`); [docs/sources/](docs/sources/README.md)

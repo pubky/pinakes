@@ -255,6 +255,7 @@ pub fn importers(
     importers.extend(super::tranco::importer(config, egress));
     importers.extend(super::software::importer(config));
     importers.extend(super::gleif::importer(config));
+    importers.extend(super::openfoodfacts::importer(config));
     importers
 }
 

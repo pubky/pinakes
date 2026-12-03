@@ -107,3 +107,8 @@ enabled = true
 # Whole: every legal entity with a LEI, about 3.5 million cards and 9 GB of database; 0.6 GB of
 # files a month and a few MB three times a day (estimates from a third of the file).
 enabled = true
+
+[catalogues.openfoodfacts]
+# Whole: every food product with a name or a brand, about OFFCARDS cards and OFFGB GB of database;
+# 1.6 GB of files a month and about 40 MB a day (estimates from OFFSHARE of the file).
+enabled = true
