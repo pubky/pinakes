@@ -6,7 +6,8 @@
 //! item carries that value as its only best-rank value of the property (`hubs::wikidata::item_with`
 //! and `only_value`). The link then takes that item's key `wikidata:Q…`; it is a group member of
 //! its own (its card, link and tags stay its own) and lists the group's other shared links as Also
-//! on. Nothing else: no derived link, no fact.
+//! on. Nothing else: no derived link, no fact, and no other source starts from its key
+//! ([`crate::also_on::JOIN_ONLY`]): the link gains no row nobody shared.
 //!
 //! The properties and their formatter URLs are pinned in `data/wikidata-id-properties.json`
 //! (`scripts/wikidata-id-properties`). Properties another source reads a link of are left to that
@@ -96,13 +97,15 @@ fn taken() -> BTreeSet<&'static str> {
 }
 /// Hosts whose links another source keys by its own rules: MusicBrainz (its relations name its
 /// Wikidata item), Wikidata and Wikipedia (the item's own links), OpenStreetMap (the places
-/// family's `osm_wikidata` and `wikidata_osm`).
+/// family's `osm_wikidata` and `wikidata_osm`), DOIs (the papers family, whatever property's
+/// formatter URL names `doi.org`).
 fn hub_host(host: &str) -> bool {
     [
         "musicbrainz.org",
         "wikidata.org",
         "wikipedia.org",
         "openstreetmap.org",
+        "doi.org",
     ]
     .iter()
     .any(|h| host == *h || host.ends_with(&format!(".{h}")))
@@ -123,7 +126,9 @@ fn bare_host(uri: &str) -> Option<String> {
 
 /// What a link reads as: each (property, value) a formatter on its host gives back, at most
 /// [`READINGS`], the lowest property first. A value with a `/` counts only for a property whose
-/// values may hold one. No I/O.
+/// values may hold one. A formatter with `$1` in its path reads a link only when it renders the
+/// value back to that very page (host without `www.`, path, a trailing `/` aside) with no query
+/// or fragment: `facebook.com/profile.php?id=…` is no page of the value `profile.php`. No I/O.
 pub fn readings(uri: &str) -> Vec<(String, String)> {
     // A root that is no web link (`gbif:species/…`, `doi:…`) reads as its web page.
     let page;
@@ -149,7 +154,10 @@ pub fn readings(uri: &str) -> Vec<(String, String)> {
         let Some(value) = wikidata::template_value(&f.template, uri) else {
             continue;
         };
-        if (value.contains('/') && !f.slash) || value.len() > 200 {
+        if (value.contains('/') && !f.slash)
+            || value.len() > 200
+            || !renders(&f.template, &value, uri)
+        {
             continue;
         }
         let reading = (f.pid.clone(), value);
@@ -163,6 +171,33 @@ pub fn readings(uri: &str) -> Vec<(String, String)> {
     out
 }
 
+/// Whether `template` with `value` for `$1` is the page `uri` (see [`readings`]). A query
+/// template (`/path?name=$1`) is [`wikidata::template_value`]'s to check: the same path, the
+/// named parameter.
+fn renders(template: &str, value: &str, uri: &str) -> bool {
+    let (head, _) = template.split_once("$1").unwrap_or((template, ""));
+    if head.contains('?') {
+        return true;
+    }
+    let page = |u: &str| -> Option<(String, String, bool)> {
+        let u = url::Url::parse(u).ok()?;
+        let path = percent_encoding::percent_decode_str(u.path())
+            .decode_utf8()
+            .ok()?
+            .trim_end_matches('/')
+            .to_owned();
+        let host = u.host_str()?.to_ascii_lowercase();
+        let bare = host.strip_prefix("www.").unwrap_or(&host).to_owned();
+        Some((bare, path, u.query().is_some() || u.fragment().is_some()))
+    };
+    match (page(&template.replace("$1", value)), page(uri)) {
+        (Some((host, path, _)), Some((link_host, link_path, extra))) => {
+            !extra && host == link_host && path == link_path
+        }
+        _ => false,
+    }
+}
+
 /// The `wikidata_ids` source.
 pub struct WikidataIds;
 #[async_trait]
@@ -171,14 +206,25 @@ impl Source for WikidataIds {
         "wikidata_ids"
     }
     fn applies(&self, subject: &Subject) -> bool {
-        // A Wikidata item link is its own hub (`wikidata_item`).
+        // A Wikidata item link is its own hub (`wikidata_item`); a link another source already
+        // keyed to an item (its service's own record: `own_ids`) is left to that source.
         crate::links::wikidata::item_link(&subject.uri).is_none()
+            && !subject
+                .keys
+                .iter()
+                .any(|(key, source)| key.starts_with("wikidata:") && source != self.id())
             && !readings(&subject.uri).is_empty()
     }
     fn key_forms(&self) -> &'static [(&'static str, &'static str)] {
         &[("wikidata", "Q42")]
     }
     async fn lookup(&self, cx: &Context, subject: &Subject) -> Result<Found> {
+        // An item over its read's cap can't be verified: no key, never a failed run.
+        crate::also_on::unless_over_cap(self.read(cx, subject).await, Found::default)
+    }
+}
+impl WikidataIds {
+    async fn read(&self, cx: &Context, subject: &Subject) -> Result<Found> {
         let mut items = BTreeSet::new();
         for (pid, value) in readings(&subject.uri) {
             match wikidata::item_with(&cx.egress, &pid, &value).await? {
@@ -256,8 +302,34 @@ mod tests {
             debian.iter().any(|(p, v)| p == "P3442" && v == "vlc"),
             "{debian:?}"
         );
-        for pid in taken() {
-            assert!(table().values().flatten().all(|f| f.pid != pid), "{pid}");
-        }
+        // The properties other sources read are in the pinned file but not in the table.
+        let file: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../data/wikidata-id-properties.json"))
+                .unwrap();
+        let pinned_taken = taken()
+            .into_iter()
+            .filter(|p| file["properties"].get(*p).is_some())
+            .inspect(|pid| assert!(table().values().flatten().all(|f| f.pid != *pid), "{pid}"))
+            .count();
+        assert!(pinned_taken > 10, "{pinned_taken}");
+        // Only the very page of a value: no query, fragment or other tail; DOIs are the papers
+        // family's on any property.
+        assert!(readings("https://www.gbif.org/species/5219404?locale=de").is_empty());
+        assert!(readings("https://www.gbif.org/species/5219404#metrics").is_empty());
+        assert!(readings("https://www.gbif.org/species/5219404/metrics").is_empty());
+        assert!(readings("https://www.facebook.com/profile.php?id=4")
+            .iter()
+            .all(|(_, v)| v != "profile.php"));
+        assert!(readings("https://doi.org/10.1101/2020.01.01.000001").is_empty());
+        assert!(renders(
+            "https://www.gbif.org/species/$1",
+            "5219404",
+            "https://gbif.org/species/5219404/"
+        ));
+        assert!(!renders(
+            "https://site.example/$1/about",
+            "v",
+            "https://site.example/v"
+        ));
     }
 }

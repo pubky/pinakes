@@ -7,7 +7,9 @@ carries the identifier and gives the link that item's key, so the link joins the
 [group](../api.md#groups) of every other link of that item: its Wikipedia articles, its Wikidata
 item link, its pages on other services. Each link stays its own card with its own tags; the
 group's other links show in its [also on](../api.md#also-on) list, and a client shows their tags
-next to its own. The source adds no link of its own.
+next to its own. The source adds no link of its own, and no other source starts from its key (to
+derive a link, such as the item's OpenStreetMap object, or to fill the card): a link gains no
+row from an identifier nobody shared.
 
 | | |
 | --- | --- |
@@ -28,7 +30,10 @@ The properties are pinned in `data/wikidata-id-properties.json`
 ([data](../../data/README.md)): every Wikidata property of datatype `external-id` with a
 distinct-values constraint (one value names one item) and a formatter URL (`P1630`, the page of a
 value). A link is read back through each formatter URL on its host (`www.` and the scheme never
-matter): the part of the path, or the query parameter, where the formatter has `$1`. A value with
+matter): the part of the path, or the query parameter, where the formatter has `$1`. A path
+formatter reads only the very page it makes of the value (a trailing `/` aside): a link with a
+query, a fragment or more path after the value is no reading
+(`facebook.com/profile.php?id=…` is no page of `profile.php`). A value with
 a `/` counts only for a property whose format constraint writes one (an X post,
 `x.com/{account}/status/{id}`, is no account). At most three readings of one link are looked up,
 the lowest property number first.
@@ -39,12 +44,15 @@ them back. The link takes the item's key only when:
 - exactly one item carries the value (two or more: none, and nothing else is read);
 - that item's best-rank values of the property are this value alone (an item with two accounts
   or two IDs on the service spans more than the page);
-- every reading of the link names that same item.
+- every reading of the link that finds an item names that same item (a reading no item
+  carries is skipped).
 
 Properties whose links another source reads by its own rules are left to it: the places, apps
 and games lookups' properties, the films, books and podcasts tables, the music services (`wikidata`),
 a paper's DOI, arXiv, PubMed, PubMed Central and OpenAlex IDs, and every property on MusicBrainz, Wikidata,
-Wikipedia and OpenStreetMap hosts.
+Wikipedia, OpenStreetMap and `doi.org` hosts. A link that another source already keyed to a
+Wikidata item (its service's own record, such as a ROR institution or a Met object: `own_ids`) is
+left to that source.
 
 ## Keys and groups
 
@@ -53,4 +61,5 @@ the same key, at most one item per group, within `groups.max_members`. A link wh
 names another item keeps both keys and joins neither group.
 
 The table is updated with `scripts/wikidata-id-properties`; a link read before keeps its key
-until its rows expire.
+until its rows expire. Links already known take the source on their next also-on run, or at once
+with `pinakesd reextract also-on`.

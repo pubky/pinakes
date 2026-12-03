@@ -344,7 +344,7 @@ pub mod also_on {
             if let Some(qid) = wikidata_item(&subject.uri) {
                 return Ok(Some(qid));
             }
-            if let Some(qid) = subject.keys_in("wikidata").find_map(items::qid) {
+            if let Some(qid) = subject.start_keys_in("wikidata").find_map(items::qid) {
                 return Ok(Some(qid.to_owned()));
             }
             let Some(article) = crate::wikipedia::parse(&subject.uri) else {
@@ -369,7 +369,7 @@ pub mod also_on {
             crate::links::osm::parse_id(&subject.uri).is_none()
                 && (wikidata_item(&subject.uri).is_some()
                     || crate::wikipedia::parse(&subject.uri).is_some()
-                    || subject.keys_in("wikidata").next().is_some())
+                    || subject.start_keys_in("wikidata").next().is_some())
         }
         async fn lookup(&self, cx: &Context, subject: &Subject) -> Result<also_on::Found> {
             let Some(qid) = Self::qid(cx, subject).await? else {

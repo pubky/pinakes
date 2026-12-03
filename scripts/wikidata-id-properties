@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Write data/wikidata-id-properties.json: the Wikidata identifier properties a shared link can be
-read back to its item through (catalogue ids join, `also_on::wikidata_ids`).
+read back to its item through (`also_on::wikidata_ids`).
 
 A property is listed when it is an external identifier (datatype `external-id`) and no sandbox property, has a distinct-values
 constraint (Q21502410, not deprecated: one value names one item) and has a formatter URL (P1630,

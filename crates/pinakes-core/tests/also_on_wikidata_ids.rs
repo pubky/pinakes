@@ -42,11 +42,50 @@ async fn a_gbif_species_joins_its_wikidata_item() {
 /// so the link takes no key and joins nothing.
 #[tokio::test]
 async fn an_id_two_items_carry_joins_nothing() {
-    let cx = cx(Recorded::new(), Config::default());
+    let recorded = Recorded::new();
+    let cx = cx(recorded.clone(), Config::default());
     let s = subject("https://www.gbif.org/species/1341976", None, None);
     assert!(WikidataIds.applies(&s));
     let found = WikidataIds.lookup(&cx, &s).await.unwrap();
     assert!(found.keys.is_empty(), "{:?}", found.keys);
+    // Both items were read and verified, not merely searched.
+    let read = recorded
+        .seen()
+        .into_iter()
+        .filter(|u| u.contains("action=wbgetentities"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    for qid in ["Q30034", "Q142207773"] {
+        assert!(read.contains(qid), "{qid}: {read}");
+    }
+}
+
+/// An item over its read's cap can't be verified: the link takes no key, and the run does not
+/// fail (it would retry and read the same megabytes again).
+#[tokio::test]
+async fn an_item_over_its_cap_joins_nothing_and_fails_nothing() {
+    let cx = cx(
+        Recorded::with_too_large(&["action=wbgetentities"]),
+        Config::default(),
+    );
+    let s = subject("https://www.gbif.org/species/5219404", None, None);
+    let found = WikidataIds.lookup(&cx, &s).await.unwrap();
+    assert!(found.keys.is_empty(), "{:?}", found.keys);
+}
+
+/// A link its own service's record already keyed to an item (`own_ids`) is left to that source;
+/// its own earlier key does not stop it.
+#[test]
+fn a_link_another_source_keyed_is_left_to_it() {
+    let mut s = subject("https://www.gbif.org/species/5219404", None, None);
+    s.keys = vec![("wikidata:Q140".into(), "wikidata_ids".into())];
+    assert!(WikidataIds.applies(&s));
+    s.keys = vec![("wikidata:Q140".into(), "own_ids".into())];
+    assert!(!WikidataIds.applies(&s));
+    // Other sources never start from its key.
+    s.keys = vec![("wikidata:Q140".into(), "wikidata_ids".into())];
+    assert_eq!(s.start_keys_in("wikidata").count(), 0);
+    assert_eq!(s.keys_in("wikidata").collect::<Vec<_>>(), ["Q140"]);
 }
 
 /// A YouTube handle (P11245) names its channel's item; a link no item carries finds nothing and
@@ -87,6 +126,8 @@ fn other_sources_links_are_left_to_them() {
         "https://musicbrainz.org/artist/5b11f4ce-a62d-471e-81fc-a69a8278c7da",
         "https://www.openstreetmap.org/node/1504546320",
         "https://www.gbif.org/what-is-gbif",
+        "https://www.gbif.org/species/5219404?locale=de",
+        "https://doi.org/10.1101/2020.01.01.000001",
         "https://example.com/x",
     ] {
         assert!(!WikidataIds.applies(&subject(uri, None, None)), "{uri}");
