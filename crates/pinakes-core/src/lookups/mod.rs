@@ -891,7 +891,7 @@ mod tests {
                 "https://calendar.google.com/calendar/embed?src=abc%40group.calendar.google.com",
                 "Google Calendar",
             ),
-            ("https://p52-caldav.icloud.com/published/2/abc", "iCloud"),
+            ("https://www.icloud.com/calendar/", "iCloud"),
             ("https://eur-lex.europa.eu/homepage.html", "EUR-Lex"),
         ] {
             assert_eq!(
