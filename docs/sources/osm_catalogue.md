@@ -85,7 +85,9 @@ OpenStreetMap's buckets (`osm-planet-eu-central-1.s3.dualstack.eu-central-1.amaz
 - The file and the index are removed once the import has finished.
 - A full import after the first marks due the shared links of each card whose content it changes
   (an unchanged card would read the same). It looks for no successors (only an update sees an
-  object deleted) and records no renames (it compares no names).
+  object deleted) and records no renames (it compares no names). A deleted object the file holds
+  again is no longer followed, as when an update brings it back: its successor is forgotten, its
+  `osm_removed` row goes, and its shared links answer for themselves again.
 - A way, or a relation of members either side of the antimeridian, gets its point and box on it
   (a box whose west edge is east of its east edge), not one spanning the world.
 - Characters that hide in text or turn its direction (the zero-width space, direction marks,
@@ -169,8 +171,8 @@ at it, and a full import follows once the files are 60 behind (`pinakesd catalog
   the deleted object become aliases of the successor's link (also a link first read after the
   successor was found, once it reads as missing). A link an operator placed in a curated group
   hands its place there to the successor, unless the successor is in a curated group of its own.
-  When the deleted object comes back (the deletion is reverted), its successor is forgotten and
-  its links answer for themselves again;
+  When the deleted object comes back (the deletion is reverted, or a full import finds it again),
+  its successor is forgotten and its links answer for themselves again;
 - records a named deleted object's last card (`osm_removed`: its name, category and point), which
   the deleted-place rule compares once the card is gone; gone again when the object comes back;
 - records a kept object's change to an unrelated name (`osm_rename`): a name whose words don't run
