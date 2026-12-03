@@ -1210,7 +1210,7 @@ pub mod also_on {
                 .unwrap();
             assert_eq!(missing, Default::default());
             // An arXiv paper OpenAlex files under its own arXiv DOI: its facts but not its authors
-            // (DataCite gives those), its key and page.
+            // (DataCite gives those) and its page, but no key.
             let preprint = OpenAlex
                 .lookup(&cx, &at("https://arxiv.org/html/2607.12428v1"))
                 .await

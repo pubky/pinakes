@@ -92,8 +92,8 @@ an `arxiv:` key, from this run or an earlier one.
    `openalex:W{n}` (an OpenAlex catalogue card of the work usually carries the same key; when the
    two name different works, the clash keeps them apart). An arXiv paper gets no `openalex:` key:
    OpenAlex may keep a preprint and its journal version as two works, and two such keys would split
-   the group the confirmed `doi:` key joins and the work's
-   `openalex.org/W{n}` page as a link.
+   the group the confirmed `doi:` key joins. Every card gets the work's `openalex.org/W{n}` page as a
+   link.
 3. Facts: `authors` (the first 10 authors in the work's order, joined with `, `, at most 512
    bytes), `author_count` (all of them), `venue` (the source of its primary location), `year`,
    `cited_by` (citation count), `work_type` (OpenAlex's type, such as `article` or `book-chapter`),
