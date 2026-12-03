@@ -1820,7 +1820,7 @@ mod tests {
     }
 
     /// A catalogue off at a daemon's start waits for nothing: the wait its row kept goes, so it
-    /// doesn't count the time off when it is on again.
+    /// doesn't count the time off when it is on again, and its turn wait ends.
     #[sqlx::test(migrations = "../../migrations")]
     async fn a_catalogue_off_at_a_start_ends_its_wait(pool: PgPool) {
         let waited = Waited {
@@ -1828,10 +1828,14 @@ mod tests {
         };
         store::ensure_state(&pool, Catalogue::Osm).await.unwrap();
         waited.note(&pool, Some("disk")).await.unwrap();
+        let why = format!("wikidata's full import is under way and has not finished; {TURN}");
+        set_waiting(&pool, Catalogue::Osm, &why).await.unwrap();
         let mut off = crate::catalogue::CataloguesConfig::default();
         off.osm.enabled = false;
         store::sync_switches(&pool, &off).await.unwrap();
         assert_eq!(waited.failed(&pool).await, None);
+        let state = store::state(&pool, Catalogue::Osm).await.unwrap().unwrap();
+        assert_eq!(state.waiting, None);
     }
 
     /// The waits the runner and the importers write are told apart by their words.

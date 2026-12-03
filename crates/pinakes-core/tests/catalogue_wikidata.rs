@@ -1256,6 +1256,45 @@ async fn a_read_cut_off_between_runs_resumes_at_its_last_batch(pool: PgPool) {
     assert!(rows["Q42"].labels.contains(&"science-fiction".to_owned()));
 }
 
+/// A local dump (`catalogue import --from`) whose file name names no day is taken as written a
+/// week before the file was last changed (the dumps are weekly): the cards are as current as that,
+/// and the updates read the changes from then on. Nothing is downloaded.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_local_dump_with_no_day_in_its_name_dates_from_a_week_before_its_file(pool: PgPool) {
+    let m = mock();
+    let base = serve(m.clone()).await;
+    let (ctx, _dir) = context(&pool, None);
+    let local = tempfile::tempdir().unwrap();
+    let path = local.path().join("dump.json.bz2");
+    std::fs::write(&path, fixture()).unwrap();
+    let changed = chrono::DateTime::parse_from_rfc3339("2026-11-20T12:30:00Z").unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&path)
+        .unwrap()
+        .set_modified(changed.into())
+        .unwrap();
+    let mut w = Wikidata::new();
+    w.endpoints = importer(&base).endpoints.clone();
+    w.threads = (3, 2);
+    w.from = Some(pinakes_core::catalogue::wikidata::From::File(path));
+    let Once::Finished(state) = once(Arc::new(w), &ctx, Run::Import).await.unwrap() else {
+        panic!()
+    };
+    assert_eq!(state.upstream_version.as_deref(), Some("20261113"));
+    assert_eq!(
+        state.upstream_at.unwrap().to_rfc3339(),
+        "2026-11-13T12:30:00+00:00"
+    );
+    assert_eq!(
+        state.position,
+        Some(json!({"time": "2026-11-13T12:30:00Z", "import": true, "limit": null}))
+    );
+    assert!(m.ranges.lock().unwrap().is_empty());
+    let ids: std::collections::BTreeSet<String> = rows(&pool).await.into_keys().collect();
+    assert_eq!(ids, kept_ids());
+}
+
 /// A dump that fails its checksum is not read again from the cursor: its files go, and the next
 /// run downloads the newest dump again.
 #[sqlx::test(migrations = "../../migrations")]

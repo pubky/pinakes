@@ -43,6 +43,12 @@ use std::{
 
 /// Cards per write.
 const BATCH: usize = 1000;
+/// Cards per write of the first pass: [`BATCH`], and fewer in tests, so a small extract's pass
+/// writes and saves its cursor before its end.
+#[cfg(not(test))]
+const PASS_BATCH: usize = BATCH;
+#[cfg(test)]
+const PASS_BATCH: usize = 3;
 /// The dense node index's size on disk at the planet's node IDs (about 14 billion in 2026): what
 /// the disk checks ask for.
 const DENSE_INDEX: u64 = 115_000_000_000;
@@ -583,7 +589,7 @@ fn first_pass(
             std::io::Write::write_all(&mut pending, &line)?;
             pending_len += line.len() as u64;
         }
-        if cards.len() >= BATCH {
+        if cards.len() >= PASS_BATCH {
             let length = index.sync()?;
             nodes::check_room(&dir.join("nodes.idx"), room, &free)?;
             std::io::Write::flush(&mut pending)?;

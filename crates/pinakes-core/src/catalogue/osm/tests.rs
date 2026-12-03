@@ -22,6 +22,16 @@ async fn step(
     files: Vec<PathBuf>,
     dense: bool,
 ) -> runner::Next {
+    try_step(pool, dir, run, files, dense).await.unwrap()
+}
+/// [`step`], the run's error kept.
+async fn try_step(
+    pool: &PgPool,
+    dir: &Path,
+    run: Run,
+    files: Vec<PathBuf>,
+    dense: bool,
+) -> Result<runner::Next> {
     let cfg = (*config(dir)).clone();
     let importer = OsmImporter {
         input: Input::Files(files),
@@ -34,7 +44,7 @@ async fn step(
     };
     let mut ctx = Context::new(pool.clone(), Arc::new(cfg));
     ctx.free_disk = Arc::new(|_| Ok(u64::MAX));
-    runner::step(&importer, &ctx).await.unwrap()
+    runner::step(&importer, &ctx).await
 }
 async fn hashes(pool: &PgPool) -> std::collections::BTreeMap<String, Vec<u8>> {
     sqlx::query_as::<_, (String, Vec<u8>)>(
@@ -1724,6 +1734,129 @@ async fn a_way_newly_kept_without_its_nodes_has_no_geometry(pool: PgPool) {
     .await
     .unwrap();
     assert_eq!((point, bbox), (false, false));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// A relation an update reads gets its geometry from its members: its box holds the ways the
+/// file draws, the stored ways it does not and the nodes it places; its point is its label
+/// node, else the box's centre.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_relation_in_a_change_file_gets_its_members_geometry(pool: PgPool) {
+    let dir = tempfile_dir();
+    let pbf = dir.join("region.osm.pbf");
+    std::fs::write(&pbf, region()).unwrap();
+    step(&pool, &dir, Run::Import, vec![pbf], false).await;
+    // Way 41 is drawn in the file; way 10 only stored (its box 9.5,47.1 to 9.501,47.101).
+    let edits = r#"<osmChange version="0.6"><create>
+<node id="42" version="1" lat="47.15" lon="9.55"/>
+<node id="43" version="1" lat="47.16" lon="9.55"/>
+<node id="44" version="1" lat="47.16" lon="9.56"/>
+<node id="45" version="1" lat="47.155" lon="9.555"/>
+<way id="41" version="1"><nd ref="42"/><nd ref="43"/><nd ref="44"/><nd ref="42"/><tag k="barrier" v="fence"/></way>
+<relation id="40" version="1"><member type="way" ref="41" role="outer"/><member type="way" ref="10" role="outer"/><member type="node" ref="45" role="label"/><tag k="type" v="multipolygon"/><tag k="leisure" v="park"/><tag k="name" v="Seepark"/></relation>
+<relation id="50" version="1"><member type="way" ref="41" role="outer"/><member type="way" ref="10" role="outer"/><tag k="type" v="multipolygon"/><tag k="leisure" v="park"/><tag k="name" v="Rosenpark"/></relation>
+</create></osmChange>"#;
+    let changes = dir.join("8.osc.gz");
+    std::fs::write(&changes, gz(edits)).unwrap();
+    step(&pool, &dir, Run::Update, vec![changes], false).await;
+    let geometry = |id: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let (lat, lon, bbox): (f64, f64, Value) = sqlx::query_as(
+                "SELECT ST_Y(point),ST_X(point),details->'bbox' FROM catalogue_card WHERE source_id=$1",
+            )
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            (lat, lon, serde_json::from_value::<[f64; 4]>(bbox).unwrap())
+        }
+    };
+    let near = |a: f64, b: f64| (a - b).abs() < 1e-6;
+    for (id, (lat, lon)) in [
+        ("relation/40", (47.155, 9.555)),
+        ("relation/50", (47.13, 9.53)),
+    ] {
+        let (got_lat, got_lon, bbox) = geometry(id).await;
+        assert!(
+            near(got_lat, lat) && near(got_lon, lon),
+            "{id}: {got_lat} {got_lon}"
+        );
+        assert!(
+            bbox.iter()
+                .zip([9.5, 47.1, 9.56, 47.16])
+                .all(|(a, b)| near(*a, b)),
+            "{id}: {bbox:?}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// The first pass writes its cards a batch at a time, each with the cursor after it: an import
+/// cut off after a batch resumes from that cursor, reading neither the blocks before it again
+/// nor losing the nodes they indexed.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_import_cut_off_after_a_batch_resumes_after_it(pool: PgPool) {
+    let dir = tempfile_dir();
+    let pbf = dir.join("region.osm.pbf");
+    std::fs::write(&pbf, region()).unwrap();
+    // The way's write fails: the run stops after the batch of the first two blocks' nodes.
+    sqlx::query("CREATE FUNCTION refuse_way() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.source_id='way/10' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TRIGGER refuse_way BEFORE INSERT ON catalogue_card FOR EACH ROW EXECUTE FUNCTION refuse_way()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cut = try_step(&pool, &dir, Run::Import, vec![pbf.clone()], false).await;
+    assert!(cut.is_err(), "{cut:?}");
+    sqlx::query("DROP TRIGGER refuse_way ON catalogue_card")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let ids: Vec<String> = hashes(&pool).await.into_keys().collect();
+    assert_eq!(ids, ["node/1", "node/2", "node/8", "node/9"]);
+    let state = store::state(&pool, Catalogue::Osm).await.unwrap().unwrap();
+    let cursor = state.cursor.unwrap();
+    assert_eq!(
+        (&cursor["stage"], &cursor["blob"]),
+        (&json!("pass1"), &json!(2))
+    );
+    // A card the resumed run would write again if it read the first blocks again.
+    sqlx::query("UPDATE catalogue_card SET name='Engel (before the cut)',content_hash=decode(repeat('00',32),'hex') WHERE source_id='node/1'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        step(&pool, &dir, Run::Import, vec![pbf], false).await,
+        runner::Next::Again
+    );
+    let ids: Vec<String> = hashes(&pool).await.into_keys().collect();
+    assert_eq!(
+        ids,
+        [
+            "node/1",
+            "node/2",
+            "node/8",
+            "node/9",
+            "relation/20",
+            "way/10"
+        ]
+    );
+    assert_eq!(
+        name(&pool, "node/1").await.as_deref(),
+        Some("Engel (before the cut)")
+    );
+    let (lat,): (f64,) =
+        sqlx::query_as("SELECT ST_Y(point) FROM catalogue_card WHERE source_id='way/10'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(
+        (lat - 47.1005).abs() < 1e-6,
+        "the way's geometry uses nodes indexed before the cut"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 

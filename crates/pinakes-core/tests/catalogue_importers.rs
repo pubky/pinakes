@@ -743,6 +743,81 @@ async fn a_podcast_index_update_that_removes_too_much_is_refused_once(pool: PgPo
     );
 }
 
+/// An archive whose database says it is 13 GiB (a base-256 size field), past the database's cap;
+/// it holds one byte.
+fn oversized_podcast_archive() -> Vec<u8> {
+    let mut archive = tar(&[("./podcastindex_feeds.db", &b"x"[..])]);
+    let header = &mut archive[..512];
+    header[124..136].fill(0);
+    header[124] = 0x80;
+    header[128..136].copy_from_slice(&(13u64 << 30).to_be_bytes());
+    header[148..156].copy_from_slice(b"        ");
+    let sum: u64 = header.iter().map(|b| u64::from(*b)).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    gzip(&archive)
+}
+
+/// A Podcast Index database that can't be read as it is (a file that is no SQLite database, an
+/// archive without the database, a database over the cap) is refused: the unpacked file is
+/// removed, no card is removed, the version is kept as refused, and the task's next update does
+/// not download it again.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_broken_podcast_index_database_is_removed_and_refused(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), |_| {});
+    let files = Files::default();
+    let path = "/podcastindex_feeds.db.tgz";
+    let db = fixture("podcastindex", "podcastindex_feeds.db");
+    files.put(path, podcast_archive(&db), "p1");
+    let base = files.serve().await;
+    let input = Input::Url(url::Url::parse(&format!("{base}{path}")).unwrap());
+    let importer = Arc::new(
+        podcastindex::PodcastIndex::new(input, "test@example.org")
+            .unwrap()
+            .configured(&ctx.config),
+    );
+    run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "podcastindex", None).await, 11);
+    age(&pool, Catalogue::Podcastindex).await;
+    let work = ctx.config.catalogues.work_dir(Catalogue::Podcastindex);
+    for (etag, archive, class) in [
+        ("b1", podcast_archive(b"no database here"), "database"),
+        ("b2", gzip(&tar(&[("./other.db", &db[..])])), "archive"),
+        ("b3", oversized_podcast_archive(), "size"),
+    ] {
+        files.put(path, archive, etag);
+        let failed = run::run_once(importer.clone(), &ctx, Run::Update, |_| {})
+            .await
+            .unwrap_err();
+        assert!(
+            failed
+                .to_string()
+                .contains(&format!(": {class} (database #")),
+            "{etag}: {failed}"
+        );
+        assert!(
+            !work.join("podcastindex_feeds.db").exists()
+                && !work.join("podcastindex_feeds.db.version").exists(),
+            "{etag}: the database is removed"
+        );
+        assert_eq!(count(&pool, "podcastindex", None).await, 11, "{etag}");
+        let state = state_of(&pool, Catalogue::Podcastindex).await;
+        assert_eq!(state.run, None, "{etag}");
+        assert_eq!(
+            state.position.unwrap()["refused"],
+            format!("\"{etag}\""),
+            "{etag}"
+        );
+        // The task's next update ends at once, downloading nothing.
+        let gets = files.gets(path);
+        let again = run::step(&*importer, &ctx).await.unwrap_err();
+        assert!(again.is::<run::StillRefused>(), "{etag}: {again}");
+        assert_eq!(files.gets(path), gets, "{etag}");
+    }
+}
+
 /// An update's refused cards (a record that makes no card the table takes) and unchanged cards
 /// are counted as a full import counts them (`pinakes_catalogue_cards_total`); a refused card's
 /// stored copy stays.
@@ -1804,6 +1879,36 @@ async fn tranco_counts_its_sites_when_a_list_loads(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(shown().await, "4 sites, 4 read)");
+}
+
+/// Dropping the Tranco catalogue (`pinakesd catalogue drop tranco`) takes its list with its
+/// cards and its state row: no site is left to read.
+#[sqlx::test(migrations = "../../migrations")]
+async fn dropping_tranco_removes_its_sites_with_its_cards(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), without_large);
+    let list = dir.path().join("list.csv");
+    std::fs::write(&list, "1,a.example\n2,b.example\n").unwrap();
+    let sites = Sites::default();
+    for host in ["a", "b"] {
+        sites.page(&format!("https://{host}.example/"), host);
+    }
+    let importer = Arc::new(tranco_over(&list, &sites, &[]));
+    run::run_once(importer, &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&pool).await.len(), 2);
+    assert_eq!(count(&pool, "tranco", None).await, 2);
+    let dropped = store::drop_catalogue(&pool, Catalogue::Tranco, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(dropped, 2);
+    assert!(outcomes(&pool).await.is_empty());
+    assert_eq!(count(&pool, "tranco", None).await, 0);
+    assert!(store::state(&pool, Catalogue::Tranco)
+        .await
+        .unwrap()
+        .is_none());
 }
 
 /// A card stays through two transient failures in a row (no answer, a server error) and goes
