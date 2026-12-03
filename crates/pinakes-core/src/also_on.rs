@@ -820,7 +820,7 @@ pub fn valid_key(key: &str) -> bool {
 /// A derived link as stored: its resource ID, its normalised URI and the link.
 type CheckedLink = (String, String, Link);
 /// A fact's name and value as stored.
-fn valid_fact(f: &Fact) -> bool {
+pub(crate) fn valid_fact(f: &Fact) -> bool {
     let name = f.name.as_bytes();
     (1..=32).contains(&name.len())
         && name[0].is_ascii_lowercase()
