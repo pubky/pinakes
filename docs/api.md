@@ -938,9 +938,9 @@ live and checks its card's type, so an example whose page has gone stale fails t
 | `POST /v1/resolve {"uri":"https://www.openstreetmap.org/?mlat=46.0037&mlon=8.9511#map=16/46.0037/8.9511"}` | Place |
 | `POST /v1/resolve {"uri":"geo:47.3769,8.5417"}` | Place |
 | `POST /v1/resolve {"uri":"https://en.wikipedia.org/wiki/Bitcoin"}` | Article |
-| `POST /v1/resolve {"uri":"https://en.wikipedia.org/wiki/Lugano"}` | Article |
-| `POST /v1/resolve {"uri":"https://en.wikipedia.org/wiki/Immanuel_Kant"}` | Article |
-| `POST /v1/resolve {"uri":"https://de.wikipedia.org/wiki/Immanuel_Kant"}` | Article |
+| `POST /v1/resolve {"uri":"https://en.wikipedia.org/wiki/Lugano"}` | AdministrativeArea |
+| `POST /v1/resolve {"uri":"https://en.wikipedia.org/wiki/Immanuel_Kant"}` | Person |
+| `POST /v1/resolve {"uri":"https://de.wikipedia.org/wiki/Immanuel_Kant"}` | Person |
 | `POST /v1/resolve {"uri":"https://www.wikidata.org/wiki/Q90"}` | Place |
 | `POST /v1/resolve {"uri":"https://n26.com/"}` | FAQPage |
 | `POST /v1/resolve {"uri":"https://pubky.org/"}` | CreativeWork |
@@ -2844,6 +2844,35 @@ An article's card comes from its Wikipedia's REST summary: `Article`, the title,
 paragraph up to 600 characters, the thumbnail, and `site` `Wikipedia ({lang})`. So a long
 article whose page exceeds the page cap still gets a card. A page the summary does not cover (a
 special page) is read as a web page.
+
+The Wikidata item the summary names (Wikidata is CC0: no credit) adds, read with the card:
+
+- the type: the item's first class (`P31`) in the Wikidata catalogue's table
+  ([type](sources/wikidata_catalogue.md#type): `Person`, `EventSeries` for a recurring event such
+  as a yearly race, `SportsEvent`, `City`, `Organization`, `Movie`, `Book`, …), else `Place` for
+  an item with a coordinate, else the card stays an `Article`;
+- `point`: the item's coordinate (`P625`, on Earth), so the card is on the map;
+- `facts` by the card's kind, items given by their English label, several values joined with
+  `"; "`, dates as `1962`, `1962-05` or `1962-05-03` by the date's precision:
+
+| Kind | Facts |
+| --- | --- |
+| Person | `born` (`P569`), `died` (`P570`), `birthplace` (`P19`), `occupation` (`P106`, up to 3) |
+| Event or event series | `started` (`P580`, else when it was first held, `P571`), `date` (`P585`), `country` (`P17`), `location` (`P276`, else `P131`), `organizer` (`P664`), `sport` (`P641`, up to 3) |
+| Place | `country` (`P17`), `located_in` (`P131`) |
+| Organization | `founded` (`P571`), `country` (`P17`), `headquarters` (`P159`) |
+| Creative work | `published` (`P577`), `creator` (`P50` author, else `P57` director, `P175` performer, `P86` composer, `P170` creator, `P178` developer, up to 3), `genre` (`P136`, up to 3) |
+
+The item is read with the request the [`wikipedia`](sources/wikipedia.md) source makes, so the
+two share one answer, and its facts' labels in one more request, within
+`limits.music_enrichment_timeout_ms` (and within the card's own read). When Wikidata is busy or
+slow, the card keeps the type, point and facts its stored card took from the item (a card read for
+the first time is the summary's `Article`; when only the labels failed, it has the type and the
+dates) and is read again after `limits.music_enrichment_retry_secs`, then less and less often. The
+item's Wikidata page and its official website are in the card's Also on, from the `wikipedia`
+source. An article's hub keys are its own item's, so an article typed as an event or event series
+still joins its other editions ([groups](#groups)). Such an article has no date of its own: it is
+a search unit as any article is, and a search bounded by dates or sorted by `start` leaves it out.
 
 A MusicBrainz page's card ([its spellings](#aliases)) comes from MusicBrainz's web service (the
 entity it names), not from the page. When that answer is over `limits.hub_body_bytes` (8 MiB by
