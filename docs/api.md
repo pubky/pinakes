@@ -2860,10 +2860,14 @@ The Wikidata item the summary names (Wikidata is CC0: no credit) adds, read with
 
 The item is read with the request the [`wikipedia`](sources/wikipedia.md) source makes, so the
 two share one answer, and its facts' labels in one more request, within
-`limits.music_enrichment_timeout_ms`. When Wikidata is busy or slow, the card is the summary's
-`Article` (with the type and dates, without the labels, when only the labels failed) and is read
-again after `limits.music_enrichment_retry_secs`. The item's Wikidata page and its official
-website are in the card's Also on, from the `wikipedia` source.
+`limits.music_enrichment_timeout_ms` (and within the card's own read). When Wikidata is busy or
+slow, the card keeps the type, point and facts its stored card took from the item (a card read for
+the first time is the summary's `Article`; when only the labels failed, it has the type and the
+dates) and is read again after `limits.music_enrichment_retry_secs`, then less and less often. The
+item's Wikidata page and its official website are in the card's Also on, from the `wikipedia`
+source. An article's hub keys are its own item's, so an article typed as an event or event series
+still joins its other editions ([groups](#groups)). Such an article has no date of its own: it is
+a search unit as any article is, and a search bounded by dates or sorted by `start` leaves it out.
 
 A MusicBrainz page's card ([its spellings](#aliases)) comes from MusicBrainz's web service (the
 entity it names), not from the page. When that answer is over `limits.hub_body_bytes` (8 MiB by

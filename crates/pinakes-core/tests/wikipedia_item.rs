@@ -1,7 +1,8 @@
 //! A Wikipedia article's card takes its type, point and facts from the Wikidata item its summary
 //! names, through the web resolver, against recorded answers (`tests/fixtures/hubs`, see its
 //! provenance.json): one item read and one labels read per card, and a Wikidata that fails or
-//! does not answer in time leaves the summary's `Article` and an early read again.
+//! does not answer in time leaves the summary's `Article`, marked to keep what the stored card
+//! took from its item, and an early read again.
 use pinakes_core::{
     config::ResolverConfig,
     model::ResourceMeta,
@@ -184,7 +185,7 @@ async fn an_article_card_takes_its_items_type_and_facts() {
     );
     // A series has no date of its own.
     assert!(doc.start.is_none() && doc.end.is_none());
-    assert!(doc.refresh_by.is_none());
+    assert!(doc.refresh_by.is_none() && !doc.unread_item);
     assert_eq!(t.to("www.wikidata.org", "props=claims"), 1);
     assert_eq!(t.to("www.wikidata.org", "props=labels"), 1);
 }
@@ -205,6 +206,8 @@ async fn a_failed_item_read_leaves_the_summarys_card() {
     assert_eq!(doc.type_name, "Article");
     assert_eq!(doc.name.as_deref(), Some("24 Hours of Daytona"));
     assert_eq!(attribute(&doc, "started"), None);
+    // The stored card keeps what it took from the item (`ResourceMeta::keep_enriched`).
+    assert!(doc.unread_item);
     let early = doc.refresh_by.expect("an early read again");
     assert!(early <= chrono::Utc::now() + chrono::Duration::seconds(3600));
     assert_eq!(t.to("www.wikidata.org", "props=labels"), 0);
@@ -220,7 +223,7 @@ async fn a_failed_item_read_leaves_the_summarys_card() {
     assert_eq!(doc.type_name, "EventSeries");
     assert_eq!(attribute(&doc, "started"), Some("1962"));
     assert_eq!(attribute(&doc, "country"), None);
-    assert!(doc.refresh_by.is_some());
+    assert!(doc.refresh_by.is_some() && doc.unread_item);
     assert_eq!(t.to("www.wikidata.org", "props=labels"), 1);
 
     let (doc, t) = card(
@@ -232,7 +235,7 @@ async fn a_failed_item_read_leaves_the_summarys_card() {
     )
     .await;
     assert_eq!(doc.type_name, "Article");
-    assert!(doc.refresh_by.is_none());
+    assert!(doc.refresh_by.is_none() && !doc.unread_item);
     assert_eq!(t.to("www.wikidata.org", ""), 0);
 }
 
@@ -251,5 +254,5 @@ async fn a_silent_wikidata_holds_the_card_no_longer_than_its_budget() {
     .await;
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(doc.type_name, "Article");
-    assert!(doc.refresh_by.is_some());
+    assert!(doc.refresh_by.is_some() && doc.unread_item);
 }

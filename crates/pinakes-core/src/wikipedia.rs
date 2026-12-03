@@ -974,6 +974,63 @@ mod tests {
         assert_eq!(track.attributes["language"], "en");
     }
 
+    /// A reading that did not read the item (`unread_item`) keeps the type, point and facts the
+    /// stored card took from it, and is read again less and less often; one whose labels alone
+    /// failed keeps its own type and dates and takes the stored facts that name items. A stored
+    /// card of another article gives nothing.
+    #[test]
+    fn a_reading_without_the_item_keeps_the_stored_cards() {
+        let stored = card_of(
+            "enwiki-summary-daytona-international-speedway.json",
+            "wd-daytona-speedway.json",
+            "wd-labels-daytona-speedway.json",
+        );
+        let v = fixture("enwiki-summary-daytona-international-speedway.json");
+        let uri = "https://en.wikipedia.org/wiki/Daytona_International_Speedway";
+        let summary = summary_card(uri, &parse(uri).unwrap(), &v, 3600).unwrap();
+        let mut unread = summary.clone();
+        unread.unread_item = true;
+        let soon = chrono::Utc::now() + chrono::Duration::seconds(60);
+        unread.refresh_by = Some(soon);
+        let mut older = stored.clone();
+        older.fetched_at -= 3 * 3600 * 1000;
+        unread.keep_enriched(&older);
+        assert_eq!(unread.type_name, "Place");
+        assert_eq!(
+            serde_json::to_value(&unread.location).unwrap(),
+            serde_json::to_value(&stored.location).unwrap()
+        );
+        assert!(unread.location.is_some());
+        assert_eq!(facts_of(&unread), facts_of(&stored));
+        assert!(!unread.unread_item);
+        // Twice as long as since the stored reading.
+        assert!(unread.refresh_by.unwrap() >= soon + chrono::Duration::hours(5));
+
+        let race = card_of(
+            "enwiki-summary-24-hours-of-daytona.json",
+            "wd-daytona.json",
+            "wd-labels-daytona.json",
+        );
+        let mut labels_failed = race.clone();
+        labels_failed
+            .attributes
+            .retain(|k, _| k != "country" && k != "sport");
+        labels_failed
+            .attributes
+            .insert("started".into(), "1963".into());
+        labels_failed.unread_item = true;
+        labels_failed.keep_enriched(&race);
+        assert_eq!(labels_failed.attributes["started"], "1963");
+        assert_eq!(labels_failed.attributes["country"], "United States");
+        assert_eq!(labels_failed.type_name, "EventSeries");
+
+        let mut other = summary;
+        other.unread_item = true;
+        other.keep_enriched(&race);
+        assert_eq!(other.type_name, "Article");
+        assert_eq!(card_facts(&other), None);
+    }
+
     /// An item with no class in the table and no point leaves the `Article` with no facts; so
     /// does a card of another source with the same attributes.
     #[test]

@@ -102,10 +102,14 @@ fn evidence(row: &Value) -> Vec<String> {
         return vec![];
     }
     // Events group only with events: an event page's hub keys name what it is about (a concert's
-    // performer, `mb:artist:…`), never another copy of the event, so they are no evidence.
-    let event = row["type_path"]
-        .as_array()
-        .is_some_and(|path| path.iter().any(|t| t == "Event"));
+    // performer, `mb:artist:…`), never another copy of the event, so they are no evidence. A
+    // Wikipedia article's hub keys are its own item's (the Q-id its Wikipedia names, or a hub's
+    // link to it as the item's article), so an article about an event or an event series (typed
+    // so by its item, `wikipedia::apply_item`) joins its other editions as any article does.
+    let event = row["source"] != "wikipedia"
+        && row["type_path"]
+            .as_array()
+            .is_some_and(|path| path.iter().any(|t| t == "Event"));
     for key in row["hub_keys"]
         .as_array()
         .into_iter()

@@ -174,15 +174,18 @@ impl WebResolver {
         }
     }
     /// A Wikipedia article's card from its REST summary, with what the Wikidata item the summary
-    /// names adds (`wikipedia::apply_item`), read within `limits.music_enrichment_timeout_ms`. An
-    /// item read that fails or runs out of time leaves the summary's card (an `Article`) and reads
-    /// the card again early (`limits.music_enrichment_retry_secs`). `None` falls back to the page
-    /// (a missing article, a page outside the article namespace, a failed request).
+    /// names adds (`wikipedia::apply_item`), read within `limits.music_enrichment_timeout_ms` and
+    /// the card's own read (`RESOLVE_TIMEOUT`). An item read that fails or runs out of time leaves
+    /// the summary's card, which keeps what the stored card took from the item
+    /// (`ResourceMeta::unread_item`), and reads the card again early
+    /// (`limits.music_enrichment_retry_secs`, then less and less often). `None` falls back to the
+    /// page (a missing article, a page outside the article namespace, a failed request).
     async fn wikipedia_card(
         &self,
         uri: &str,
         article: &crate::wikipedia::Article,
     ) -> Option<ResourceMeta> {
+        let started = tokio::time::Instant::now();
         let options = super::egress::FetchOptions::json();
         let fetched = match self
             .egress
@@ -202,9 +205,12 @@ impl WebResolver {
         let v: Value = serde_json::from_slice(&fetched.body).ok()?;
         let mut doc = crate::wikipedia::summary_card(uri, article, &v, self.config.ttl_secs)?;
         if let Some(qid) = crate::wikipedia::summary_item(&v) {
-            let budget = Duration::from_millis(self.config.music_enrichment_timeout_ms);
+            let deadline = (tokio::time::Instant::now()
+                + Duration::from_millis(self.config.music_enrichment_timeout_ms))
+            .min(started + super::RESOLVE_TIMEOUT.saturating_sub(Duration::from_secs(2)));
             let read =
-                tokio::time::timeout(budget, crate::wikipedia::read_item(&self.egress, &qid)).await;
+                tokio::time::timeout_at(deadline, crate::wikipedia::read_item(&self.egress, &qid))
+                    .await;
             let complete = match &read {
                 Ok(Ok(Some(item))) => {
                     crate::wikipedia::apply_item(&mut doc, item);
@@ -224,6 +230,7 @@ impl WebResolver {
                 }
             };
             if !complete {
+                doc.unread_item = true;
                 let at = chrono::Utc::now()
                     + chrono::Duration::seconds(
                         self.config.music_enrichment_retry_secs.min(i64::MAX as u64) as i64,

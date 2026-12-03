@@ -1286,6 +1286,50 @@ async fn together(pool: &PgPool, a: &str, b: &str) -> bool {
         .unwrap()
 }
 
+/// A Wikipedia article typed as an event series by its item is a search unit without a date and
+/// keeps its item's key as evidence, so two editions join as any two articles do; an undated
+/// event page is no unit, and an event page's hub keys stay no evidence.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_article_about_an_event_joins_its_other_edition(pool: PgPool) {
+    let mut ids = vec![];
+    for (uri, source) in [
+        (
+            "https://en.wikipedia.org/wiki/24_Hours_of_Daytona",
+            "wikipedia",
+        ),
+        (
+            "https://de.wikipedia.org/wiki/24-Stunden-Rennen_von_Daytona",
+            "wikipedia",
+        ),
+        ("https://events.example.org/daytona-2027", "web"),
+    ] {
+        let id = store::ensure_resource(&pool, uri).await.unwrap();
+        let mut d = ResourceMeta::new(uri, source, 86400);
+        d.name = Some("24 Hours of Daytona".into());
+        d.set_type("EventSeries");
+        store_document(&pool, &id, &d).await;
+        sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) VALUES($1,'wikidata:Q216330','test','test',now()+interval '1 day')")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        ids.push(id);
+    }
+    // Each article is a unit of its own though it has no date; the undated event page is none.
+    let units: Vec<String> =
+        sqlx::query_scalar("SELECT id FROM search_unit WHERE id=ANY($1) ORDER BY id")
+            .bind(&ids)
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    let mut articles = ids[..2].to_vec();
+    articles.sort();
+    assert_eq!(units, articles);
+    common::regroup_all(&pool, &groups::GroupConfig::default()).await;
+    assert!(common::one_group(&pool, &[&ids[0], &ids[1]]).await);
+    assert!(!together(&pool, &ids[0], &ids[2]).await);
+}
+
 /// `common::drain_groups` runs a grouping again that a drain leaves deferred, whether it was
 /// parked on an error (`group_failed`, a minute on) or on a busy writer (`lock_busy`, seconds on).
 #[sqlx::test(migrations = "../../migrations")]
