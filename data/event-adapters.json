@@ -1,6 +1,7 @@
 [
   {
     "id": "einundzwanzig",
+    "site": "EINUNDZWANZIG Portal",
     "domains": [
       "portal.einundzwanzig.space"
     ],
@@ -21,6 +22,7 @@
   },
   {
     "id": "btcmap",
+    "site": "BTC Map",
     "domains": [
       "api.btcmap.org"
     ],
@@ -68,6 +70,7 @@
   },
   {
     "id": "google_ics",
+    "site": "Google Calendar",
     "domains": [
       "calendar.google.com"
     ],
@@ -88,6 +91,7 @@
   },
   {
     "id": "icloud",
+    "site": "iCloud",
     "domains": [
       "icloud.com"
     ],
@@ -108,6 +112,7 @@
   },
   {
     "id": "outlook",
+    "site": "Outlook",
     "domains": [
       "outlook.office365.com",
       "outlook.live.com"
@@ -152,6 +157,7 @@
   },
   {
     "id": "proton",
+    "site": "Proton Calendar",
     "domains": [
       "calendar.proton.me"
     ],
@@ -186,6 +192,7 @@
   },
   {
     "id": "luma",
+    "site": "Luma",
     "domains": [
       "luma.com",
       "lu.ma"
@@ -208,6 +215,7 @@
   },
   {
     "id": "meetup",
+    "site": "Meetup",
     "domains": [
       "meetup.com"
     ],

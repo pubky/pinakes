@@ -93,6 +93,11 @@ pub struct Options {
 #[serde(deny_unknown_fields)]
 pub struct Definition {
     pub id: String,
+    /// The platform's own name, as its cards show it in `site` (`Google Calendar`), for a
+    /// platform of one service whose reads give no page name of their own (a calendar feed, an
+    /// API): `lookups::source_site`.
+    #[serde(default)]
+    pub site: Option<String>,
     pub domains: Vec<String>,
     pub paths: Vec<String>,
     pub parser: String,

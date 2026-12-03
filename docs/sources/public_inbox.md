@@ -92,7 +92,7 @@ The answers mean:
 
 ## Card
 
-The card is an `EmailMessage`, named by its subject. `site` is the archive's host.
+The card is an `EmailMessage`, named by its subject. `site` is the archive's host without `www.`.
 
 `description` is the opening words of the message's own text, at most 200 characters. Pinakes
 leaves out:

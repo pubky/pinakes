@@ -128,7 +128,7 @@ description).
 
 ### Rule-change releases
 
-A release is a `Report` named "Release No. {release}", with `site` "www.sec.gov".
+A release is a `Report` named "Release No. {release}", with `site` "SEC.gov".
 
 ### Facts
 

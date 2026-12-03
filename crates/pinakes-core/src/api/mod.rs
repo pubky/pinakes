@@ -739,8 +739,9 @@ pub struct HostFacet {
     /// The host as `host` takes it: exactly as the links' URLs name it (`www.youtube.com` and
     /// `youtube.com` are two hosts).
     pub host: String,
-    /// The service's name as its cards show it in `site` (`YouTube`, `Wikipedia (en)`), else
-    /// the host. Plain text.
+    /// The service's name as its cards show it in `site` (`YouTube`, `Wikipedia (en)`, `X`): the
+    /// service its links are on, else the source that reads them, else the site name their pages
+    /// give most often, else the host without `www.`. One per host. Plain text.
     pub site: String,
     pub count: i64,
 }
@@ -3402,7 +3403,8 @@ fn related_because(sql: &mut QueryBuilder<'_, Postgres>, item: &str, n: &str, au
 /// The version of a search page's shape, in its ETag: a page cached under another version is
 /// never answered 304. Move it when a search row gains or loses a field, a field reads otherwise
 /// for stored rows, or the same query finds other rows or the same rows in another order.
-pub const SEARCH_SHAPE: u32 = 13;
+/// 14: `site` and the host facet's `site` name the source, else the page, else the bare host.
+pub const SEARCH_SHAPE: u32 = 14;
 /// The most taggers a related row's `because` names.
 pub const BECAUSE_TAGGERS: usize = 3;
 
@@ -4562,12 +4564,13 @@ async fn search_in_turn(
         sql.push(",'host',");
         if asked.hosts {
             // One pass over the set: per host its count, a few of its links and the site name its
-            // documents give most often, for the service's name (`HostFacet::site`). A host that
+            // documents give most often that is not the host (ties by text, so the same set always
+            // gives the same name), for the service's name (`HostFacet::site`, `lookups::host_site`). A host that
             // `pubky://` objects use is a user's key, not a service; a value over the filter's 256
             // bytes, or one with a comma (which `host=` reads as two), could not be filtered by.
             sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,host) FROM (SELECT r.host,count(DISTINCT r.unit_id) AS count,(array_agg(DISTINCT r.uri ORDER BY r.uri))[1:")
                 .push_bind(FACET_SITE_SAMPLE)
-                .push("] AS uris,mode() WITHIN GROUP (ORDER BY nullif(nullif(r.doc->>'site',''),r.host)) AS site FROM ")
+                .push("] AS uris,(SELECT n.s FROM unnest(array_agg(CASE WHEN lower(btrim(r.doc->>'site')) NOT IN ('',r.host,regexp_replace(r.host,'^www\\.','')) THEN r.doc->>'site' END)) n(s) WHERE n.s IS NOT NULL GROUP BY n.s ORDER BY count(*) DESC,n.s COLLATE \"C\" LIMIT 1) AS site FROM ")
                 .push(counted)
                 .push(" r WHERE r.host IS NOT NULL AND r.host<>'' AND octet_length(r.host)<=256 AND strpos(r.host,',')=0 GROUP BY r.host HAVING bool_and(r.uri NOT LIKE 'pubky://%') ORDER BY count DESC,r.host LIMIT ")
                 .push_bind(FACET_LIST_CAP)
@@ -4693,13 +4696,14 @@ async fn search_in_turn(
                 v.into_iter()
                     .map(|v| {
                         let host = v["host"].as_str().unwrap_or_default();
-                        let uris = v["uris"].as_array().into_iter().flatten();
+                        let uris: Vec<&str> = v["uris"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .collect();
                         HostFacet {
-                            site: uris
-                                .filter_map(|uri| service_site(uri.as_str()?))
-                                .next()
-                                .or_else(|| present(v["site"].as_str()))
-                                .unwrap_or_else(|| host.into()),
+                            site: crate::lookups::host_site(host, &uris, v["site"].as_str()),
                             host: host.into(),
                             count: v["count"].as_i64().unwrap_or(0),
                         }
