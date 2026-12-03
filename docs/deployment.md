@@ -125,7 +125,7 @@ match `v*.*.*`. Rust is 1.100.0 in CI, in the image build and in `rust-toolchain
 
 | Job | What it does |
 | --- | --- |
-| `Full test gate and mock e2e` | Sets up a disposable PostgreSQL 16 cluster with PostGIS (`scripts/ci/setup-postgres`; it fails below PostGIS 3.4). Runs the workflow contracts (`scripts/ci/test_contracts.py`), then `scripts/ci/check`: actionlint, Hadolint, ShellCheck and a whitespace check of the change against `main`. Then runs `scripts/test` and `scripts/e2e --mock`. |
+| `Full test gate and mock e2e` | Sets up a disposable PostgreSQL 16 cluster with PostGIS (`scripts/ci/setup-postgres`; it fails below PostGIS 3.4). Runs the workflow contracts (`scripts/ci/test_contracts.py`), then `scripts/ci/check`: actionlint, Hadolint, ShellCheck, cargo-deny (the locked crates against [`deny.toml`](../deny.toml): RustSec advisories, yanked versions, licences and sources) and a whitespace check of the change against `main`. Then runs `scripts/test` and `scripts/e2e --mock`. |
 | `Build and smoke image (amd64)`, `(arm64)` | Builds the image natively on `ubuntu-24.04` and `ubuntu-24.04-arm` without logging in to a registry, and runs `scripts/ci/container-smoke` against a real database. |
 | `Publish platform (amd64)`, `(arm64)` | Tags only. Builds, pushes and smoke-tests one platform image ([publishing](#how-a-tag-is-published)). |
 | `Publish multiarch manifest` | Tags only. Combines the two tested platform images and sets the release tags. |

@@ -50,7 +50,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/ci-python"
           "$RUNNER_TEMP/ci-python/bin/pip" install -r scripts/ci/requirements.txt
           "$RUNNER_TEMP/ci-python/bin/python" scripts/ci/test_contracts.py
-      - name: Workflow, shell and Dockerfile lint
+      - name: Workflow, shell, Dockerfile and dependency checks
         env:
           # Pushes to main give the previous tip. PRs (whose merge commit sits on the current
           # main), tags (all-zero before) and new refs leave it to diff-check: origin/main.

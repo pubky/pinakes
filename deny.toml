@@ -1,0 +1,68 @@
+# cargo-deny's checks of the locked crate graph (every target), run by scripts/ci/check in the
+# required CI job. Each exception below names its crates and why it is allowed.
+
+[advisories]
+# A crate version with a RustSec advisory (a vulnerability, unsound code or an unmaintained
+# crate) fails the check, and so does a yanked version in Cargo.lock.
+yanked = "deny"
+ignore = [
+    # The Podcast Index reader's bundled SQLite (3.46.0) misreads a database opened beside a
+    # crafted `-wal` file. The reader opens, read only, either the one file it unpacks from the
+    # archive into the catalogue's own directory, where no other party writes, or a `.db` file the
+    # operator names. SQLite 3.54 comes with rusqlite 0.41 or later, which needs sqlx 0.9
+    # (crates/pinakes-core/Cargo.toml).
+    { id = "RUSTSEC-2026-0459", reason = "no third-party -wal file beside the database read; SQLite 3.54 needs sqlx 0.9" },
+    # quick-xml 0.37.5. RUSTSEC-2026-0194 (a tag's attributes checked for duplicates in quadratic
+    # time) reaches only the Flathub AppStream reader (catalogue/software.rs), a file from
+    # Flathub's own server: the page readers read attributes unchecked, and the OSM change reader
+    # stops at 64. RUSTSEC-2026-0195 (NsReader keeps every namespace declaration of a tag) reaches
+    # the feed reader (resolver/web.rs), bounded by the 1 MiB body cap. The releases without them
+    # read text and entity references as separate events, a change to all five XML readers.
+    { id = "RUSTSEC-2026-0194", reason = "reaches only Flathub's AppStream file; later releases change text reading" },
+    { id = "RUSTSEC-2026-0195", reason = "bounded by the 1 MiB body cap; later releases change text reading" },
+    # chrono and chrono-tz have no maintainer; no release replaces them, and sqlx's chrono types
+    # and the time-zone code use them throughout. Not a known vulnerability.
+    { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no replacement release; not a vulnerability" },
+    { id = "RUSTSEC-2026-0555", reason = "chrono-tz unmaintained, no replacement release; not a vulnerability" },
+]
+
+[licenses]
+# The licences today's tree needs, and no more: a crate whose licence expression these do not
+# satisfy fails until it is added here with a reason. Licences that only appear as one choice of
+# an OR expression already met by these (0BSD, Apache-2.0 WITH LLVM-exception, BSD-1-Clause,
+# BSD-2-Clause, BSL-1.0, GPL-2.0-only, LGPL-2.1-or-later, MIT-0, Unlicense, zlib-acknowledgement)
+# are not listed.
+allow = [
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+exceptions = [
+    # scraper's CSS selector parser and the crates it is built from: file-level copyleft on their
+    # own source files only.
+    { allow = ["MPL-2.0"], crate = "cssparser" },
+    { allow = ["MPL-2.0"], crate = "cssparser-macros" },
+    { allow = ["MPL-2.0"], crate = "dtoa-short" },
+    { allow = ["MPL-2.0"], crate = "selectors" },
+    # Mozilla's root certificate list as data (rustls' trust anchors).
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+    # The time-zone boundaries tzf-rs reads, built from OpenStreetMap data.
+    { allow = ["ODbL-1.0"], crate = "tzf-rel" },
+    # The bzip2 decoder the importers read compressed dumps with.
+    { allow = ["bzip2-1.0.6"], crate = "libbz2-rs-sys" },
+]
+
+[bans]
+# Several versions of one crate are reported, not refused: today's tree has many.
+multiple-versions = "warn"
+
+[sources]
+# crates.io only: another registry or a git dependency fails.
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

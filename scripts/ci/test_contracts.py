@@ -519,7 +519,7 @@ class SupplyChain(unittest.TestCase):
         # The exact pins move by hand, with what names their versions.
         ignored = {i['dependency-name']: i.get('update-types') for i in cargo['ignore']}
         self.assertEqual(ignored, {'pubky-social-specs': None, 'tzf-rs': None,
-                                   # One sqlite3 link: rusqlite moves with sqlx.
+                                   # One sqlite3 link: rusqlite's minor releases wait for sqlx 0.9.
                                    'rusqlite': ['version-update:semver-minor']})
         # scraper and its parser and tree move together, in a group of their own (the first group
         # a crate matches is its group), for every kind of release.
@@ -550,6 +550,39 @@ class SupplyChain(unittest.TestCase):
                     self.assertIn('Exact version:', ' '.join(comment), f'{path}: {line}')
                     exact.append(line.split()[0])
         self.assertEqual(sorted(exact), ['pubky-social-specs', 'tzf-rs'])
+
+    def test_dependencies_are_checked_against_advisories_licences_and_sources(self):
+        # The required job runs scripts/ci/check, which runs cargo-deny over the whole locked graph.
+        self.assertIn('scripts/ci/check', steps(workflow()['jobs']['quality']).splitlines())
+        s = (ROOT / 'scripts/ci/check').read_text()
+        self.assertRegex(s, r'(?m)^fetch https://github\.com/EmbarkStudios/cargo-deny/releases/download/'
+                            r'(\d+\.\d+\.\d+)/cargo-deny-\1-x86_64-unknown-linux-musl\.tar\.gz \\\n'
+                            r'  [0-9a-f]{64} cargo-deny\.tar\.gz$')
+        # Every check, on the lock file as committed, as the script's last command; nothing turned
+        # down to a warning.
+        self.assertEqual(re.findall(r'(?m)^.*cargo-deny .*$', s), ['cargo-deny --locked check'])
+        self.assertEqual(s.rstrip().splitlines()[-1], 'cargo-deny --locked check')
+        self.assertNotRegex(s, r'(?m)^\s*exit\b')
+        deny = tomllib.loads((ROOT / 'deny.toml').read_text())
+        # The whole graph, against the RustSec database.
+        self.assertNotIn('graph', deny)
+        self.assertEqual(deny['advisories']['yanked'], 'deny')
+        for key in ['unmaintained', 'unsound', 'db-urls']:
+            self.assertNotIn(key, deny['advisories'])
+        for ignored in deny['advisories']['ignore']:
+            self.assertRegex(ignored['id'], r'^RUSTSEC-\d{4}-\d{4}$')
+            self.assertTrue(ignored['reason'].strip(), ignored['id'])
+        self.assertEqual(deny['bans']['multiple-versions'], 'warn')
+        self.assertEqual((deny['sources']['unknown-registry'], deny['sources']['unknown-git']), ('deny', 'deny'))
+        self.assertEqual(deny['sources']['allow-registry'], ['https://github.com/rust-lang/crates.io-index'])
+        self.assertNotIn('allow-git', deny['sources'])
+        # The licences today's crates need; any other only for a named crate, with its comment.
+        self.assertEqual(deny['licenses']['allow'],
+                         ['Apache-2.0', 'BSD-3-Clause', 'CC0-1.0', 'ISC', 'MIT', 'Unicode-3.0', 'Zlib'])
+        self.assertEqual({(e['crate'], *e['allow']) for e in deny['licenses']['exceptions']}, {
+            ('cssparser', 'MPL-2.0'), ('cssparser-macros', 'MPL-2.0'), ('dtoa-short', 'MPL-2.0'),
+            ('selectors', 'MPL-2.0'), ('webpki-root-certs', 'CDLA-Permissive-2.0'),
+            ('webpki-roots', 'CDLA-Permissive-2.0'), ('tzf-rel', 'ODbL-1.0'), ('libbz2-rs-sys', 'bzip2-1.0.6')})
 
     def test_no_crate_is_publishable(self):
         workspace = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']

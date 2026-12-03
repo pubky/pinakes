@@ -18,6 +18,9 @@ fetch https://github.com/hadolint/hadolint/releases/download/v2.15.1/hadolint-li
 fetch https://github.com/koalaman/shellcheck/releases/download/v0.11.0/shellcheck-v0.11.0.linux.x86_64.tar.gz \
   b7af85e41cc99489dcc21d66c6d5f3685138f06d34651e6d34b42ec6d54fe6f6 shellcheck.tar.gz
 tar -xzf "$ci_tools/shellcheck.tar.gz" -C "$ci_tools" --strip-components=1 shellcheck-v0.11.0/shellcheck
+fetch https://github.com/EmbarkStudios/cargo-deny/releases/download/0.22.3/cargo-deny-0.22.3-x86_64-unknown-linux-musl.tar.gz \
+  f035cdae94653ba549241b4ef9e442b35649e9f7f5c1ee462381571763a9ff8c cargo-deny.tar.gz
+tar -xzf "$ci_tools/cargo-deny.tar.gz" -C "$ci_tools" --strip-components=1 cargo-deny-0.22.3-x86_64-unknown-linux-musl/cargo-deny
 chmod +x "$ci_tools/hadolint"
 export PATH="$ci_tools:$PATH"
 actionlint
@@ -29,3 +32,6 @@ for script in "${shell_scripts[@]}"; do
   bash -n "$script"
 done
 scripts/ci/diff-check
+# The locked crate graph against deny.toml: RustSec advisories, yanked versions, licences and
+# sources.
+cargo-deny --locked check
