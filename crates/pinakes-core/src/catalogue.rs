@@ -1,5 +1,5 @@
 //! Catalogues: the open catalogues Pinakes imports in bulk (Wikidata, MusicBrainz, OpenStreetMap,
-//! OpenAlex, Podcast Index, Tranco, software packages), one card per item in `catalogue_card`
+//! OpenAlex, Podcast Index, Tranco, software packages, GLEIF), one card per item in `catalogue_card`
 //! and one state row per catalogue in `catalogue_state`.
 //!
 //! The contract the importers and the readers share:
@@ -11,7 +11,8 @@
 //!   switched off leaves search and lookups at once while its rows stay.
 //! - [`Card`] is one item as an importer reads it; [`Card::checked`] turns it into the row that
 //!   is stored ([`Row`]): its link normalized as a referenced link is, its labels valid tag labels
-//!   ([`label`]), its keys and links checked and bounded, and its content hash.
+//!   ([`label`]), its keys and links checked and bounded, its identifiers ([`Ids`]) bounded, and
+//!   its content hash.
 //! - [`run`] holds the importer trait ([`run::Importer`]) and the task that runs one importer:
 //!   its lock, the free-disk check, one large full import at a time, and its progress.
 //! - [`store`] is the batch writer ([`store::upsert`], [`store::remove`],
@@ -28,6 +29,7 @@ pub mod diff;
 pub mod extras;
 pub mod failure;
 pub mod fetch;
+pub mod gleif;
 pub mod join;
 pub mod musicbrainz;
 pub mod openalex;
@@ -40,6 +42,7 @@ pub mod spill;
 pub mod store;
 pub mod tranco;
 pub mod wikidata;
+pub mod zip;
 
 /// One catalogue.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -52,10 +55,11 @@ pub enum Catalogue {
     Podcastindex,
     Tranco,
     Software,
+    Gleif,
 }
 impl Catalogue {
     /// Every catalogue, in the order of `locks::CATALOGUE`.
-    pub const ALL: [Catalogue; 7] = [
+    pub const ALL: [Catalogue; 8] = [
         Catalogue::Wikidata,
         Catalogue::Musicbrainz,
         Catalogue::Osm,
@@ -63,6 +67,7 @@ impl Catalogue {
         Catalogue::Podcastindex,
         Catalogue::Tranco,
         Catalogue::Software,
+        Catalogue::Gleif,
     ];
     /// The name in `catalogue_card.catalogue`, `catalogue_state.catalogue`, `[catalogues.<name>]`,
     /// the metrics' `catalogue` label and `pinakesd catalogue drop <name>`.
@@ -75,6 +80,7 @@ impl Catalogue {
             Catalogue::Podcastindex => "podcastindex",
             Catalogue::Tranco => "tranco",
             Catalogue::Software => "software",
+            Catalogue::Gleif => "gleif",
         }
     }
     pub fn parse(name: &str) -> Option<Self> {
@@ -92,18 +98,34 @@ impl Catalogue {
     /// alert fires: the source's own publication rhythm and a margin. Wikidata's change stream,
     /// OpenStreetMap's daily diffs, Tranco's daily list and the package registries: two days.
     /// MusicBrainz's dumps, twice a week: five days. Podcast Index's weekly database: nine days.
-    /// OpenAlex's quarterly snapshot: 100 days. The one place these live; `/metrics` exports them
+    /// OpenAlex's quarterly snapshot: 100 days. GLEIF's golden copy, published three times a day:
+    /// two days. The one place these live; `/metrics` exports them
     /// as `pinakes_catalogue_max_update_lag_seconds`.
     pub fn max_update_lag(self) -> std::time::Duration {
         const DAY: u64 = 86400;
         std::time::Duration::from_secs(match self {
-            Catalogue::Wikidata | Catalogue::Osm | Catalogue::Tranco | Catalogue::Software => {
-                2 * DAY
-            }
+            Catalogue::Wikidata
+            | Catalogue::Osm
+            | Catalogue::Tranco
+            | Catalogue::Software
+            | Catalogue::Gleif => 2 * DAY,
             Catalogue::Musicbrainz => 5 * DAY,
             Catalogue::Podcastindex => 9 * DAY,
             Catalogue::Openalex => 100 * DAY,
         })
+    }
+    /// The on-demand source that reads the same items one by one, whose facts a card built from
+    /// this catalogue's card shows under the same names (`join::card_facts`).
+    pub fn twin(self) -> Option<&'static str> {
+        match self {
+            Catalogue::Gleif => Some("gleif"),
+            _ => None,
+        }
+    }
+    /// The credit a card built from this catalogue's card carries, where its licence asks for
+    /// one (OpenStreetMap's cards never build one: their credit is added where they are listed).
+    pub fn attribution(self) -> Option<&'static str> {
+        None
     }
     /// The advisory lock its importer holds (`locks::CATALOGUE`).
     pub fn lock_key(self) -> i64 {
@@ -119,6 +141,7 @@ impl Catalogue {
             Catalogue::Podcastindex => "catalogue podcastindex",
             Catalogue::Tranco => "catalogue tranco",
             Catalogue::Software => "catalogue software",
+            Catalogue::Gleif => "catalogue gleif",
         }
     }
     /// A sub-source a card of this catalogue may name (`Card::source`): the catalogue itself, or
@@ -132,6 +155,7 @@ impl Catalogue {
             Catalogue::Podcastindex => &["podcastindex"],
             Catalogue::Tranco => &["tranco"],
             Catalogue::Software => &["crates.io", "f-droid", "flathub"],
+            Catalogue::Gleif => &["gleif"],
         }
     }
 }
@@ -158,6 +182,7 @@ pub struct CataloguesConfig {
     pub podcastindex: CatalogueSwitch,
     pub tranco: CatalogueSwitch,
     pub software: CatalogueSwitch,
+    pub gleif: CatalogueSwitch,
 }
 impl Default for CataloguesConfig {
     fn default() -> Self {
@@ -171,6 +196,7 @@ impl Default for CataloguesConfig {
             podcastindex: CatalogueSwitch::default(),
             tranco: CatalogueSwitch::default(),
             software: CatalogueSwitch::default(),
+            gleif: CatalogueSwitch::default(),
         }
     }
 }
@@ -264,6 +290,7 @@ impl CataloguesConfig {
                 Catalogue::Podcastindex => self.podcastindex.enabled,
                 Catalogue::Tranco => self.tranco.enabled,
                 Catalogue::Software => self.software.enabled,
+                Catalogue::Gleif => self.gleif.enabled,
             }
     }
     /// The catalogues that are on.
@@ -303,9 +330,10 @@ impl CataloguesConfig {
             Catalogue::Openalex => {
                 serde_json::json!({ "min_citations": self.openalex.min_citations })
             }
-            Catalogue::Podcastindex | Catalogue::Tranco | Catalogue::Software => {
-                serde_json::json!({})
-            }
+            Catalogue::Podcastindex
+            | Catalogue::Tranco
+            | Catalogue::Software
+            | Catalogue::Gleif => serde_json::json!({}),
         }
     }
     /// `limit` of Wikidata or MusicBrainz; none for the others.
@@ -460,6 +488,76 @@ pub const NAME_CAP: usize = 512;
 pub const KEY_CAP: usize = 512;
 /// The largest `details` object (bytes of its JSON text), as a resource's document.
 pub const DETAILS_CAP: usize = model::DOCUMENT_CAP;
+/// The largest `ids` object (bytes of its JSON text as PostgreSQL prints it): the table's check.
+/// The largest item measured (Wikidata's best-known 30,000 items) holds 34 KB.
+pub const IDS_CAP: usize = 65_536;
+/// The most values one identifier scheme keeps (35 of the 30,000 best-known Wikidata items have a
+/// property with more).
+pub const ID_VALUES_CAP: usize = 32;
+/// The longest identifier value kept (bytes): a longer one is left out, never cut (a cut ID names
+/// something else).
+pub const ID_VALUE_CAP: usize = 512;
+/// The longest scheme name (bytes).
+pub const ID_SCHEME_CAP: usize = 64;
+
+/// What identifies a catalogue's item in other databases and links to its pages, as its source
+/// gives them: scheme -> values. Data only: no join, key, link or field is built from them. The
+/// scheme is the source's own name of the identifier (a Wikidata property, `P846`; a sitelink's
+/// site, `enwiki`; a MusicBrainz relation type, `discogs`; an OSM tag, `ref:isil`); the values are
+/// as the source writes them, sorted and each once (so a reorder at the source is no change).
+pub type Ids = std::collections::BTreeMap<String, Vec<String>>;
+
+/// `ids` as stored: schemes of 1 to [`ID_SCHEME_CAP`] bytes with no control or invisible
+/// character, values trimmed, of 1 to [`ID_VALUE_CAP`] bytes with no control or invisible
+/// character and no credential, sorted and each once, the first [`ID_VALUES_CAP`] of them a
+/// scheme, schemes with no value left out; schemes in order while the whole stays within
+/// [`IDS_CAP`] (the rest left out).
+pub fn stored_ids(ids: &Ids) -> Ids {
+    let shown = |t: &str| !t.chars().any(|c| c.is_control() || invisible(c));
+    let mut out = Ids::new();
+    // `{}` and, per scheme, `"scheme": [...]` and the `, ` before it.
+    let mut size = 2;
+    for (scheme, values) in ids {
+        if scheme.is_empty() || scheme.len() > ID_SCHEME_CAP || !shown(scheme) {
+            continue;
+        }
+        let kept: Vec<String> = values
+            .iter()
+            .map(|v| v.trim())
+            .filter(|v| {
+                !v.is_empty()
+                    && v.len() <= ID_VALUE_CAP
+                    && shown(v)
+                    && !crate::capability::contains_credential(v)
+            })
+            .collect::<BTreeSet<&str>>()
+            .into_iter()
+            .take(ID_VALUES_CAP)
+            .map(str::to_owned)
+            .collect();
+        if kept.is_empty() {
+            continue;
+        }
+        let entry = jsonb_text_len(&serde_json::Value::String(scheme.clone()))
+            + 2
+            + jsonb_text_len(&serde_json::json!(kept))
+            + if out.is_empty() { 0 } else { 2 };
+        if size + entry > IDS_CAP {
+            continue;
+        }
+        size += entry;
+        out.insert(scheme.clone(), kept);
+    }
+    out
+}
+/// Adds `value` under `scheme` (each value once; [`stored_ids`] sorts them).
+pub fn add_id(ids: &mut Ids, scheme: &str, value: impl Into<String>) {
+    let value = value.into();
+    let values = ids.entry(scheme.to_owned()).or_default();
+    if !values.contains(&value) {
+        values.push(value);
+    }
+}
 
 /// The key a link people share for an item is stored under in `keys`: `url:` and the resource ID
 /// of the link's root (the normalized link, `identity::resource_id`, or the root its spelling
@@ -534,8 +632,8 @@ pub fn valid_key(key: &str) -> bool {
 /// case (`hubs::key::mb`), a crate's name lower case with `-` for `_` (`packages::Package::key`),
 /// an arXiv ID without its version, an F-Droid package and a Flathub ID as those stores spell them
 /// (`apps`), a homepage's host lower case, punycode, without `www.` or a final dot, an OSM object
-/// as `osm:<type>/<id>`, and a `url:` key a resource ID. `None` for one that is not valid in its
-/// kind.
+/// as `osm:<type>/<id>`, a LEI upper case with valid check digits, and a `url:` key a resource ID.
+/// `None` for one that is not valid in its kind.
 pub fn stored_key(key: &str) -> Option<String> {
     use crate::lookups::{packages, papers};
     let key = key.trim();
@@ -553,6 +651,8 @@ pub fn stored_key(key: &str) -> Option<String> {
         // standard spelling: `isrc:GBUM71029604`), and join an OpenAlex work as `openalex:W…`
         // (`join::link_keys`).
         "isrc" => crate::music::isrc(value).map(|isrc| format!("isrc:{isrc}")),
+        // A LEI as GLEIF and the `gleif` source write it (upper case, its check digits valid).
+        "lei" => crate::lei::lei(value).map(|lei| format!("lei:{lei}")),
         "openalex" => Some(format!("openalex:{}", value.to_ascii_uppercase())),
         "wikidata" => crate::hubs::key::wikidata(&value.to_ascii_uppercase()),
         "mb" => {
@@ -668,6 +768,9 @@ pub struct Card {
     /// Per-source extras (an address, opening hours, a bounding box, a release date): a JSON
     /// object of at most [`DETAILS_CAP`] bytes.
     pub details: serde_json::Map<String, serde_json::Value>,
+    /// The item's identifiers in other databases and its links there ([`Ids`]), kept as data.
+    #[serde(default)]
+    pub ids: Ids,
 }
 /// Why a card is not stored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -697,6 +800,10 @@ pub struct Row {
     pub lat: Option<f64>,
     pub fame: f32,
     pub details: serde_json::Map<String, serde_json::Value>,
+    /// Left out of the hashed text when empty, so a card without identifiers keeps the hash it
+    /// had before the column existed (and is not written again for it).
+    #[serde(skip_serializing_if = "Ids::is_empty")]
+    pub ids: Ids,
     /// BLAKE3 of the fields above, as stored.
     #[serde(skip)]
     pub content_hash: [u8; 32],
@@ -735,8 +842,9 @@ impl Card {
     /// The row this card is stored as, or why it is not: its link normalized as a referenced
     /// link is (`model::identity`), its type one Pinakes knows, a name, its texts without control
     /// characters and within their caps, its labels tag labels, its keys and related links valid
-    /// and each once, its point on the globe, its fame within 0–1 and its details within their
-    /// cap. Entries of a list that are not valid are left out; the card stays.
+    /// and each once, its point on the globe, its fame within 0–1, its details within their cap
+    /// and its identifiers as [`stored_ids`] keeps them. Entries of a list that are not valid are
+    /// left out; the card stays.
     pub fn checked(&self, catalogue: Catalogue) -> Result<Row, Reject> {
         let source = if self.source.is_empty() {
             catalogue.name().to_owned()
@@ -866,6 +974,7 @@ impl Card {
             lat,
             fame,
             details,
+            ids: stored_ids(&self.ids),
             content_hash: [0; 32],
         };
         row.content_hash = *blake3::hash(
@@ -1259,6 +1368,39 @@ mod tests {
     use super::testgen::{spelled, url, Gen as Rng};
     use super::*;
 
+    /// Identifiers are kept as given but bounded: no empty, control, invisible or over-long
+    /// value or scheme, no credential, each value once, at most `ID_VALUES_CAP` a scheme, and
+    /// the whole within `IDS_CAP` (whole schemes left out, never a cut value).
+    #[test]
+    fn stored_ids_are_bounded() {
+        let mut ids = Ids::new();
+        for v in [" 2435099 ", "2435099", "", "a\u{200b}b", "x\ny"] {
+            ids.entry("P846".into()).or_default().push(v.into());
+        }
+        ids.insert("P1".into(), vec!["v".repeat(ID_VALUE_CAP + 1)]);
+        ids.insert("P2".into(), (0..40).map(|n| n.to_string()).collect());
+        ids.insert("".into(), vec!["x".into()]);
+        ids.insert("s".repeat(ID_SCHEME_CAP + 1), vec!["x".into()]);
+        ids.insert(
+            "P3".into(),
+            vec!["https://user:secret@example.org/".into(), "ok".into()],
+        );
+        let stored = stored_ids(&ids);
+        assert_eq!(stored["P846"], ["2435099"]);
+        assert!(!stored.contains_key("P1"));
+        assert_eq!(stored["P2"].len(), ID_VALUES_CAP);
+        assert_eq!(stored["P3"], ["ok"]);
+        assert_eq!(stored.len(), 3);
+        // Over the cap: the schemes that would pass it are left out, the rest kept whole.
+        let big: Ids = (0..400)
+            .map(|n| (format!("P{}", n + 1), vec!["v".repeat(300)]))
+            .collect();
+        let stored = stored_ids(&big);
+        let size = jsonb_text_len(&serde_json::to_value(&stored).unwrap());
+        assert!(size <= IDS_CAP && size > IDS_CAP - 400, "{size}");
+        assert!(stored.values().all(|v| v[0].len() == 300));
+    }
+
     /// Labels become valid Pubky tag labels: lower case, one hyphen for each run of spaces,
     /// commas, colons and underscores, no control characters; a label longer than 20 characters
     /// or with nothing left is dropped; the same label is kept once.
@@ -1555,7 +1697,7 @@ mod tests {
     #[test]
     fn the_enabled_set_follows_both_switches() {
         let mut config = CataloguesConfig::default();
-        assert_eq!(config.enabled_set().len(), 7);
+        assert_eq!(config.enabled_set().len(), 8);
         config.osm.enabled = false;
         config.tranco.enabled = false;
         assert_eq!(
@@ -1565,7 +1707,8 @@ mod tests {
                 "musicbrainz",
                 "openalex",
                 "podcastindex",
-                "software"
+                "software",
+                "gleif"
             ]
         );
         assert!(!config.enabled(Catalogue::Osm));
@@ -1964,7 +2107,7 @@ mod tests {
             ]
         );
         let locks: BTreeSet<_> = Catalogue::ALL.iter().map(|c| c.lock_key()).collect();
-        assert_eq!(locks.len(), 7);
+        assert_eq!(locks.len(), 8);
     }
     #[test]
     fn regions_are_planet_or_a_region_path() {

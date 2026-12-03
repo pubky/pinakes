@@ -69,6 +69,7 @@ past either, the read stops (`disk`).
 | `related_uris` | Its `official homepage` relations | | |
 | `fame` | From the releases crediting it | From its releases | From the releases it is on |
 | `details` | `wikipedia` | `artists`, `wikipedia` | `artists`, `release_group` |
+| `ids` | Its current URL relations by relation type (`discogs`, `official homepage`, `streaming`, `social network`, `VIAF`, …), `ipi`, `isni` | Its URL relations by type; its releases' `barcode`, `catalog-number` and `asin` | Its URL relations by type, its `isrc` codes, its works' `iswc` codes |
 
 - Labels are MusicBrainz's genres by votes, at most 10, as tag labels
   ([labels](../operations.md#what-a-card-holds)). A recording without genres takes those of the

@@ -31,11 +31,11 @@ pub const CATALOGUE_LARGE_IMPORT: i64 = 73822921;
 /// One catalogue's importer, held by its task for as long as it runs and by `pinakesd catalogue
 /// drop` while it deletes (`catalogue::Catalogue::lock_key`): one key per catalogue, in the order
 /// of `catalogue::Catalogue::ALL`.
-pub const CATALOGUE: [i64; 7] = [
-    73822930, 73822931, 73822932, 73822933, 73822934, 73822935, 73822936,
+pub const CATALOGUE: [i64; 8] = [
+    73822930, 73822931, 73822932, 73822933, 73822934, 73822935, 73822936, 73822937,
 ];
 /// Every key above, with the name `scripts/lock-waits` reports it by.
-pub const ALL: [(i64, &str); 16] = [
+pub const ALL: [(i64, &str); 17] = [
     (INSTANCE, "instance"),
     (WRITE_ORDER, "write order"),
     (INGEST, "ingest"),
@@ -52,6 +52,7 @@ pub const ALL: [(i64, &str); 16] = [
     (CATALOGUE[4], "catalogue podcastindex"),
     (CATALOGUE[5], "catalogue tranco"),
     (CATALOGUE[6], "catalogue software"),
+    (CATALOGUE[7], "catalogue gleif"),
 ];
 
 /// The instance lock, held on a connection of its own until it is dropped. Only
