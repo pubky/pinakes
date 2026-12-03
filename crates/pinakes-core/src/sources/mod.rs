@@ -191,6 +191,13 @@ pub trait Source: Send + Sync {
     fn site(&self, _uri: &str) -> Option<&'static str> {
         None
     }
+    /// Whether every page on the hosts of its examples is its service's, so that `site` names
+    /// a page it does not read there too (`x.com/home` is on X; `lookups::host_source_site`).
+    /// `false` for a service under one path of a host that serves others (Google Maps on
+    /// `www.google.com`).
+    fn site_is_the_host(&self) -> bool {
+        true
+    }
     /// Whether this source reads `uri`, from the link alone (no I/O).
     fn reads(&self, uri: &str) -> bool;
     /// The one URI every other spelling of the same object is an alias of, from the link alone,

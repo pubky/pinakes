@@ -180,6 +180,10 @@ impl Source for GoogleMaps {
     fn site(&self, _uri: &str) -> Option<&'static str> {
         Some(SITE)
     }
+    /// `www.google.com` serves far more than maps.
+    fn site_is_the_host(&self) -> bool {
+        false
+    }
     fn reads(&self, uri: &str) -> bool {
         place(uri).is_some() || short_link(uri).is_some()
     }

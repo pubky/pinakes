@@ -271,8 +271,8 @@ pub fn source_site(uri: &str) -> Option<&'static str> {
         .or_else(|| crate::event::adapters::detect(uri).and_then(|d| d.site.as_deref()))
 }
 /// The name of the source that reads links on `host`, whatever the page: an official source
-/// whose own example links are on that host and name it (`x.com` → `X`, `gitlab.com` →
-/// `GitLab`), or an event platform on one of its domains or their subdomains
+/// whose own example links are on that host and name it, unless it is a service under one path
+/// of that host (`x.com` → `X`, `gitlab.com` → `GitLab`; not `www.google.com`), or an event platform on one of its domains or their subdomains
 /// (`calendar.google.com` → `Google Calendar`, also for a calendar's embed page). `www.` and
 /// case aside. A host two sources name differently is named by neither.
 pub fn host_source_site(host: &str) -> Option<&'static str> {
@@ -284,7 +284,10 @@ pub fn host_source_site(host: &str) -> Option<&'static str> {
     };
     let by_host = BY_HOST.get_or_init(|| {
         let mut map = std::collections::HashMap::new();
-        for source in crate::sources::REGISTRY {
+        for source in crate::sources::REGISTRY
+            .iter()
+            .filter(|s| s.site_is_the_host())
+        {
             for example in source.examples().iter().filter(|e| source.reads(e.uri)) {
                 let (Some(name), Some(url)) = (source.site(example.uri), web_url(example.uri))
                 else {
@@ -903,6 +906,17 @@ mod tests {
         assert_eq!(host_source_site("WWW.SEC.GOV."), Some("SEC.gov"));
         assert_eq!(host_source_site("gitlab.com"), Some("GitLab"));
         assert_eq!(host_source_site("salsa.debian.org"), None);
+        // A service under one path of a host that serves others names only the links it reads.
+        assert_eq!(host_source_site("www.google.com"), None);
+        assert_eq!(
+            site(
+                "https://www.google.com/search?q=x",
+                None,
+                Some("www.google.com")
+            )
+            .as_deref(),
+            Some("google.com")
+        );
         assert_eq!(host_source_site("delvingbitcoin.org"), None);
         assert_eq!(host_source_site("notcalendar.google.com.example"), None);
         // A pubky object stays its app's, and a link a service's URL names its service's.
