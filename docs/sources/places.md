@@ -10,11 +10,11 @@ and never by coordinates.
 | Runs on | `osm_wikidata`: OSM objects tagged `wikidata=Q…`. `wikidata_osm`: Wikidata items, Wikipedia articles and other cards with a `wikidata:` key. `wikidata_places`: place pages on Google Maps, Apple Maps, Yelp and Tripadvisor. `btcmap`: OSM objects |
 | Asks | `https://www.wikidata.org/w/api.php`; an article's own Wikipedia (`https://{lang}.wikipedia.org/w/api.php`); `osm_wikidata` also `https://commons.wikimedia.org/w/api.php` and a Wikipedia's summary (`https://{lang}.wikipedia.org/api/rest_v1/page/summary/…`); `https://api.btcmap.org/v4/places` |
 | Credentials | None |
-| Rate | At most 200 requests per minute each on `www.wikidata.org` and each `*.wikipedia.org` host; the shared default of 1 per second applies while it is lower. `api.btcmap.org`: shared per-host default, 1 request per second (`limits.host_requests_per_second`) |
+| Rate | At most 200 requests per minute each on `www.wikidata.org` and each `*.wikipedia.org` host and on `commons.wikimedia.org`; the shared default of 1 per second applies while it is lower. `api.btcmap.org`: shared per-host default, 1 request per second (`limits.host_requests_per_second`) |
 | Rows live | 30 days; rows expire after twice that. `btcmap`: 7 days; rows expire after 14 |
 | Keys | `osm:{type}/{id}`, `wikidata:{Q-id}` |
 | Links | Wikidata, OpenStreetMap, official website, Google Maps, Apple Maps, Tripadvisor, Yelp, Wikipedia editions, other encyclopedias, BTC Map. All are exact |
-| Facts | `osm_wikidata`: `inception`, `heritage`, `architect`; the image and summary its card takes (`image`, `image_page`, `image_author`, `image_license`, `image_license_url`, `summary`, `summary_lang`, `summary_page`). The others: none |
+| Facts | `osm_wikidata`: `inception`, `heritage`, `architect`; the item, image and summary its card takes (`item`, `image`, `image_page`, `image_author`, `image_license`, `image_license_url`, `summary`, `summary_lang`, `summary_page`). The others: none |
 | Switch | `[also_on.sources.<id>] enabled` for each of the four sources, on by default |
 
 ## What it does
@@ -38,8 +38,14 @@ ones, and never a deprecated one.
    with its author and licence. It reads the summary of the item's English Wikipedia article, else
    of its first edition in the order of the links below, cut to 512 bytes at a sentence or a word.
    A card with no image or no description of its own shows them, credited
-   ([Credits](../api.md#credits)). When Commons, a Wikipedia or Wikidata's labels do not answer,
-   the rest is recorded, nothing recorded before is deleted, and the source runs again later.
+   ([Credits](../api.md#credits)), while its `wikidata` tag still names that item (the `item`
+   fact). An author Commons gives on several lines is one line, joined with "; ". An image whose
+   licence asks for an author is never shown without one, and an image or summary whose credit
+   does not fit in its facts (512 bytes each; a link's non-ASCII characters count as themselves,
+   not as their escapes) is not taken. When Commons, a Wikipedia or Wikidata's labels do not
+   answer, the rest is recorded, nothing recorded before is deleted, and the source runs again
+   later; a field whose facts then hold two readings is not shown until one complete reading.
+   A card that shows these values is read again when the item no longer gives them.
 
 Berlin's item names a relation and a node, so each of the two gets the links without keys.
 

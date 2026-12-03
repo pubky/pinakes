@@ -305,10 +305,6 @@ impl Extra {
             Self::OsmPlace => OSM_PLACE,
         }
     }
-    /// The names of its facts.
-    pub fn names(self) -> Vec<&'static str> {
-        self.table().iter().map(|f| f.name).collect()
-    }
 }
 /// The items whose labels a card's facts of `extra` name ([`item_extra_facts`]).
 pub fn extra_items(entity: &Value, extra: Extra) -> Vec<String> {

@@ -615,7 +615,7 @@ Each such field has a credit in `credits`. Show the credit with the value, linke
 | `license` | An SPDX licence ID (`CC-BY-SA-4.0`, `CC-BY-2.0`, `CC-BY-SA-3.0-DE`, `CC0-1.0`, `GPL-3.0-only`, `LGPL-2.1-or-later`), `public-domain`, or `Attribution` (Commons' licence of that name, which has no SPDX ID). `null` for a cover and for TMDB's values. |
 | `license_url` | The licence's text (`https:`): for a GNU licence, its version's text on gnu.org; for `Attribution`, its template's page on Commons. `null` for the public domain without a mark, for a cover and for TMDB's values. |
 | `lang` | The text's language: `en`, or another Wikipedia's code (`de`) when only that Wikipedia describes it; `null` for an image. A client may label or hide a text in a language its reader does not read. |
-| `excerpted` | `true` when the text is a part of a longer source: a summary is the article's first paragraphs, and one over 2,048 bytes is cut at a sentence or a word. A Wikidata description is whole (`false`). |
+| `excerpted` | `true` when the text is a part of a longer source: a summary is the article's first paragraphs, and one over 2,048 bytes (512 for an OpenStreetMap object's) is cut at a sentence or a word. A Wikidata description is whole (`false`). |
 | `modified` | `true` when the value was changed beyond cutting it |
 | `subject` | The link of what the value is about, when that is not the card itself: a recording's description taken from its work's item names the work (`https://musicbrainz.org/work/…`). Else `null`. |
 
@@ -677,8 +677,10 @@ An OpenStreetMap object's card with no image or no description of its own can sh
 image (`P18`, a free Commons file, credited as above) and the summary of the item's English
 Wikipedia article, else of its first Wikipedia edition in Also on's order, cut to 512 bytes. Only
 an object whose own `wikidata` tag names the item, and whose item names the object back, takes
-them (the `osm_wikidata` source, [docs/sources](sources/places.md#osm_wikidata)). The same source
-records the item's `inception`, `heritage` and `architect` as facts.
+them, and only while its tag still names that item (the `osm_wikidata` source,
+[docs/sources](sources/places.md#osm_wikidata)). An image whose licence asks for an author is never
+shown without one. The same source records the item's `inception`, `heritage` and `architect` as
+facts.
 
 #### TMDB
 
