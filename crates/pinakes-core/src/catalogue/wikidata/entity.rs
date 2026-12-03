@@ -657,6 +657,12 @@ fn card(
     }) {
         keys.push(doi);
     }
+    // Its Legal Entity Identifier: the key a GLEIF card holds.
+    if let Some(lei) = one_text(&entity, "P1278", |v| {
+        crate::catalogue::stored_key(&format!("lei:{v}"))
+    }) {
+        keys.push(lei);
+    }
     // Pages of the item on other services, by its identifiers.
     use crate::lookups::wikidata::{self as lookup, APP, GAME, PLACE};
     for table in [PLACE, APP, GAME] {
@@ -922,6 +928,14 @@ mod tests {
                 .collect::<Vec<_>>(),
             ["wikidata:Q7"]
         );
+        // A LEI (P1278) with valid check digits, in any letter case; one that fails them is none.
+        let lei = keys(serde_json::json!({"P1278": [claim("ky37lus27qqx7bb93l28".into())]}));
+        assert!(
+            lei.contains(&"lei:KY37LUS27QQX7BB93L28".to_owned()),
+            "{lei:?}"
+        );
+        let lei = keys(serde_json::json!({"P1278": [claim("KY37LUS27QQX7BB93L29".into())]}));
+        assert!(!lei.iter().any(|k| k.starts_with("lei:")), "{lei:?}");
         let isbn = keys(
             serde_json::json!({"P212": [claim("978-0-14-032872-1".into())], "P957": [claim("0-14-032872-6".into())], "P356": [claim("10.1038/Nature12373".into())]}),
         );
