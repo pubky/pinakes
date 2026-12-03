@@ -862,12 +862,12 @@ pub mod also_on {
         /// An arXiv paper's web card (its abstract page, typed as a plain page) is a
         /// `ScholarlyArticle` while DataCite's record of it holds a `published` date.
         fn fill_card(&self, facts: &[also_on::Fact], doc: &mut crate::model::ResourceMeta) -> bool {
-            if doc.source != "web"
-                || !matches!(
-                    doc.type_name.as_str(),
-                    "WebPage" | "Article" | "CreativeWork"
-                )
-                || crate::links::arxiv_page(&doc.url).as_deref() != Some(doc.url.as_str())
+            // Its URL is the abstract page itself, which only the web resolver reads; its
+            // `source` is the page's extractor (`opengraph`, `jsonld`, …), not checked.
+            if !matches!(
+                doc.type_name.as_str(),
+                "WebPage" | "Article" | "CreativeWork"
+            ) || crate::links::arxiv_page(&doc.url).as_deref() != Some(doc.url.as_str())
                 || !facts.iter().any(|f| f.name == "published")
             {
                 return false;
@@ -1242,7 +1242,8 @@ pub mod also_on {
         async fn arxiv_facts_and_type() {
             let cx = recorded(vec![]);
             let uri = "https://arxiv.org/abs/1304.1068";
-            let mut doc = crate::model::ResourceMeta::new(uri, "web", 3600);
+            // As the web resolver stores an arXiv abstract page: read by its Open Graph tags.
+            let mut doc = crate::model::ResourceMeta::new(uri, "opengraph", 3600);
             let paper = Subject {
                 doc: Some(doc.clone()),
                 ..at(uri)
@@ -1265,10 +1266,13 @@ pub mod also_on {
             assert!(Datacite.fill_card(&found.facts, &mut doc));
             assert_eq!(doc.type_name, "ScholarlyArticle");
             // Not without the date, nor on another card.
-            let mut plain = crate::model::ResourceMeta::new(uri, "web", 3600);
+            let mut plain = crate::model::ResourceMeta::new(uri, "opengraph", 3600);
             assert!(!Datacite.fill_card(&[], &mut plain));
-            let mut other =
-                crate::model::ResourceMeta::new("https://example.com/abs/1304.1068", "web", 3600);
+            let mut other = crate::model::ResourceMeta::new(
+                "https://example.com/abs/1304.1068",
+                "opengraph",
+                3600,
+            );
             assert!(!Datacite.fill_card(&found.facts, &mut other));
             assert_eq!(other.type_name, "WebPage");
             // A DOI card gets no DataCite facts.

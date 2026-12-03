@@ -1515,6 +1515,7 @@ fn detail(row: &Value) -> Result<ResourceDetail, ApiError> {
                         .or_else(|| crate::resolver::pubky_apps::facts(d))
                         .or_else(|| crate::music_sources::card_facts(d))
                         .or_else(|| crate::wikipedia::card_facts(d))
+                        .or_else(|| crate::catalogue::join::card_facts(d))
                         .or_else(|| crate::resolver::cards::media_facts(d)),
                     d,
                     Utc::now(),
@@ -5927,6 +5928,15 @@ pub struct Info {
     /// is.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attributions: Vec<InfoAttribution>,
+    /// Every catalogue this build imports, and whether it is on here (`[catalogues]` and its
+    /// own `enabled`): the cards of one that is on are searchable.
+    pub catalogues: Vec<InfoCatalogue>,
+}
+#[derive(Serialize, ToSchema)]
+pub struct InfoCatalogue {
+    #[schema(example = "gleif")]
+    pub name: String,
+    pub enabled: bool,
 }
 #[derive(Serialize, ToSchema)]
 pub struct InfoAttribution {
@@ -6056,6 +6066,13 @@ pub async fn info(State(state): State<AppState>) -> Json<Info> {
             updated_at: dump_updated_at(c),
         },
         attributions,
+        catalogues: crate::catalogue::Catalogue::ALL
+            .into_iter()
+            .map(|catalogue| InfoCatalogue {
+                name: catalogue.name().into(),
+                enabled: c.catalogues.enabled(catalogue),
+            })
+            .collect(),
     })
 }
 /// How long [`shown_providers`] keeps its answer.

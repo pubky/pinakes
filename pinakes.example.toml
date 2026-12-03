@@ -371,6 +371,12 @@ enabled = true
 # Settings: enabled (always whole). About 400,000 cards, about 0.5 GB of database, 512 MiB free
 # under catalogues.dir, about 0.6 GB of files a day, about a minute (measured).
 enabled = true
+[catalogues.gleif]
+# Every legal entity with a LEI, from GLEIF's golden copy (docs/sources/gleif_catalogue.md).
+# Settings: enabled (always whole). About 3.5 million cards, about 9 GB of database, nothing under
+# catalogues.dir, 0.6 GB of files a month and a few MB three times a day, about 21 minutes and
+# 0.5 GB of memory for a full import (measured on a third of the file).
+enabled = true
 
 [api]
 # Applied to every public route (/v1, the agents' guide and /mcp) per client address.
