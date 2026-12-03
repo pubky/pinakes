@@ -1009,10 +1009,11 @@ fn only_the_importers_of_catalogues_that_are_on_start() {
             .collect()
     };
     let mut config = Config::default();
-    assert_eq!(names(&config).len(), 8);
+    assert_eq!(names(&config).len(), 9);
     config.catalogues.osm.enabled = false;
     config.catalogues.software.enabled = false;
     config.catalogues.gleif.enabled = false;
+    config.catalogues.openfoodfacts.enabled = false;
     assert_eq!(
         names(&config),
         [
