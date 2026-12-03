@@ -151,6 +151,9 @@ impl Source for Usgs {
     fn name(&self) -> &'static str {
         "usgs"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some(SITE)
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {

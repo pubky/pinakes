@@ -44,8 +44,9 @@ pub struct Card {
     pub episodes: Option<Vec<crate::episodes::Episode>>,
     /// The publishing site: the app for `pubky://` objects (e.g. `loopky`); the service a
     /// link's URL names (`Apple Music`, `Wikipedia (de)`, `MusicBrainz`, `Wikidata`,
-    /// `OpenStreetMap`); else the site name the document gives, else the host. Plain text, like
-    /// every text field.
+    /// `OpenStreetMap`); else the name of the source that reads it (`X`, `EUR-Lex`); else the
+    /// site name the page gives (`og:site_name`, `application-name`); else the host without
+    /// `www.`. Never a name Pinakes made up. Plain text, like every text field.
     pub site: Option<String>,
     pub point: Option<model::Point>,
     pub start: Option<DateTime<Utc>>,

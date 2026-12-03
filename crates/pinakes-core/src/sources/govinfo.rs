@@ -436,6 +436,9 @@ impl Source for Govinfo {
     fn name(&self) -> &'static str {
         "govinfo"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("GovInfo")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {

@@ -100,7 +100,7 @@ The answers mean:
 
 ## Card
 
-The card is a `SoftwareSourceCode`. `site` is the instance's host. No commit author's name or
+The card is a `SoftwareSourceCode`. `site` is "GitLab" on gitlab.com and the instance's host without `www.` elsewhere. No commit author's name or
 address is published, and an e-mail address in a description is removed. A description taken from
 a commit or tag message is its first line, at most 200 characters.
 

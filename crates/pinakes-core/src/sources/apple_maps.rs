@@ -66,6 +66,9 @@ impl Source for AppleMaps {
     fn name(&self) -> &'static str {
         "apple_maps"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some(SITE)
+    }
     fn reads(&self, uri: &str) -> bool {
         place(uri).is_some()
     }

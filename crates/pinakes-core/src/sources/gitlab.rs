@@ -413,6 +413,15 @@ impl Source for Gitlab {
     fn name(&self) -> &'static str {
         "gitlab"
     }
+    /// GitLab's own instance; any other names itself ([`Source::site`]).
+    fn site(&self, uri: &str) -> Option<&'static str> {
+        let url = url::Url::parse(uri).ok()?;
+        url.host_str()
+            .is_some_and(|h| {
+                h.eq_ignore_ascii_case("gitlab.com") || h.eq_ignore_ascii_case("www.gitlab.com")
+            })
+            .then_some("GitLab")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {
