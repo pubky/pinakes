@@ -589,6 +589,8 @@ Each such field has a credit in `credits`. Show the credit with the value, linke
   credit.
 - A release's card can show its front cover from the Cover Art Archive.
 - A film's or series' card can show TMDB's poster and overview.
+- An OpenStreetMap object's card can show its Wikidata item's Commons image and its Wikipedia
+  summary ([OpenStreetMap objects with a Wikidata item](#openstreetmap-objects-with-a-wikidata-item)).
 
 ```json
 "credits": [
@@ -668,6 +670,15 @@ recording.
  "author": null, "license": null, "license_url": null, "lang": null,
  "excerpted": false, "modified": false, "subject": null}
 ```
+
+#### OpenStreetMap objects with a Wikidata item
+
+An OpenStreetMap object's card with no image or no description of its own can show its item's
+image (`P18`, a free Commons file, credited as above) and the summary of the item's English
+Wikipedia article, else of its first Wikipedia edition in Also on's order, cut to 512 bytes. Only
+an object whose own `wikidata` tag names the item, and whose item names the object back, takes
+them (the `osm_wikidata` source, [docs/sources](sources/places.md#osm_wikidata)). The same source
+records the item's `inception`, `heritage` and `architect` as facts.
 
 #### TMDB
 
