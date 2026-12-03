@@ -24,6 +24,18 @@ async fn a_printed_book_and_its_work() {
     // The work's Q-id is a fact: an edition reaches the item one way only, and an edition is
     // not its work (editions of one work never join).
     assert!(found.facts.contains(&Fact::new("wikidata", "Q214371")));
+    // The work's item gives its author, genres and first publication as facts.
+    for fact in [
+        Fact::new("author", "F. Scott Fitzgerald"),
+        Fact::new("genre", "tragedy"),
+        Fact::new("genre", "Great American Novel"),
+    ] {
+        assert!(found.facts.contains(&fact), "{fact:?} {:?}", found.facts);
+    }
+    assert!(found
+        .facts
+        .iter()
+        .any(|f| f.name == "first_published" && f.value.starts_with("1925")));
     assert_eq!(
         links(&found),
         [
@@ -112,7 +124,10 @@ async fn a_work_link() {
         .await
         .unwrap();
     assert_eq!(keys(&hobbit), ["openlibrary:work:OL27482W"]);
-    assert_eq!(hobbit.facts, [Fact::new("wikidata", "Q74287")]);
+    assert!(hobbit.facts.contains(&Fact::new("wikidata", "Q74287")));
+    assert!(hobbit
+        .facts
+        .contains(&Fact::new("author", "J. R. R. Tolkien")));
     assert!(links(&hobbit).contains(&(
         "Goodreads",
         "https://www.goodreads.com/work/editions/1540236",
@@ -207,7 +222,10 @@ async fn a_goodreads_book_reaches_its_work_through_wikidata() {
         assert!(Books.applies(&s), "{uri}");
         let found = Books.lookup(&cx, &s).await.unwrap();
         assert_eq!(keys(&found), ["openlibrary:work:OL27482W"], "{uri}");
-        assert_eq!(found.facts, [Fact::new("wikidata", "Q74287")], "{uri}");
+        assert!(
+            found.facts.contains(&Fact::new("wikidata", "Q74287")),
+            "{uri}"
+        );
         assert_eq!(
             links(&found)[0],
             (
@@ -240,4 +258,56 @@ async fn an_item_over_its_cap_is_no_answer() {
     );
     let found = Books.lookup(&cx, &s).await.unwrap();
     assert!(found.keys.is_empty() && found.links.is_empty(), "{found:?}");
+}
+
+/// An edition's own Wikidata item, found by its ISBN however Wikidata hyphenates it (here its
+/// ISBN-13 `978-0-441-00746-2`), names the work it is an edition of: the work's item gives the
+/// book its author, genres, series and first publication, and its Wikipedia editions are links
+/// of the work that join nothing. The recorded answers hold no search by the work's Open Library
+/// ID, so only the edition's item reaches the work here.
+#[tokio::test]
+async fn an_isbn_reaches_its_editions_item_and_work() {
+    let recorded = Recorded::new();
+    let cx = cx(recorded.clone(), Config::default());
+    let found = Books
+        .lookup(&cx, &subject("isbn:9780441007462", None, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        keys(&found),
+        [
+            "openlibrary:edition:OL3963678M",
+            "openlibrary:work:OL27258W"
+        ]
+    );
+    for fact in [
+        Fact::new("wikidata_edition", "Q127162997"),
+        Fact::new("wikidata", "Q662029"),
+        Fact::new("author", "William Gibson"),
+        Fact::new("genre", "cyberpunk novel"),
+        Fact::new("series", "Sprawl trilogy"),
+    ] {
+        assert!(found.facts.contains(&fact), "{fact:?} {:?}", found.facts);
+    }
+    assert!(found
+        .facts
+        .iter()
+        .any(|f| f.name == "first_published" && f.value.starts_with("1984")));
+    let wikipedia: Vec<_> = found
+        .links
+        .iter()
+        .filter(|l| l.site.starts_with("Wikipedia ("))
+        .collect();
+    assert_eq!(
+        wikipedia[0].uri,
+        "https://en.wikipedia.org/wiki/Neuromancer"
+    );
+    assert!(wikipedia
+        .iter()
+        .all(|l| l.key.is_none() && l.kind.as_deref() == Some("work")));
+    assert_eq!(found.keep_stored, pinakes_core::also_on::Keep::Nothing);
+    assert!(recorded
+        .seen()
+        .iter()
+        .any(|u| u.contains("P212%3D978-0-441-00746-2")));
 }

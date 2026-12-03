@@ -292,17 +292,29 @@ const OSM_PLACE: &[ItemFact] = &[
     fact("heritage", &["P1435"], Kind::Item, 2),
     fact("architect", &["P84"], Kind::Item, 3),
 ];
+/// The facts a book's edition takes from its work's item (`also_on::books`): its authors, genres,
+/// series and when it was first published.
+const BOOK: &[ItemFact] = &[
+    fact("author", &["P50"], Kind::Item, 5),
+    fact("genre", &["P136"], Kind::Item, 3),
+    fact("series", &["P179"], Kind::Item, 1),
+    fact("first_published", &["P577"], Kind::Date, 1),
+];
 /// A card of another source that takes facts from an item ([`item_extra_facts`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Extra {
     /// An OpenStreetMap object, from the item its own tag names: `inception` (P571, a date),
     /// `heritage` (P1435, up to two) and `architect` (P84, up to three).
     OsmPlace,
+    /// A book, from its work's item: `author` (P50, up to five), `genre` (P136, up to three),
+    /// `series` (P179) and `first_published` (P577, a date).
+    Book,
 }
 impl Extra {
     fn table(self) -> &'static [ItemFact] {
         match self {
             Self::OsmPlace => OSM_PLACE,
+            Self::Book => BOOK,
         }
     }
 }
