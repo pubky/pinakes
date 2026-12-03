@@ -2294,6 +2294,7 @@ fn the_daemon_runs_the_importer_while_the_catalogue_is_on() {
         Catalogue::Tranco,
         Catalogue::Software,
         Catalogue::Gleif,
+        Catalogue::Openfoodfacts,
     ];
     assert_eq!(started(&config), on);
     config.catalogues.musicbrainz.enabled = false;

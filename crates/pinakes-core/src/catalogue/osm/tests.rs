@@ -677,6 +677,7 @@ async fn the_daemon_runs_the_importer_with_the_contact(pool: PgPool) {
     config.catalogues.tranco.enabled = false;
     config.catalogues.software.enabled = false;
     config.catalogues.gleif.enabled = false;
+    config.catalogues.openfoodfacts.enabled = false;
     let egress = crate::resolver::egress::Egress::new(config.egress.clone());
     assert!(runner::to_start(runner::importers(&config, &egress), &config).is_empty());
     runner::note_unstarted(&pool, &config).await.unwrap();

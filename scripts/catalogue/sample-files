@@ -5,7 +5,7 @@
 # update from a second sample that rewrites only the changed rows, and the catalogue switched off
 # leaving search at once.
 #
-# usage: scripts/catalogue-sample openalex|podcastindex|software|tranco|gleif [--keep] [--help]
+# usage: scripts/catalogue-sample openalex|podcastindex|software|tranco|gleif|openfoodfacts [--keep] [--help]
 #
 # What each reads (about 300 MB at most per catalogue):
 #   openalex      the first 80 MB of three works files of the newest snapshot (two dates) and 40 MB
@@ -20,12 +20,15 @@
 #   gleif         the first 150 MB of the newest golden copy's level 1 archive (its whole records,
 #                 zipped again), the whole level 2 relationship file and the five mapping files
 #                 (about 115 MB); the update reads the copy's real day delta files
+#   openfoodfacts the first 150 MB of the export (its whole lines, gzipped again), the brands,
+#                 categories and labels taxonomies (6 MB), and the newest delta file for the update
 # The update reads a second sample made from the first: a few items changed and a few gone
 # (OpenAlex: the later file; Tranco: the list without a read site, its rows aged 40 days).
 # Last, each importer reads through its own download path from the official URLs where that
 # stays small: software's F-Droid index and Flathub catalogue (and the crates.io dump's version,
 # not the dump), Tranco's list of the day, OpenAlex's manifest (no works file), GLEIF's API and
-# the newest copy's day delta files (its 0.5 GB full archive is not read whole). Podcast Index's
+# the newest copy's day delta files (its 0.5 GB full archive is not read whole), Open Food Facts'
+# list of delta files and its newest one (its 1.6 GB export is not read whole). Podcast Index's
 # official archive (1.9 GB, no ranged requests) is not read.
 #
 # Environment:
@@ -44,8 +47,8 @@
 set -euo pipefail
 
 catalogue=${1:-}
-usage="usage: scripts/catalogue-sample openalex|podcastindex|software|tranco|gleif [--keep] [--help]"
-case $catalogue in openalex|podcastindex|software|tranco|gleif) ;; *) echo "$usage" >&2; exit 2 ;; esac
+usage="usage: scripts/catalogue-sample openalex|podcastindex|software|tranco|gleif|openfoodfacts [--keep] [--help]"
+case $catalogue in openalex|podcastindex|software|tranco|gleif|openfoodfacts) ;; *) echo "$usage" >&2; exit 2 ;; esac
 shift
 keep=0
 while [ $# -gt 0 ]; do
@@ -365,6 +368,48 @@ EOF
   rm -f "$s/latest.json"
   from=("--from" "$s") from2=("--from" "$s2")
   ;;
+openfoodfacts)
+  # The first 150 MB of the export (its whole lines, gzipped again), the three taxonomies, and
+  # the newest delta file for the update.
+  fetch https://static.openfoodfacts.org/data/en.openfoodfacts.org.products.csv.gz "$s/head.gz" $((150 * 1024 * 1024))
+  python3 -I - "$s/head.gz" "$s/products.csv.gz" > "$work/off-records" <<'EOF'
+import gzip, sys, zlib
+src, out = sys.argv[1:3]
+d = zlib.decompressobj(16 + zlib.MAX_WBITS)
+count = -1
+rest = b""
+with open(src, "rb") as f, gzip.open(out, "wb", compresslevel=1) as o:
+    while True:
+        c = f.read(1 << 20)
+        if not c:
+            break
+        try:
+            data = rest + d.decompress(c)
+        except zlib.error:
+            break
+        cut = data.rfind(b"\n") + 1
+        o.write(data[:cut])
+        count += data[:cut].count(b"\n")
+        rest = data[cut:]
+print(count)
+EOF
+  rm -f "$s/head.gz"
+  note records_read "$(cat "$work/off-records")"
+  rm -f "$work/off-records"
+  for t in brands categories labels; do
+    fetch "https://static.openfoodfacts.org/data/taxonomies/$t.json" "$s/$t.json"
+  done
+  fetch https://static.openfoodfacts.org/data/delta/index.txt "$work/off-index"
+  newest=$(python3 -I -c 'import re,sys
+names=[l.strip() for l in open(sys.argv[1]) if re.fullmatch(r"openfoodfacts_products_[0-9]{1,12}_[0-9]{1,12}\.json\.gz", l.strip())]
+print(max(names, key=lambda n: int(n.split("_")[3].split(".")[0])) if names else "")' "$work/off-index")
+  rm -f "$work/off-index"
+  [ -n "$newest" ] || fail "no delta file in the database's list"
+  delta_from=${newest#openfoodfacts_products_}; delta_from=${delta_from%%_*}
+  fetch "https://static.openfoodfacts.org/data/delta/$newest" "$s2/$newest"
+  for t in brands categories labels; do cp "$s/$t.json" "$s2/$t.json"; done
+  from=("--from" "$s") from2=("--from" "$s2")
+  ;;
 esac
 note downloaded_bytes "$downloaded"
 echo "sample read: $downloaded bytes"
@@ -401,7 +446,7 @@ enabled = $1
 EOF
   # Every other catalogue is off: the daemon started for the checks runs none of their importers
   # (and Tranco's reads do not wait for the large catalogues' first imports).
-  for other in wikidata musicbrainz osm openalex podcastindex software tranco gleif; do
+  for other in wikidata musicbrainz osm openalex podcastindex software tranco gleif openfoodfacts; do
     [ $other = $catalogue ] || printf '[catalogues.%s]\nenabled = false\n' "$other" >> "$run/pinakes.toml"
   done
 }
@@ -440,12 +485,19 @@ case $catalogue in
   software) rule="NOT ((source='crates.io' AND uri='https://crates.io/crates/'||substr(source_id,11) AND 'crate:'||replace(lower(substr(source_id,11)),'_','-') = ANY(keys)) OR (source='f-droid' AND uri='https://f-droid.org/packages/'||substr(source_id,9) AND 'android:'||substr(source_id,9) = ANY(keys)) OR (source='flathub' AND uri='https://flathub.org/apps/'||substr(source_id,9) AND 'flathub:'||substr(source_id,9) = ANY(keys)))" ;;
   tranco) rule="uri<>'https://'||source_id||'/' OR NOT ('homepage:'||regexp_replace(source_id,'^www\.','') = ANY(keys))" ;;
   gleif) rule="uri<>'lei:'||source_id OR NOT ('lei:'||source_id = ANY(keys)) OR details->'card'->'facts'->>'lei'<>source_id" ;;
+  openfoodfacts) rule="uri<>'https://world.openfoodfacts.org/product/'||source_id OR details->'ids'->'barcode'->>0<>source_id" ;;
 esac
+if [ $catalogue = openfoodfacts ]; then
+  note with_ids "$(psql -c "SELECT json_object_agg(k, n) FROM (SELECT k, count(*) n FROM catalogue_card, jsonb_object_keys(ids) k WHERE catalogue='openfoodfacts' GROUP BY k) x")"
+  note with_gtin_key "$(psql -c "SELECT count(*) FROM catalogue_card WHERE catalogue='openfoodfacts' AND keys::text LIKE '%gtin:%'")"
+  note details_bytes_avg "$(psql -c "SELECT round(avg(octet_length(details::text))) FROM catalogue_card WHERE catalogue='openfoodfacts'")"
+  note ids_bytes_avg "$(psql -c "SELECT round(avg(coalesce(octet_length(ids::text),0))) FROM catalogue_card WHERE catalogue='openfoodfacts'")"
+fi
 if [ $catalogue = gleif ]; then
-  note with_ids "$(psql -c "SELECT json_object_agg(k, n) FROM (SELECT k, count(*) n FROM catalogue_card, jsonb_object_keys(details->'ids') k WHERE catalogue='gleif' GROUP BY k) x")"
+  note with_ids "$(psql -c "SELECT json_object_agg(k, n) FROM (SELECT k, count(*) n FROM catalogue_card, jsonb_object_keys(ids) k WHERE catalogue='gleif' GROUP BY k) x")"
   note with_relations "$(psql -c "SELECT count(*) FROM catalogue_card WHERE catalogue='gleif' AND details ? 'relations'")"
   note details_bytes_avg "$(psql -c "SELECT round(avg(octet_length(details::text))) FROM catalogue_card WHERE catalogue='gleif'")"
-  note ids_bytes_avg "$(psql -c "SELECT round(avg(coalesce(octet_length((details->'ids')::text),0))) FROM catalogue_card WHERE catalogue='gleif'")"
+  note ids_bytes_avg "$(psql -c "SELECT round(avg(coalesce(octet_length(ids::text),0))) FROM catalogue_card WHERE catalogue='gleif'")"
 fi
 bad=$(psql -c "SELECT count(*) FROM catalogue_card WHERE $rule")
 [ "$bad" = 0 ] || fail "$bad cards without their canonical link or own key"
@@ -464,7 +516,7 @@ db, cat = sys.argv[1], sys.argv[2]
 def q(sql):
     return subprocess.run(['psql', '-X', '-At', '-d', db, '-c', sql], check=True, capture_output=True, text=True).stdout.strip()
 where = {"openalex": "uri LIKE 'doi:%' AND EXISTS(SELECT 1 FROM unnest(keys) k WHERE k LIKE 'pmid:%')",
-         "podcastindex": "true", "software": "source='crates.io'", "tranco": "true", "gleif": "true"}[cat]
+         "podcastindex": "true", "software": "source='crates.io'", "tranco": "true", "gleif": "true", "openfoodfacts": "true"}[cat]
 row = q(f"SELECT source_id||chr(9)||uri||chr(9)||name FROM catalogue_card WHERE catalogue='{cat}' AND {where} AND name ~ '^[[:alnum:] ]{{4,60}}$' ORDER BY fame DESC, source_id LIMIT 1")
 sid, uri, name = row.split('\t', 2)
 # A DOI root (`doi:…`, as the card stores its DOI link) is shared as its doi.org page.
@@ -476,6 +528,8 @@ if cat == "software":
     links += [f"https://docs.rs/{sid[len('crates.io/'):]}"]
 if cat == "tranco":
     links += [f"http://www.{sid}/"]
+if cat == "openfoodfacts":
+    links = [f"https://world.openfoodfacts.org/product/{sid}", f"https://fr.openfoodfacts.org/produit/{sid}/x"]
 if cat == "gleif":
     links = [f"https://www.gleif.org/lei/{sid}", f"lei:{sid.lower()}", f"https://api.gleif.org/api/v1/lei-records/{sid}"]
 print(sid); print(name.replace('\n', ' ')); print(uri)
@@ -571,6 +625,7 @@ case $catalogue in
   openalex) [ "$(($(field changed) + $(field inserted)))" -ge 1 ] || fail "the update wrote nothing" ;;
   tranco) [ "$(field removed)" -ge 1 ] || fail "the site off the list kept its card" ;;
   gleif) [ "$(($(field changed) + $(field inserted)))" -ge 1 ] || fail "the day's delta wrote nothing" ;;
+  openfoodfacts) [ "$(($(field changed) + $(field inserted)))" -ge 1 ] || fail "the delta file wrote nothing" ;;
 esac
 psql -c "DROP TABLE sample_before"
 
@@ -654,6 +709,17 @@ gleif)
   [ "$read_version" = "$published" ] || fail "the official day delta was not read (position: $(position))"
   after=$(psql -c "SELECT count(*) FROM catalogue_card WHERE catalogue='gleif'")
   note official "{\"version\": \"$read_version\", \"cards_before\": $before, \"cards_after\": $after}"
+  ;;
+openfoodfacts)
+  # The database's list and its newest delta file through the importer's own path: the cards
+  # set to hold everything up to that file's start.
+  psqlv "$delta_from" "UPDATE catalogue_state SET position=jsonb_build_object('version','sample','to',(:'v')::bigint) WHERE catalogue='openfoodfacts'"
+  before=$(psql -c "SELECT count(*) FROM catalogue_card WHERE catalogue='openfoodfacts'")
+  import "$run/official.log" --update
+  read_to=$(psql -c "SELECT position->>'to' FROM catalogue_state WHERE catalogue='openfoodfacts'")
+  [ "$read_to" -gt "$delta_from" ] || fail "the official delta was not read (position: $(position))"
+  after=$(psql -c "SELECT count(*) FROM catalogue_card WHERE catalogue='openfoodfacts'")
+  note official "{\"delta\": \"$newest\", \"to\": $read_to, \"cards_before\": $before, \"cards_after\": $after}"
   ;;
 esac
 note db_bytes "$(psql -c "SELECT pg_database_size(current_database())")"

@@ -831,13 +831,15 @@ async fn import(
 /// another bucket URL; Podcast Index, the archive or its `.db`; software, `REGISTRY=FILE|URL` once
 /// per registry replaced (`crates.io`, `f-droid`, its `entry.json`, `flathub`); Tranco, a list
 /// file; GLEIF, a directory of its files (`lei2.csv[.zip]`, optionally `rr` and the mapping
-/// files). Without `http.contact` only local files are read, and Tranco not at all.
+/// files); Open Food Facts, a directory holding `products.csv[.gz]` and optionally the taxonomies
+/// and delta files. Without `http.contact` only local files are read, and Tranco not at all.
 fn importer_for(
     config: &Config,
     options: &ImportOptions<'_>,
 ) -> Result<std::sync::Arc<dyn pinakes_core::catalogue::run::Importer>> {
     use pinakes_core::catalogue::{
-        fetch::Input, gleif, musicbrainz, openalex, osm, podcastindex, software, tranco, wikidata,
+        fetch::Input, gleif, musicbrainz, openalex, openfoodfacts, osm, podcastindex, software,
+        tranco, wikidata,
     };
     use std::sync::Arc;
     let catalogue = options.catalogue;
@@ -897,6 +899,19 @@ fn importer_for(
                 None => gleif::Source::Official,
             };
             Arc::new(gleif::Gleif::new(source, contact)?)
+        }
+        Catalogue::Openfoodfacts => {
+            let source = match from {
+                Some(from) if pinakes_core::catalogue::fetch::from_url(from)?.is_some() => {
+                    bail!("--from: the openfoodfacts importer reads a local directory of its files (its downloads are the database's)")
+                }
+                Some(dir) => openfoodfacts::Source::Dir(PathBuf::from(dir)),
+                None if contact.is_empty() => {
+                    bail!("set http.contact (or PINAKES__HTTP__CONTACT): Open Food Facts' files are asked for with the operator's contact")
+                }
+                None => openfoodfacts::Source::Official,
+            };
+            Arc::new(openfoodfacts::OpenFoodFacts::new(source, contact)?)
         }
         Catalogue::Openalex | Catalogue::Podcastindex | Catalogue::Software | Catalogue::Tranco => {
             // Tranco reads homepages over the network whatever its list.
@@ -2432,7 +2447,7 @@ mod tests {
             .await
             .unwrap();
         let printed = String::from_utf8(out).unwrap();
-        assert_eq!(printed.lines().count(), 9);
+        assert_eq!(printed.lines().count(), 10);
         let wikidata: Vec<_> = printed.lines().nth(1).unwrap().split_whitespace().collect();
         assert_eq!(wikidata[..2], ["wikidata", "no"]);
         let _ = std::fs::remove_dir_all(&root);

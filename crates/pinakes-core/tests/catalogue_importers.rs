@@ -2226,7 +2226,8 @@ fn the_daemon_registers_these_importers_only_with_a_contact() {
             "podcastindex",
             "tranco",
             "software",
-            "gleif"
+            "gleif",
+            "openfoodfacts"
         ]
     );
 }
