@@ -160,7 +160,8 @@ pub fn service_name(uri: &str) -> Option<&'static str> {
 /// 2. the service a link is on when its URL alone says (a music service, a Wikipedia edition,
 ///    MusicBrainz, Wikidata, a service the lookups know), so a card not read yet never shows a
 ///    raw host for it;
-/// 3. the name of the source that reads the link ([`source_site`]), whatever its read stored;
+/// 3. the name of the source that reads the link or its host ([`source_site`]), whatever its
+///    read stored;
 /// 4. the name the read gave (`doc_site`: the page's `og:site_name`, its JSON-LD site name or
 ///    `application-name`, or what its source stored), as [`site_name`] cleans it, unless it only
 ///    spells the host;
@@ -189,11 +190,12 @@ pub fn site(uri: &str, doc_site: Option<&str>, host: Option<&str>) -> Option<Str
 /// The one name `facet=host` gives a host (`HostFacet::site`), from a few of its links in a
 /// fixed order (`uris`) and the name its documents give most often (`doc_site`, the most
 /// frequent first, ties by text), by the order [`site`] follows for a card: the service its
-/// links are on, the source that reads them, that name, the also-on sources' name, the host
-/// without `www.`. The same set always gives the same name.
+/// links are on, the source that reads the host or its links, that name, the also-on sources'
+/// name, the host without `www.`. The same set always gives the same name.
 pub fn host_site(host: &str, uris: &[&str], doc_site: Option<&str>) -> String {
     uris.iter()
         .find_map(|u| service_site(u))
+        .or_else(|| host_source_site(host).map(Into::into))
         .or_else(|| uris.iter().find_map(|u| source_site(u)).map(Into::into))
         .or_else(|| doc_site.and_then(|s| site_name(s, Some(host))))
         .or_else(|| uris.iter().find_map(|u| link_site(u)).map(Into::into))
@@ -263,9 +265,60 @@ fn bare_host(host: &str) -> Option<String> {
 /// ([`crate::event::adapters::Definition::site`]: `Google Calendar`). A source of many sites
 /// (a forum software, a forge) names none.
 pub fn source_site(uri: &str) -> Option<&'static str> {
-    crate::sources::reading(uri)
-        .and_then(|s| s.site(uri))
+    web_url(uri)
+        .and_then(|u| u.host_str().and_then(host_source_site))
+        .or_else(|| crate::sources::reading(uri).and_then(|s| s.site(uri)))
         .or_else(|| crate::event::adapters::detect(uri).and_then(|d| d.site.as_deref()))
+}
+/// The name of the source that reads links on `host`, whatever the page: an official source
+/// whose own example links are on that host and name it (`x.com` → `X`, `gitlab.com` →
+/// `GitLab`), or an event platform on one of its domains or their subdomains
+/// (`calendar.google.com` → `Google Calendar`, also for a calendar's embed page). `www.` and
+/// case aside. A host two sources name differently is named by neither.
+pub fn host_source_site(host: &str) -> Option<&'static str> {
+    static BY_HOST: std::sync::OnceLock<std::collections::HashMap<String, Option<&'static str>>> =
+        std::sync::OnceLock::new();
+    let bare = |h: &str| {
+        let h = h.trim_end_matches('.').to_ascii_lowercase();
+        h.strip_prefix("www.").map(str::to_owned).unwrap_or(h)
+    };
+    let by_host = BY_HOST.get_or_init(|| {
+        let mut map = std::collections::HashMap::new();
+        for source in crate::sources::REGISTRY {
+            for example in source.examples().iter().filter(|e| source.reads(e.uri)) {
+                let (Some(name), Some(url)) = (source.site(example.uri), web_url(example.uri))
+                else {
+                    continue;
+                };
+                let Some(h) = url.host_str() else { continue };
+                map.entry(bare(h))
+                    .and_modify(|n: &mut Option<&'static str>| {
+                        if *n != Some(name) {
+                            *n = None;
+                        }
+                    })
+                    .or_insert(Some(name));
+            }
+        }
+        map
+    });
+    let host = bare(host);
+    if let Some(name) = by_host.get(&host) {
+        return *name;
+    }
+    crate::event::adapters::definitions().iter().find_map(|d| {
+        let name = d.site.as_deref()?;
+        d.domains
+            .iter()
+            .any(|dom| {
+                let dom = bare(dom);
+                host == dom
+                    || host
+                        .strip_suffix(dom.as_str())
+                        .is_some_and(|p| p.ends_with('.'))
+            })
+            .then_some(name)
+    })
 }
 /// The name the also-on sources' own links give the service a link is on
 /// (`also_on::Source::link_site`: a Netflix or Letterboxd title, a Pocket Casts show).
@@ -831,6 +884,27 @@ mod tests {
         ] {
             assert_eq!(site(uri, doc_site, host(uri).as_deref()).as_deref(), Some(want), "{uri}");
         }
+        // The source's name is the host's: a page it does not read on that host has it too.
+        for (uri, want) in [
+            ("https://x.com/home", "X"),
+            (
+                "https://calendar.google.com/calendar/embed?src=abc%40group.calendar.google.com",
+                "Google Calendar",
+            ),
+            ("https://p52-caldav.icloud.com/published/2/abc", "iCloud"),
+            ("https://eur-lex.europa.eu/homepage.html", "EUR-Lex"),
+        ] {
+            assert_eq!(
+                site(uri, None, host(uri).as_deref()).as_deref(),
+                Some(want),
+                "{uri}"
+            );
+        }
+        assert_eq!(host_source_site("WWW.SEC.GOV."), Some("SEC.gov"));
+        assert_eq!(host_source_site("gitlab.com"), Some("GitLab"));
+        assert_eq!(host_source_site("salsa.debian.org"), None);
+        assert_eq!(host_source_site("delvingbitcoin.org"), None);
+        assert_eq!(host_source_site("notcalendar.google.com.example"), None);
         // A pubky object stays its app's, and a link a service's URL names its service's.
         assert_eq!(
             site("pubky://k/pub/loopky/decks/1", Some("x"), None).as_deref(),
@@ -892,7 +966,16 @@ mod tests {
             host_site("x.com", &["https://x.com/a/status/1"], Some("x.com")),
             "X"
         );
-        assert_eq!(host_site("x.com", &["https://x.com/home"], None), "x.com");
+        // A host its source reads is named after it whatever the page.
+        assert_eq!(host_site("x.com", &["https://x.com/home"], None), "X");
+        assert_eq!(
+            host_site(
+                "calendar.google.com",
+                &["https://calendar.google.com/calendar/embed?src=abc%40group.calendar.google.com"],
+                None
+            ),
+            "Google Calendar"
+        );
         assert_eq!(
             host_site(
                 "www.netflix.com",

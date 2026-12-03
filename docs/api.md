@@ -257,9 +257,9 @@ An occurrence's `refs` are its feed's. A gone social post's `refs` name its own 
    Wikidata, a service the also-on lookups know): that service's name (`Apple Music`,
    `Wikipedia (de)`, `OpenStreetMap`), whatever the page calls itself and even before the card is
    read;
-3. a link a source reads ([Sources](sources/README.md), an event platform): the service's own
-   name (`X`, `SEC.gov`, `EUR-Lex`, `Google Calendar`), whatever its read stored. A source of many
-   sites (Discourse forums, Forgejo and GitLab instances, Mastodon servers, mailing-list
+3. a link a source reads ([Sources](sources/README.md), an event platform), or any page on a host
+   it reads: the service's own name (`X`, `SEC.gov`, `EUR-Lex`, `Google Calendar`), whatever its
+   read stored. A source of many sites (Discourse forums, Forgejo and GitLab instances, Mastodon servers, mailing-list
    archives, Stack Exchange sites) names none: its cards go on to 4;
 4. the site name the read gave: a web page's `og:site_name`, else its JSON-LD `WebSite` name,
    else its `application-name`; a card read from an official API without a host of its own, the
