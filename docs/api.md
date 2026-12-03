@@ -251,16 +251,30 @@ An occurrence's `refs` are its feed's. A gone social post's `refs` name its own 
 
 #### site
 
-`site` names the publishing site:
+`site` names the publishing site, the first of:
 
-- a web page: the page's own site name (`og:site_name`), else its host;
-- a `pubky://` object: the app's path segment (`loopky`), not the public key;
-- a link whose URL names a known service (a music service, a Wikipedia edition, MusicBrainz,
-  Wikidata, a service the also-on lookups know): that service's name (`Apple Music`,
-  `Wikipedia (de)`, `OpenStreetMap`), whatever the page calls itself and even before the card is
-  read;
-- a card read from an official API without a host of its own: the service's name
-  (`Federal Register`).
+1. a `pubky://` object: the app's path segment (`loopky`), not the public key;
+2. a link whose URL names a known service (a music service, a Wikipedia edition, MusicBrainz,
+   Wikidata, a service the also-on lookups know): that service's name (`Apple Music`,
+   `Wikipedia (de)`, `OpenStreetMap`), whatever the page calls itself and even before the card is
+   read;
+3. a link a source reads ([Sources](sources/README.md), an event platform), or any page on a host
+   it reads: the service's own name (`X`, `SEC.gov`, `EUR-Lex`, `Google Calendar`), whatever its
+   read stored. A source of many sites (Discourse forums, Forgejo and GitLab instances, Mastodon servers, mailing-list
+   archives, Stack Exchange sites) names none: its cards go on to 4;
+4. the site name the read gave: a web page's `og:site_name`, else its JSON-LD `WebSite` name,
+   else its `application-name`; a card read from an official API without a host of its own, the
+   service's name (`Federal Register`);
+5. the name Pinakes's own Also on links give the service, for a page that names no site
+   (`Netflix`, `Letterboxd`, `Pocket Casts`);
+6. the host without a leading `www.` (`privacyguides.org`).
+
+A name is plain text with control and invisible characters (zero-width characters, bidirectional
+marks, soft hyphens) removed, its white space collapsed and trimmed, cut to 64 characters. A name
+that only spells the host (`www.example.org`, `example.org`) counts as none. Pinakes never makes a
+name up: each is a service's own name or one the page gives. `site` is worked out when the card is
+served, so a change to these rules reaches every stored card at once; a page's own name changes
+only when the page is read again.
 
 #### open_in
 
@@ -385,7 +399,7 @@ counts:
 | `name` | The shape and the site: "Post on instagram.com", "Video on instagram.com", "Profile on instagram.com" |
 | `description` | "Blocked by the site." |
 | `image` | `null` |
-| `site` | The source's site (`instagram.com`) |
+| `site` | The source's service (`Instagram`) |
 | `embed` | The site's frame when the link alone gives one ([Embed](#embed)): an Instagram post or reel keeps Instagram's captioned frame. Else `null` (a profile, or a site whose frame comes only from a read). |
 | `facts` | On a [resource read](#resource-read): `blocked` is `"true"` ([Facts](#facts)). Rows of a search, lookup or group carry no `facts`: read the resource (`GET /v1/resources/{id}`) to tell. |
 
@@ -1494,9 +1508,11 @@ The `type` facet does not count links with no type yet. So a client that groups 
 
 `host` is the host as `host=` takes it: exactly as the links' URLs name it, so `www.youtube.com`
 and `youtube.com` are two entries. `site` is the name the cards show (`YouTube`,
-`Wikipedia (en)`): the service Pinakes knows by the URL, else the site name the documents give
-most often, else the host. A host that `pubky://` objects use is a user's key, not a service, and
-is left out; `host=<user key>` still filters by it.
+`Wikipedia (en)`, `X`), by the order of [site](#site): the service Pinakes knows by the URL, else
+the source that reads the host's links, else the site name the host's documents give most often
+(ties by text), else the name of Pinakes's own links, else the host without `www.`. Each host has
+one `site`, and the same set always gives the same one. A host that `pubky://` objects use is a
+user's key, not a service, and is left out; `host=<user key>` still filters by it.
 
 ```text
 GET /v1/search?facet=host&type=MusicRecording

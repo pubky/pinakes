@@ -463,6 +463,9 @@ impl Source for Instagram {
     fn name(&self) -> &'static str {
         "instagram"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("Instagram")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {

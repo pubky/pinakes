@@ -120,6 +120,9 @@ impl Source for StackerNews {
     fn name(&self) -> &'static str {
         "stacker_news"
     }
+    fn site(&self, _uri: &str) -> Option<&'static str> {
+        Some("Stacker News")
+    }
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {

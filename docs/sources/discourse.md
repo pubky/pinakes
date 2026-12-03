@@ -67,7 +67,7 @@ The read asks for the body of error answers too. The answers mean:
 
 ## Card
 
-`site` is the forum's host. `description` is the start of the shown post's text: plain text of at
+`site` is the forum's host without `www.`. `description` is the start of the shown post's text: plain text of at
 most 200 characters.
 
 ### Topics

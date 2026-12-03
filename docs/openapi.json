@@ -262,7 +262,7 @@
             "type": "array"
           },
           "site": {
-            "description": "The publishing site: the app for `pubky://` objects (e.g. `loopky`); the service a\nlink's URL names (`Apple Music`, `Wikipedia (de)`, `MusicBrainz`, `Wikidata`,\n`OpenStreetMap`); else the site name the document gives, else the host. Plain text, like\nevery text field.",
+            "description": "The publishing site: the app for `pubky://` objects (e.g. `loopky`); the service a\nlink's URL names (`Apple Music`, `Wikipedia (de)`, `MusicBrainz`, `Wikidata`,\n`OpenStreetMap`); else the name of the source that reads it (`X`, `EUR-Lex`); else the\nsite name the page gives (`og:site_name`, `application-name`); else the host without\n`www.`. Never a name Pinakes made up. Plain text, like every text field.",
             "type": [
               "string",
               "null"
@@ -1011,7 +1011,7 @@
             "type": "string"
           },
           "site": {
-            "description": "The service's name as its cards show it in `site` (`YouTube`, `Wikipedia (en)`), else\nthe host. Plain text.",
+            "description": "The service's name as its cards show it in `site` (`YouTube`, `Wikipedia (en)`, `X`): the\nservice its links are on, else the source that reads them, else the site name their pages\ngive most often, else the host without `www.`. One per host. Plain text.",
             "type": "string"
           }
         },

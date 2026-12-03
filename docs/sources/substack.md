@@ -73,7 +73,7 @@ after a day, then after 2, 4 and 7 more days, and every 7 days while one refusal
 
 ## Card
 
-`site` is `substack.com`. A description is cut to 200 characters.
+`site` is `Substack`. A description is cut to 200 characters.
 
 - A **publication** is a `Blog`, named by its page title without " | Substack" (or
   `{name}.substack.com` without a title). Its description is the page's, without Substack's own
