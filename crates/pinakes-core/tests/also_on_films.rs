@@ -287,9 +287,52 @@ async fn a_tmdb_movie_gets_its_wikidata_key_and_wikipedia_editions() {
         .collect();
     assert!(wikipedia.len() > 50, "{}", wikipedia.len());
     assert_eq!(wikipedia[0], "https://en.wikipedia.org/wiki/The_Matrix");
-    assert!(found
+    // The service links first, keyed by the IMDb ID; the editions last, keyed by the item.
+    let first = found
         .links
         .iter()
+        .position(|l| l.site.starts_with("Wikipedia ("))
+        .unwrap();
+    assert!(found.links[..first]
+        .iter()
         .all(|l| l.key.as_deref() == Some("imdb:tt0133093")));
+    assert!(found.links[first..]
+        .iter()
+        .all(|l| l.key.as_deref() == Some("wikidata:Q83495")));
     assert!(!sites(&found).contains(&"TMDB"), "never the card's own service");
+}
+
+/// An item that names two IMDb IDs is not either title's: no Q-id key, and its Wikipedia
+/// editions join nothing (no key, not the IMDb ID's either).
+#[tokio::test]
+async fn an_item_with_two_imdb_ids_keys_no_edition() {
+    let mut item: serde_json::Value =
+        serde_json::from_slice(&read("films", "wikidata-q83495.json.gz")).unwrap();
+    let mut second = item["entities"]["Q83495"]["claims"]["P345"][0].clone();
+    second["mainsnak"]["datavalue"]["value"] = "tt0234215".into();
+    item["entities"]["Q83495"]["claims"]["P345"]
+        .as_array_mut()
+        .unwrap()
+        .push(second);
+    let url = "https://www.wikidata.org/w/api.php?action=wbgetentities&ids=Q83495&props=claims%7Csitelinks%2Furls&format=json";
+    let cx = cx(
+        Recorded::with_bodies(&[(url, "application/json", item.to_string())]),
+        Config::default(),
+    );
+    let found = Films
+        .lookup(&cx, &subject("https://www.themoviedb.org/movie/603", None, None))
+        .await
+        .unwrap();
+    assert!(
+        !keys(&found).iter().any(|k| k.starts_with("wikidata:")),
+        "{:?}",
+        keys(&found)
+    );
+    let editions: Vec<_> = found
+        .links
+        .iter()
+        .filter(|l| l.site.starts_with("Wikipedia ("))
+        .collect();
+    assert!(!editions.is_empty());
+    assert!(editions.iter().all(|l| l.key.is_none()));
 }

@@ -76,7 +76,8 @@ them.
 The keys are `imdb:{tt…}` and `wikidata:{Q-id}`. Each names one title, so a group holds at most
 one of each. Every link of a title with an IMDb ID carries that key, so a tagged Netflix, Trakt or
 Letterboxd link joins the title's [group](../api.md#groups). The links of a title without one
-carry no key, except its Wikipedia editions, which carry the Q-id key when there is one.
+carry no key. The Wikipedia editions come last and carry the Q-id key when the item is the
+title's own, else no key (never the IMDb ID's).
 
 The Q-id is a key only when the ID the item was found by is the item's only value of that
 property (P345 for an IMDb or TVmaze link, else the link's own property, such as P4947 for a TMDB

@@ -423,18 +423,26 @@ impl Source for Films {
                     via: "wikidata".into(),
                 });
             }
-            // Its Wikipedia editions, the major languages first, as on a Wikipedia card.
-            found
-                .links
-                .extend(crate::wikipedia::editions(item, None).into_iter().map(|mut l| {
-                    if !own {
-                        l.key = None;
-                    }
-                    l
-                }));
         }
+        // The item's Wikipedia editions, the major languages first, as on a Wikipedia card: last,
+        // after every service's link (the per-source link cap cuts editions, never a service),
+        // keyed by the item when it is the title's own, else by nothing.
+        let own = found.keys.iter().any(|k| k.key.starts_with("wikidata:"));
+        let editions: Vec<Link> = item
+            .as_ref()
+            .map(|item| crate::wikipedia::editions(item, None))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|mut l| {
+                if !own {
+                    l.key = None;
+                }
+                l
+            })
+            .collect();
         let Some(tt) = tt else {
             found.links.retain(|l| l.site != site(&film));
+            found.links.extend(editions);
             return deferred.finish(found);
         };
         // A link's own service is the card itself.
@@ -455,6 +463,7 @@ impl Source for Films {
         // Every link is the title's, reached through its IMDb ID: a tagged one joins by it.
         let key = format!("imdb:{tt}");
         found.links = found.links.into_iter().map(|l| l.keyed(&key)).collect();
+        found.links.extend(editions);
         deferred.finish(found)
     }
 }
