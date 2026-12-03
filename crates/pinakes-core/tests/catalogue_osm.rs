@@ -1134,6 +1134,22 @@ async fn a_stamp_takes_no_lock_and_copies_nothing(pool: PgPool) {
     assert_eq!(at, 1);
 }
 
+/// A map cell's type is a card's type name (`is_card_type`), as the cards' own: the table refuses
+/// another.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_map_cell_takes_only_a_card_type(pool: PgPool) {
+    let insert = |r#type: &str| {
+        format!("INSERT INTO catalogue_map_cell VALUES (4,0,0,'osm','{type}',1,0,0)")
+    };
+    sqlx::query(&insert("Place")).execute(&pool).await.unwrap();
+    let error = sqlx::query(&insert("schema:Place"))
+        .execute(&pool)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("catalogue_map_cell_type_check"), "{error}");
+}
+
 /// Two transactions writing points of one catalogue into the same cells in opposite orders do
 /// not deadlock: the cells are touched one transaction at a time.
 #[sqlx::test(migrations = "../../migrations")]

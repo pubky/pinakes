@@ -1844,6 +1844,10 @@ without a contact they ask nothing, and `catalogue status` says they wait for on
 | `point`, `fame`, `details` | A point, a 0–1 fame from the source's own signal, and the catalogue's own extras |
 | `ids` | What identifies the item in other databases and its pages there, as the source gives them: an object of scheme (a Wikidata property, a sitelink's site, a MusicBrainz relation type, an OSM tag, the registry's field name) to values, sorted, at most 32 values a scheme and 64 KiB a card. Kept as data: no key, link, field or search reads it, and it goes with its card (a switched-off catalogue's are not read, a dropped one's are deleted). They are part of the card's content hash, so a change in them alone is a change of the card (queued for the text index and the catalogue join like any change), and the first import after an upgrade from a build without `ids` rewrites, once, every card that has some (and MusicBrainz reads its dump again: its spill files from before are not reused). Each catalogue's page lists its schemes |
 
+The table checks each card's type and the caps of its texts and lists (a name of 1 to 512 bytes, at
+most 32 other names, 32 labels, 64 keys of up to 512 bytes and 32 related links, a description of up
+to 2048 bytes); a write leaves out a card over one and writes the rest of its part.
+
 `catalogue_state` holds one row per catalogue: its phase (`idle`, `import`, `update`, `failed`,
 `disabled`), the run under way and where it resumes, where the next update starts, its cards, the
 upstream version, when the last full import and update finished, how current its cards are

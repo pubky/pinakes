@@ -1458,6 +1458,35 @@ CREATE FUNCTION is_catalogue(name text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     AS $$ SELECT name IN ('wikidata', 'musicbrainz', 'osm', 'openalex', 'podcastindex', 'tranco', 'software', 'gleif', 'openfoodfacts') $$;
 
+-- Whether `type` is a type name as cards store theirs: a bare schema.org (or Pinakes) type name
+-- (`Person`, `3DModel`; never `schema:Person`). A test holds every known type to it.
+CREATE FUNCTION is_card_type(type text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$ SELECT type ~ '^[A-Za-z0-9]{1,64}$' $$;
+
+-- Whether a catalogue card's texts and lists are within the caps `Card::checked` holds a card to
+-- (`catalogue.rs`, whose constants a test holds equal to these numbers): a type name, a name of 1
+-- to 512 bytes, at most 32 other names of 1 to 512 bytes, a description of 1 to 2048 bytes, at
+-- most 32 labels of 1 to 20 characters, at most 64 keys of 1 to 512 bytes and at most 32 related
+-- links of 1 to 2048 bytes. The table checks each row it inserts or whose capped columns an update
+-- names with it (`catalogue_card_caps`: a full import's stamp names none, so it pays nothing), and
+-- the importer's write leaves out a row it refuses (`catalogue::store`), so such a row never fails
+-- its part. PL/pgSQL, as it costs the least per row (a few microseconds).
+CREATE FUNCTION catalogue_card_fits(type text, name text, other_names text[], description text, labels text[], keys text[], related_uris text[]) RETURNS boolean
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+    AS $$ DECLARE x text;
+BEGIN
+    IF NOT coalesce(public.is_card_type(type) AND octet_length(name) BETWEEN 1 AND 512 AND coalesce(octet_length(description) BETWEEN 1 AND 2048, true)
+        AND cardinality(other_names) <= 32 AND cardinality(labels) <= 32 AND cardinality(keys) <= 64 AND cardinality(related_uris) <= 32, false) THEN
+        RETURN false;
+    END IF;
+    FOREACH x IN ARRAY other_names LOOP IF coalesce(octet_length(x) NOT BETWEEN 1 AND 512, true) THEN RETURN false; END IF; END LOOP;
+    FOREACH x IN ARRAY labels LOOP IF coalesce(char_length(x) NOT BETWEEN 1 AND 20, true) THEN RETURN false; END IF; END LOOP;
+    FOREACH x IN ARRAY keys LOOP IF coalesce(octet_length(x) NOT BETWEEN 1 AND 512, true) THEN RETURN false; END IF; END LOOP;
+    FOREACH x IN ARRAY related_uris LOOP IF coalesce(octet_length(x) NOT BETWEEN 1 AND 2048, true) THEN RETURN false; END IF; END LOOP;
+    RETURN true;
+END $$;
+
 -- One item a catalogue import holds (`catalogue`): Wikidata, MusicBrainz, OpenStreetMap, OpenAlex,
 -- Podcast Index, Tranco, software packages, GLEIF or Open Food Facts. The catalogue's importer is its only writer; the
 -- fetch queue, the refresh times and the change journal never touch these rows. `source` is the
@@ -1499,6 +1528,17 @@ CREATE TABLE catalogue_card (
 -- index) that finds room on its page is a heap-only update, with no new index entries (about one
 -- stamp in four when a whole catalogue is stamped).
 WITH (fillfactor = 80);
+-- A row over a cap is refused as a check refuses it (`catalogue_card_fits`).
+CREATE FUNCTION check_catalogue_card_caps() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$ BEGIN
+    IF NOT catalogue_card_fits(NEW.type, NEW.name, NEW.other_names, NEW.description, NEW.labels, NEW.keys, NEW.related_uris) THEN
+        RAISE EXCEPTION 'new row for relation "catalogue_card" violates check constraint "catalogue_card_caps_check"'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'catalogue_card_caps_check', TABLE = 'catalogue_card';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER catalogue_card_caps BEFORE INSERT OR UPDATE OF type, name, other_names, description, labels, keys, related_uris ON catalogue_card FOR EACH ROW EXECUTE FUNCTION check_catalogue_card_caps();
 -- Searches without text read each catalogue that is on in fame order, by type and by host too, so
 -- the cards of one switched off but not dropped are never read.
 CREATE INDEX catalogue_card_fame_idx ON catalogue_card USING btree (catalogue, fame DESC, id);
@@ -1638,7 +1678,7 @@ CREATE TABLE catalogue_map_cell (
     cx integer NOT NULL,
     cy integer NOT NULL,
     catalogue text NOT NULL CONSTRAINT catalogue_map_cell_catalogue_check CHECK (is_catalogue(catalogue)),
-    type text NOT NULL,
+    type text NOT NULL CONSTRAINT catalogue_map_cell_type_check CHECK (is_card_type(type)),
     cards bigint NOT NULL,
     sum_lon double precision NOT NULL,
     sum_lat double precision NOT NULL,

@@ -314,12 +314,13 @@ async fn write_part_counted(
             })
         })
         .collect();
-    // `fit` keeps the rows the table's checks take, as PostgreSQL measures them: `Card::checked`
-    // already holds a card to them, and a row it misjudged is refused here alone, never with
-    // its whole part (which would stop the run at the same part on every retry).
+    // `fit` keeps the rows the table's checks take, as PostgreSQL measures them (the caps of its
+    // texts and lists by the table's own `catalogue_card_fits`): `Card::checked` already holds a
+    // card to them, and a row it misjudged is refused here alone, never with its whole part
+    // (which would stop the run at the same part on every retry).
     let (inserted, changed, refused): (i64, i64, Vec<String>) = sqlx::query_as(
         "WITH input AS (SELECT * FROM jsonb_to_recordset($3::jsonb) AS x(source text,source_id text,uri text,type text,name text,other_names text[],description text,labels text[],keys text[],related_uris text[],lon float8,lat float8,fame real,details jsonb,ids jsonb,content_hash text)),\
-         fit AS (SELECT * FROM input WHERE octet_length(uri) BETWEEN 1 AND 2048 AND octet_length(source_id) BETWEEN 1 AND 512 AND jsonb_typeof(details)='object' AND octet_length(details::text)<=8192 AND jsonb_typeof(ids)='object' AND octet_length(ids::text)<=65536),\
+         fit AS (SELECT * FROM input WHERE octet_length(uri) BETWEEN 1 AND 2048 AND octet_length(source_id) BETWEEN 1 AND 512 AND jsonb_typeof(details)='object' AND octet_length(details::text)<=8192 AND jsonb_typeof(ids)='object' AND octet_length(ids::text)<=65536 AND catalogue_card_fits(type,name,other_names,description,labels,keys,related_uris)),\
          written AS (INSERT INTO catalogue_card AS c(catalogue,source,source_id,uri,type,name,other_names,description,labels,keys,related_uris,point,fame,details,ids,content_hash,seen_generation) \
           SELECT $1,source,source_id,uri,type,name,other_names,description,labels,keys,related_uris,\
            CASE WHEN lon IS NULL OR lat IS NULL THEN NULL ELSE ST_SetSRID(ST_MakePoint(lon,lat),4326) END,fame,details,ids,decode(content_hash,'hex'),$2 FROM fit \
@@ -1096,5 +1097,126 @@ mod tests {
             finish_import(&pool, Catalogue::Wikidata, 2).await.unwrap(),
             1
         );
+    }
+
+    /// The table's caps on a card's texts and lists (`catalogue_card_fits`) are the constants
+    /// `Card::checked` holds a card to: a row at every cap is taken, one over any is refused by
+    /// the table, and the importer's write leaves each such row out alone (its part is written).
+    /// Every type name a card can have is one the table takes.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn the_table_s_card_caps_are_the_importer_s(pool: PgPool) {
+        use crate::catalogue::{
+            KEYS_CAP, KEY_CAP, LABELS_CAP, LABEL_MAX_CHARS, LINK_CAP, NAME_CAP, OTHER_NAMES_CAP,
+            RELATED_CAP,
+        };
+        use crate::model::DESCRIPTION_CAP;
+        ensure_state(&pool, Catalogue::Wikidata).await.unwrap();
+        let base = Card {
+            source_id: "Q0".into(),
+            uri: "https://en.wikipedia.org/wiki/Item".into(),
+            r#type: "Thing".into(),
+            name: "Item".into(),
+            ..Default::default()
+        }
+        .checked(Catalogue::Wikidata)
+        .unwrap();
+        let texts = |n: usize, len: usize, c: char| -> Vec<String> {
+            (0..n)
+                .map(|i| format!("{i}{}", c.to_string().repeat(len - i.to_string().len())))
+                .collect()
+        };
+        let with = |id: &str, change: &dyn Fn(&mut Row)| {
+            let mut row = base.clone();
+            row.source_id = id.into();
+            change(&mut row);
+            row
+        };
+        // Every list full, each entry at its cap (a label's cap counts characters).
+        let at = with("Q1", &|r| {
+            r.r#type = "3DModel".into();
+            r.name = "n".repeat(NAME_CAP);
+            r.other_names = texts(OTHER_NAMES_CAP, NAME_CAP, 'o');
+            r.description = Some("d".repeat(DESCRIPTION_CAP));
+            r.labels = texts(LABELS_CAP, LABEL_MAX_CHARS, 'é');
+            r.keys = texts(KEYS_CAP, KEY_CAP, 'k');
+            r.related_uris = texts(RELATED_CAP, LINK_CAP, 'r');
+        });
+        let over: Vec<Row> = [
+            with("Q2", &|r| r.r#type = "schema:Thing".into()),
+            with("Q3", &|r| r.name = "n".repeat(NAME_CAP + 1)),
+            with("Q4", &|r| r.name = String::new()),
+            with("Q5", &|r| {
+                r.other_names = texts(OTHER_NAMES_CAP + 1, 8, 'o')
+            }),
+            with("Q6", &|r| r.other_names = texts(1, NAME_CAP + 1, 'o')),
+            with("Q7", &|r| {
+                r.description = Some("d".repeat(DESCRIPTION_CAP + 1))
+            }),
+            with("Q8", &|r| r.description = Some(String::new())),
+            with("Q9", &|r| r.labels = texts(LABELS_CAP + 1, 8, 'l')),
+            with("Q10", &|r| r.labels = texts(1, LABEL_MAX_CHARS + 1, 'l')),
+            with("Q11", &|r| r.keys = texts(KEYS_CAP + 1, 8, 'k')),
+            with("Q12", &|r| r.keys = texts(1, KEY_CAP + 1, 'k')),
+            with("Q13", &|r| r.related_uris = texts(RELATED_CAP + 1, 8, 'r')),
+            with("Q14", &|r| r.related_uris = texts(1, LINK_CAP + 1, 'r')),
+        ]
+        .into();
+        let fits = |row: &Row| {
+            let pool = pool.clone();
+            let row = row.clone();
+            async move {
+                sqlx::query_scalar::<_, bool>("SELECT catalogue_card_fits($1,$2,$3,$4,$5,$6,$7)")
+                    .bind(&row.r#type)
+                    .bind(&row.name)
+                    .bind(&row.other_names)
+                    .bind(&row.description)
+                    .bind(&row.labels)
+                    .bind(&row.keys)
+                    .bind(&row.related_uris)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap()
+            }
+        };
+        assert!(fits(&at).await);
+        for row in &over {
+            assert!(!fits(row).await, "{}", row.source_id);
+        }
+        let mut part = vec![at];
+        part.extend(over.iter().cloned());
+        let mut tx = pool.begin().await.unwrap();
+        let report = write_part(&mut tx, Catalogue::Wikidata, 1, &part)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        assert_eq!((report.inserted, report.rejected), (1, over.len() as u64));
+        let error = sqlx::query("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,keys,content_hash,seen_generation) VALUES('wikidata','wikidata','Q99','https://example.org/','Thing','x',$1,sha256('x'),1)")
+            .bind(texts(KEYS_CAP + 1, 8, 'k'))
+            .execute(&pool)
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("catalogue_card_caps_check"), "{error}");
+        let types: Vec<String> = [
+            include_str!("../../../../data/schemaorg-types.json"),
+            include_str!("../../../../data/local-types.json"),
+        ]
+        .into_iter()
+        .flat_map(|text| {
+            serde_json::from_str::<serde_json::Map<String, serde_json::Value>>(text)
+                .unwrap()
+                .keys()
+                .cloned()
+                .collect::<Vec<_>>()
+        })
+        .collect();
+        let refused: Vec<String> = sqlx::query_scalar(
+            "SELECT t FROM unnest($1::text[]) t WHERE NOT is_card_type(t) ORDER BY t",
+        )
+        .bind(&types)
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert_eq!(refused, Vec::<String>::new(), "{} types", types.len());
     }
 }
