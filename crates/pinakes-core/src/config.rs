@@ -681,7 +681,8 @@ pub struct ResolverConfig {
     /// MusicBrainz's alone.
     #[serde(skip)]
     pub music_enrichment: bool,
-    /// `web` only: how long a card's enrichment may take (`limits.music_enrichment_timeout_ms`).
+    /// `web` only: how long a card's enrichment, or a Wikipedia article card's read of its
+    /// Wikidata item, may take (`limits.music_enrichment_timeout_ms`).
     #[serde(skip)]
     pub music_enrichment_timeout_ms: u64,
     /// `web` only: when a card whose enrichment failed for a while is read again
