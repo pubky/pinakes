@@ -63,7 +63,7 @@ async fn versions(pool: &PgPool) -> HashMap<String, String> {
 }
 async fn card(pool: &PgPool, code: &str) -> Option<(String, String, Vec<String>, Value, f32)> {
     sqlx::query_as(
-        "SELECT uri,name,keys,details,fame FROM catalogue_card WHERE catalogue='openfoodfacts' AND source_id=$1",
+        "SELECT uri,name,keys,details || jsonb_build_object('ids', ids),fame FROM catalogue_card WHERE catalogue='openfoodfacts' AND source_id=$1",
     )
     .bind(code)
     .fetch_optional(pool)

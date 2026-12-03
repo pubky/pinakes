@@ -488,16 +488,16 @@ case $catalogue in
   openfoodfacts) rule="uri<>'https://world.openfoodfacts.org/product/'||source_id OR details->'ids'->'barcode'->>0<>source_id" ;;
 esac
 if [ $catalogue = openfoodfacts ]; then
-  note with_ids "$(psql -c "SELECT json_object_agg(k, n) FROM (SELECT k, count(*) n FROM catalogue_card, jsonb_object_keys(details->'ids') k WHERE catalogue='openfoodfacts' GROUP BY k) x")"
+  note with_ids "$(psql -c "SELECT json_object_agg(k, n) FROM (SELECT k, count(*) n FROM catalogue_card, jsonb_object_keys(ids) k WHERE catalogue='openfoodfacts' GROUP BY k) x")"
   note with_gtin_key "$(psql -c "SELECT count(*) FROM catalogue_card WHERE catalogue='openfoodfacts' AND keys::text LIKE '%gtin:%'")"
   note details_bytes_avg "$(psql -c "SELECT round(avg(octet_length(details::text))) FROM catalogue_card WHERE catalogue='openfoodfacts'")"
-  note ids_bytes_avg "$(psql -c "SELECT round(avg(coalesce(octet_length((details->'ids')::text),0))) FROM catalogue_card WHERE catalogue='openfoodfacts'")"
+  note ids_bytes_avg "$(psql -c "SELECT round(avg(coalesce(octet_length(ids::text),0))) FROM catalogue_card WHERE catalogue='openfoodfacts'")"
 fi
 if [ $catalogue = gleif ]; then
-  note with_ids "$(psql -c "SELECT json_object_agg(k, n) FROM (SELECT k, count(*) n FROM catalogue_card, jsonb_object_keys(details->'ids') k WHERE catalogue='gleif' GROUP BY k) x")"
+  note with_ids "$(psql -c "SELECT json_object_agg(k, n) FROM (SELECT k, count(*) n FROM catalogue_card, jsonb_object_keys(ids) k WHERE catalogue='gleif' GROUP BY k) x")"
   note with_relations "$(psql -c "SELECT count(*) FROM catalogue_card WHERE catalogue='gleif' AND details ? 'relations'")"
   note details_bytes_avg "$(psql -c "SELECT round(avg(octet_length(details::text))) FROM catalogue_card WHERE catalogue='gleif'")"
-  note ids_bytes_avg "$(psql -c "SELECT round(avg(coalesce(octet_length((details->'ids')::text),0))) FROM catalogue_card WHERE catalogue='gleif'")"
+  note ids_bytes_avg "$(psql -c "SELECT round(avg(coalesce(octet_length(ids::text),0))) FROM catalogue_card WHERE catalogue='gleif'")"
 fi
 bad=$(psql -c "SELECT count(*) FROM catalogue_card WHERE $rule")
 [ "$bad" = 0 ] || fail "$bad cards without their canonical link or own key"

@@ -42,7 +42,7 @@ lines but no product document, are refused too. A file URL on another host than
 | `description` | `<brands> · <quantity> · barcode <barcode>` |
 | `fame` | 0.05, plus 0.05 with a picture, plus 0.15 × log10(1 + scans) up to 0.6 |
 | `details.card` | What a link built from the card shows: the site name, the facts the `open_food_facts` source shows (`gtin`, `brand`, `quantity`, `nutriscore`) and the front picture (200 pixels, on `images.openfoodfacts.org`) |
-| `details.ids` | Its identifiers elsewhere: the barcode as spelled (`barcode`) and as `gtin13`, `gtin14`, `upc_a` and `ean8` where its check digit is valid; the Wikidata items of its brands, categories and labels (`brand_wikidata`, `category_wikidata`, `label_wikidata`, from the taxonomies); its categories' food codes (`ciqual_food_code`, `agribalyse_food_code`); its packagers' approval codes (`packager_code`); and the producer's account on the database (`off_owner`). At most 20 values each |
+| `ids` | Its identifiers elsewhere (kept as data, like every catalogue's `ids`): the barcode as spelled (`barcode`) and as `gtin13`, `gtin14`, `upc_a` and `ean8` where its check digit is valid; the Wikidata items of its brands, categories and labels (`brand_wikidata`, `category_wikidata`, `label_wikidata`, from the taxonomies); its categories' food codes (`ciqual_food_code`, `agribalyse_food_code`); its packagers' approval codes (`packager_code`); and the producer's account on the database (`off_owner`). At most 20 values each |
 | `details` | Also `brands`, `brand_owner`, `quantity`, `nutriscore` (a to e), `nova_group` (1 to 4), `countries`, `categories` and `labels` (the database's tags, at most 20 each), `scans` and `modified` |
 
 ## Keys and groups

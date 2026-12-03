@@ -852,7 +852,8 @@ pub fn card(product: &Product, tax: &Taxonomies) -> Option<Card> {
     if product.owner.starts_with("org-") {
         id("off_owner", product.owner.clone());
     }
-    details.insert("ids".into(), json!(ids));
+    // Kept as data in the card's `ids` (bounded by `Card::checked`), not in its details.
+    let ids: super::Ids = ids.into_iter().map(|(k, v)| (k.to_owned(), v)).collect();
     fit(&mut details);
     // Scanned products rank above the rest; one with a picture a little higher.
     let mut fame = 0.05;
@@ -883,10 +884,11 @@ pub fn card(product: &Product, tax: &Taxonomies) -> Option<Card> {
         point: None,
         fame: fame as f32,
         details,
+        ids,
     })
 }
-/// `details` within the table's cap: the tag lists, then the identifier lists, cut from their
-/// end until it fits.
+/// `details` within the table's cap: the tag lists cut from their end until it fits, then the
+/// longest texts dropped.
 fn fit(details: &mut Map<String, Value>) {
     let len = |d: &Map<String, Value>| super::jsonb_text_len(&Value::Object(d.clone()));
     let cap = super::DETAILS_CAP - 64;
@@ -896,27 +898,6 @@ fn fit(details: &mut Map<String, Value>) {
     for k in ["categories", "labels", "countries"] {
         while len(details) > cap {
             let Some(values) = details.get_mut(k).and_then(Value::as_array_mut) else {
-                break;
-            };
-            if values.pop().is_none() {
-                break;
-            }
-        }
-    }
-    for scheme in [
-        "packager_code",
-        "category_wikidata",
-        "ciqual_food_code",
-        "agribalyse_food_code",
-        "label_wikidata",
-        "brand_wikidata",
-    ] {
-        while len(details) > cap {
-            let Some(values) = details
-                .get_mut("ids")
-                .and_then(|ids| ids.get_mut(scheme))
-                .and_then(Value::as_array_mut)
-            else {
                 break;
             };
             if values.pop().is_none() {
@@ -1248,12 +1229,10 @@ mod tests {
         );
         assert_eq!(card.keys, ["gtin:3017620422003"]);
         assert_eq!(card.details["card"]["facts"]["nutriscore"], "e");
-        assert_eq!(card.details["ids"]["brand_wikidata"], json!(["Q207044"]));
-        assert_eq!(card.details["ids"]["ciqual_food_code"], json!(["31032"]));
-        assert_eq!(
-            card.details["ids"]["packager_code"],
-            json!(["fr-62-123-ec"])
-        );
+        assert!(card.details.get("ids").is_none());
+        assert_eq!(card.ids["brand_wikidata"], ["Q207044"]);
+        assert_eq!(card.ids["ciqual_food_code"], ["31032"]);
+        assert_eq!(card.ids["packager_code"], ["fr-62-123-ec"]);
         assert!(card.details["card"]["image"]
             .as_str()
             .unwrap()

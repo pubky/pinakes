@@ -1990,9 +1990,9 @@ async fn the_types_read_follow_a_write_of_the_catalogue(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_common_label_lists_its_best_known_cards(pool: PgPool) {
     // Written first, so the labels index gives them first: 4,000 little-known songs with the
-    // label. Then 30 well known people without it, and 20 stars with it, a little less known
-    // than the people: half of them past the first 40 best known the search reads first, all
-    // within the 57 best known each of the seven catalogues looks at (20 times 20, shared).
+    // label. Then 22 well known people without it, and 20 stars with it, a little less known
+    // than the people: two of them past the first 40 best known the search reads first, all
+    // within the 44 best known each of the nine catalogues looks at (20 times 20, shared).
     let mut cards: Vec<Card> = (0..4000)
         .map(|n| {
             card(
@@ -2005,7 +2005,7 @@ async fn a_common_label_lists_its_best_known_cards(pool: PgPool) {
             )
         })
         .collect();
-    cards.extend((0..30).map(|n| card(n + 1, &format!("Person {n}"), "Person", &[], None, 0.9)));
+    cards.extend((0..22).map(|n| card(n + 1, &format!("Person {n}"), "Person", &[], None, 0.9)));
     cards.extend((0..20).map(|n| {
         card(
             1_000 + n,
