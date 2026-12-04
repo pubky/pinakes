@@ -376,6 +376,95 @@ async fn a_changed_card_rebuilds_its_links(pool: PgPool) {
     assert_eq!(left, 0);
 }
 
+/// The start's sweep locks the links it gives back in ID order, as every multi-row lock of
+/// resources does, though it pages them in their cards' order: two links whose cards are in the
+/// other order don't deadlock it with a writer that locks them in ID order (`also_on::prune`).
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_sweep_locks_its_links_in_id_order(pool: PgPool) {
+    let uris = [
+        "https://en.wikipedia.org/wiki/Sweep_one",
+        "https://en.wikipedia.org/wiki/Sweep_two",
+    ];
+    let mut links = vec![];
+    for uri in uris {
+        links.push((tagged(&pool, uri).await, uri));
+    }
+    links.sort();
+    let ((low, low_uri), (high, high_uri)) = (links[0].clone(), links[1].clone());
+    // The higher ID's card first, so its card comes first in the sweep's pages.
+    for (n, uri) in [(1, high_uri), (2, low_uri)] {
+        let card = Card {
+            source_id: format!("Q{n}"),
+            uri: uri.into(),
+            r#type: "Thing".into(),
+            name: format!("Sweep {n}"),
+            ..Default::default()
+        };
+        import(&pool, Catalogue::Wikidata, &[card]).await;
+    }
+    join::referenced(&pool, &queue_cfg(), &[low.clone(), high.clone()]).await;
+    let cards: Vec<i64> =
+        sqlx::query_scalar("SELECT catalogue_card FROM resource WHERE id=ANY($1) ORDER BY id")
+            .bind(vec![low.clone(), high.clone()])
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert!(cards.len() == 2 && cards[0] > cards[1], "{cards:?}");
+    let off = QueueConfig::default();
+    let sweeping = {
+        let pool = pool.clone();
+        async move { join::sweep(&pool, &off.catalogues, false).await }
+    };
+    let released = common::beside_a_writer_in_id_order(&pool, &low, &high, sweeping).await;
+    assert_eq!(released, 2);
+    let backed: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM resource WHERE catalogue_card IS NOT NULL")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(backed, 0);
+}
+
+/// With the OSM catalogue off, the start's sweep takes the websites' place keys off them and
+/// marks them due with their rows locked in ID order, though it pages the keys in key order: two
+/// websites whose keys are in the other order don't deadlock it with a writer that locks them in
+/// ID order (`also_on::prune`).
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_sweep_of_osm_websites_locks_them_in_id_order(pool: PgPool) {
+    let mut links = vec![];
+    for uri in [
+        "https://example.org/sweep/cafe-one",
+        "https://example.org/sweep/cafe-two",
+    ] {
+        links.push(tagged(&pool, uri).await);
+    }
+    links.sort();
+    let (low, high) = (links[0].clone(), links[1].clone());
+    // The higher ID's key first in the sweep's pages.
+    for (id, key) in [(&high, "osm:node/1"), (&low, "osm:node/2")] {
+        sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) VALUES($1,$2,'catalogue','catalogue','infinity')")
+            .bind(id)
+            .bind(key)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE resource SET refresh_at=now()+interval '30 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let sweeping = {
+        let pool = pool.clone();
+        async move { join::sweep(&pool, &[], false).await }
+    };
+    common::beside_a_writer_in_id_order(&pool, &low, &high, sweeping).await;
+    let (keys, due): (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM resource_key WHERE key LIKE 'osm:%'),(SELECT count(*) FROM resource WHERE refresh_at<now()+interval '1 day')")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!((keys, due), (0, 2));
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_removed_card_or_a_catalogue_off_gives_the_link_back_to_fetching(pool: PgPool) {
     import(&pool, Catalogue::Wikidata, &[adams()]).await;

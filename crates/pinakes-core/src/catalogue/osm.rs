@@ -797,11 +797,19 @@ pub async fn touch_shared(pool: &PgPool, source_ids: &[String]) -> Result<()> {
             .bind(&ids)
             .execute(pool)
             .await?;
-        sqlx::query("UPDATE resource r SET next_attempt_at=now(),priority_at=coalesce(priority_at,now()) FROM unnest($1::text[],$2::bigint[]) v(t,i) WHERE r.osm_type=v.t AND r.osm_id=v.i AND r.resolver='osm' AND NOT r.dead_letter")
+        // The links' rows locked in ID order first, as every multi-row lock of resources is
+        // (`also_on::prune`), then marked due.
+        let mut tx = pool.begin().await?;
+        let due: Vec<String> = sqlx::query_scalar("SELECT r.id FROM resource r JOIN unnest($1::text[],$2::bigint[]) v(t,i) ON r.osm_type=v.t AND r.osm_id=v.i WHERE r.resolver='osm' AND NOT r.dead_letter ORDER BY r.id FOR NO KEY UPDATE OF r")
             .bind(&kinds)
             .bind(&ids)
-            .execute(pool)
+            .fetch_all(&mut *tx)
             .await?;
+        sqlx::query("UPDATE resource SET next_attempt_at=now(),priority_at=coalesce(priority_at,now()) WHERE id=ANY($1) AND resolver='osm' AND NOT dead_letter")
+            .bind(&due)
+            .execute(&mut *tx)
+            .await?;
+        tx.commit().await?;
     }
     Ok(())
 }
@@ -916,20 +924,13 @@ impl OsmImporter {
         } else {
             HashMap::new()
         };
-        job.write(&batch.cards, batch.cursor).await?;
         // An object the file holds again is no removed object (it came back, or was swept by a
-        // run of a cut-off file or another region).
-        if !ids.is_empty() {
-            let (kinds, numbers): (Vec<String>, Vec<i64>) = ids
-                .iter()
-                .filter_map(|s| split(s).map(|(k, i)| (k.to_owned(), i)))
-                .unzip();
-            sqlx::query("DELETE FROM osm_removed o USING unnest($1::text[],$2::bigint[]) v(t,i) WHERE o.osm_type=v.t AND o.osm_id=v.i")
-                .bind(&kinds)
-                .bind(&numbers)
-                .execute(job.pool())
-                .await?;
-        }
+        // run of a cut-off file or another region), and no longer followed: its successor goes
+        // and its shared link answers for itself again, as after an update that brings it back.
+        // Before the write, so an import cut off between the two does both again on resume;
+        // the re-import's touch below has the link read the card written.
+        unfollow(job.pool(), &ids).await?;
+        job.write(&batch.cards, batch.cursor).await?;
         if reimport {
             let after = hashes(job.pool(), &ids).await?;
             let changed: Vec<String> = ids
@@ -1821,9 +1822,10 @@ async fn apply(
     Ok((cards.len(), removed.len(), successors.len(), renames.len()))
 }
 
-/// The successors recorded for these objects, which are written again (a deletion reverted):
-/// their rows go, and the shared links that became aliases of a successor answer for themselves
-/// again, read on the OSM route.
+/// The successors recorded for these objects, which are written again (a deletion reverted by an
+/// update, or an object a full import finds again): their `osm_removed` and successor rows go,
+/// and the shared links that became aliases of a successor answer for themselves again, read on
+/// the OSM route.
 pub(crate) async fn unfollow(pool: &PgPool, source_ids: &[String]) -> Result<()> {
     for part in source_ids.chunks(BATCH) {
         let (kinds, ids): (Vec<String>, Vec<i64>) = part

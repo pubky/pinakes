@@ -197,6 +197,37 @@ impl Software {
         }
         Ok(cards)
     }
+    /// The version of each registry's file a run taken up has read or began to read (its
+    /// cursor's `done` and `started`): registry -> version. A registry being read whose version
+    /// the cursor does not name (one saved by an earlier build) has none, which no file's version
+    /// is.
+    fn read_in_cursor(job: &Job<'_>) -> BTreeMap<String, String> {
+        let mut read: BTreeMap<String, String> = Self::done(job)
+            .into_iter()
+            .filter_map(|(name, entry)| {
+                let version = entry.get("version").unwrap_or(&entry).as_str()?;
+                Some((name, version.to_owned()))
+            })
+            .collect();
+        read.extend(Self::started(job));
+        // A cursor of an earlier build names the registry being read without its version.
+        if let Some(name) = job
+            .cursor()
+            .and_then(|c| c.get("reading"))
+            .and_then(Value::as_str)
+        {
+            read.entry(name.to_owned()).or_default();
+        }
+        read
+    }
+    /// The registries whose read began in this run and did not end (`cursor.started`: registry
+    /// -> the version read): the one being read, and those that failed on the way.
+    fn started(job: &Job<'_>) -> BTreeMap<String, String> {
+        job.cursor()
+            .and_then(|c| c.get("started"))
+            .and_then(|d| serde_json::from_value(d.clone()).ok())
+            .unwrap_or_default()
+    }
     /// The registries done in this run (`cursor.done`: registry -> its version and time).
     fn done(job: &Job<'_>) -> BTreeMap<String, Value> {
         job.cursor()
@@ -214,6 +245,40 @@ impl Software {
     /// one asked for reads every one.
     async fn run(&self, job: &mut Job<'_>) -> Result<()> {
         let import = job.run() == Run::Import;
+        // A full import cut off after it read (or while it read) a registry's file that has a
+        // newer one now starts over, in a generation of its own: every registry is read again.
+        // A registry of the cursor whose version can't be read now is not read in this run (its
+        // file could be newer than the one the cut-off attempt read): it fails, and the others
+        // go on.
+        let mut unreachable: BTreeMap<String, anyhow::Error> = BTreeMap::new();
+        if import {
+            let read = Self::read_in_cursor(job);
+            if !read.is_empty() {
+                let mut now = BTreeMap::new();
+                for name in read.keys() {
+                    let Some(registry) = Registry::parse(name) else {
+                        continue;
+                    };
+                    match self.version(registry).await {
+                        Ok((version, _)) => {
+                            now.insert(name.clone(), version);
+                        }
+                        Err(error) => {
+                            unreachable.insert(name.clone(), error);
+                        }
+                    }
+                }
+                let compared: BTreeMap<&String, &String> =
+                    read.iter().filter(|(n, _)| now.contains_key(*n)).collect();
+                if job
+                    .start_over_on_new_version(Some(&json!(compared)), &json!(now))
+                    .await?
+                {
+                    // Every registry is read anew, in the new generation.
+                    unreachable.clear();
+                }
+            }
+        }
         let mut done = Self::done(job);
         let mut position: BTreeMap<String, Value> = job
             .position()
@@ -250,14 +315,20 @@ impl Software {
         let mut empty: Vec<String> = from_cursor("empty")
             .and_then(|d| serde_json::from_value(d).ok())
             .unwrap_or_default();
+        // Kept in every cursor until each one's read ends, so a registry that failed on the way
+        // is still compared when the run is taken up after others were read.
+        let mut started = Self::started(job);
         // A registry that fails leaves the others to be read; the run then fails with the first
         // failure and is taken up again from its cursor (the registries done are not read again).
         let mut failed: Option<anyhow::Error> = None;
+        // With the registries whose read began and did not end, and the one being read.
         let cursor = |done: &BTreeMap<String, Value>,
                       refused: &BTreeMap<String, Value>,
                       empty: &[String],
+                      started: &BTreeMap<String, String>,
                       reading: Option<&str>| {
-            let mut c = json!({"done": done, "refused": refused, "empty": empty});
+            let mut c =
+                json!({"done": done, "refused": refused, "empty": empty, "started": started});
             if let Some(name) = reading {
                 c["reading"] = json!(name);
             }
@@ -265,6 +336,12 @@ impl Software {
         };
         for registry in Registry::ALL {
             let name = registry.source();
+            if let Some(failure) = unreachable.remove(name) {
+                let shown = super::failure::shown(&failure);
+                tracing::warn!(catalogue = "software", registry = name, error = %shown, "a registry's version could not be read; the others go on");
+                failed.get_or_insert(failure);
+                continue;
+            }
             let ran: Result<()> = async {
                 let (version, at) = self.version(registry).await?;
                 let entry = json!({"version": version, "at": at});
@@ -288,7 +365,8 @@ impl Software {
                         return Ok(());
                     }
                 }
-                let reading = cursor(&done, &refused, &empty, Some(name));
+                started.insert(name.to_owned(), version.clone());
+                let reading = cursor(&done, &refused, &empty, &started, Some(name));
                 let mut sink = Sink::new(job, Some(name));
                 let cards = self.read(job, &mut sink, registry, &reading).await?;
                 // A full import reading no card of a registry would remove all its cards.
@@ -298,13 +376,16 @@ impl Software {
                 } else {
                     sink.finish(job, reading.clone()).await? == diff::Finished::Refused
                 };
+                started.remove(name);
                 if refuse {
                     refused.insert(name.to_owned(), json!(version));
-                    job.remove(&[], cursor(&done, &refused, &empty, None)).await?;
+                    job.remove(&[], cursor(&done, &refused, &empty, &started, None))
+                        .await?;
                     return Ok(());
                 }
                 done.insert(name.to_owned(), entry);
-                job.remove(&[], cursor(&done, &refused, &empty, None)).await?;
+                job.remove(&[], cursor(&done, &refused, &empty, &started, None))
+                    .await?;
                 job.upstream_version(&versions(&done)).await?;
                 Ok(())
             }

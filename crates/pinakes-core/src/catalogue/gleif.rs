@@ -268,6 +268,10 @@ impl Gleif {
             let shown = super::run::shown_version(&json!(publish.version));
             return Err(job.still_refused(format!("copy {shown}")));
         }
+        // A full import cut off on another copy starts over, in a generation of its own.
+        let attempted = job.cursor().and_then(|c| c.get("version")).cloned();
+        job.start_over_on_new_version(attempted.as_ref(), &json!(publish.version))
+            .await?;
         let mut sink = Sink::new(job, None);
         let (client, handle) = (self.client.clone(), tokio::runtime::Handle::current());
         let files = publish.clone();
