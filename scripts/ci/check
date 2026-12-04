@@ -23,7 +23,7 @@ export PATH="$ci_tools:$PATH"
 actionlint
 hadolint Dockerfile
 shell_scripts=(scripts/ci/setup-postgres scripts/ci/container-smoke scripts/ci/publish-manifest
-  scripts/ci/release-on-main scripts/ci/diff-check scripts/ci/check)
+  scripts/ci/release-on-main scripts/ci/diff-check scripts/ci/check scripts/ci/deny)
 shellcheck "${shell_scripts[@]}"
 for script in "${shell_scripts[@]}"; do
   bash -n "$script"
