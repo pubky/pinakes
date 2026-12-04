@@ -32,6 +32,9 @@ within 256 MiB (their server names no length). An archive that is not a ZIP arch
 or breaks inside, one over its caps, and a file without the columns read are refused (`archive`,
 `size`, `schema`). A file URL the API names on another host than GLEIF's is not read (`url`).
 GLEIF publishes no checksum of its files: their integrity rests on TLS and the deflate stream.
+A full import cut off reads its copy again from the start; one taken up when a newer copy is out
+starts over on it, in a generation of its own, so the cards of entities the newer copy no longer
+holds go at its end.
 
 ## Cards
 

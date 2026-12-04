@@ -819,7 +819,11 @@ pub struct SearchIndex {
     catalogues: std::sync::RwLock<Vec<String>>,
     /// The turns of text searches and each one's budget ([`SearchIndex::set_bounds`]).
     bounds: std::sync::RwLock<(Arc<Turns>, Duration)>,
+    /// How long [`SearchIndex::run`] waits after an open or build that failed ([`OPEN_RETRY`]).
+    retry: Duration,
 }
+/// How long the daemon waits to try again after the text index could not be opened or built.
+const OPEN_RETRY: Duration = Duration::from_secs(60);
 /// The address a client's share of turns and its per-client limits are counted by: an IPv4
 /// address, or an IPv6 address's /64 (one host's or one network's addresses, which a client may
 /// rotate through); an IPv4 address written as IPv6 (`::ffff:a.b.c.d`) or translated into the
@@ -1122,6 +1126,14 @@ impl SearchIndex {
             ..Self::with_home(Home::Disk(dir.into()))
         })
     }
+    /// [`SearchIndex::on_disk`] trying again `retry` after a failed open or build (tests).
+    #[doc(hidden)]
+    pub fn on_disk_with_retry(dir: impl Into<PathBuf>, retry: Duration) -> Arc<Self> {
+        Arc::new(Self {
+            retry,
+            ..Self::with_home(Home::Disk(dir.into()))
+        })
+    }
     fn with_home(home: Home) -> Self {
         Self {
             batch: QUEUE_BATCH,
@@ -1134,6 +1146,7 @@ impl SearchIndex {
                 Turns::new(std::thread::available_parallelism().map_or(2, |n| n.get())),
                 Duration::from_secs(30),
             )),
+            retry: OPEN_RETRY,
             home,
             open: std::sync::RwLock::new(None),
             pass: tokio::sync::Mutex::new(()),
@@ -1211,25 +1224,29 @@ impl SearchIndex {
                     open.set(1);
                     break;
                 }
-                Err(error) => {
-                    tracing::error!(error = %crate::resolver::log_error(&error), dir = %dir.display(), "the text index could not be opened or built; text search reads Postgres until it is");
-                    // The next build reads every unit again, from a later snapshot: every row this
-                    // sees (those of finished transactions) is covered by it, so the queue does
-                    // not grow while closed.
-                    let trimmed = async {
-                        sqlx::query("DELETE FROM search_index_queue")
-                            .execute(&pool)
-                            .await?;
-                        sqlx::query("DELETE FROM search_index_catalogue_queue")
-                            .execute(&pool)
-                            .await
-                    };
-                    if let Err(error) = trimmed.await {
-                        tracing::warn!(error = %crate::resolver::log_error(&error), "the text index queues were not trimmed");
+                Err(Unopened { error, builds }) => {
+                    tracing::error!(error = %crate::resolver::log_error(&error), dir = %dir.display(), builds, "the text index could not be opened or built; text search reads Postgres until it is");
+                    // Only when the next try builds the index from scratch: it reads every unit
+                    // again, from a later snapshot, so every row this sees (those of finished
+                    // transactions) is covered by it and the queues do not grow while closed. A
+                    // next try that may open the generation on disk again reads the queues from
+                    // where that generation stopped: they stay.
+                    if builds {
+                        let trimmed = async {
+                            sqlx::query("DELETE FROM search_index_queue")
+                                .execute(&pool)
+                                .await?;
+                            sqlx::query("DELETE FROM search_index_catalogue_queue")
+                                .execute(&pool)
+                                .await
+                        };
+                        if let Err(error) = trimmed.await {
+                            tracing::warn!(error = %crate::resolver::log_error(&error), "the text index queues were not trimmed");
+                        }
                     }
                     tokio::select! {
                         _ = shutdown.changed() => return,
-                        _ = tokio::time::sleep(Duration::from_secs(60)) => {}
+                        _ = tokio::time::sleep(self.retry) => {}
                     }
                 }
             }
@@ -1248,8 +1265,57 @@ impl SearchIndex {
             }
         }
     }
-    async fn open_or_build(&self, pool: &PgPool, dir: &Path) -> Result<()> {
+    /// Open the generation `CURRENT` names, or build a new one when there is none or it can't
+    /// be used. A build that fails removes `CURRENT`, so the next try builds too
+    /// ([`Unopened::builds`]).
+    async fn open_or_build(&self, pool: &PgPool, dir: &Path) -> Result<(), Unopened> {
         let _pass = self.pass.lock().await;
+        let kept = |error| Unopened {
+            error,
+            builds: false,
+        };
+        let database = match self.open_generation(pool, dir).await.map_err(kept)? {
+            Opening::Opened => return Ok(()),
+            Opening::Build(database) => database,
+        };
+        let started = std::time::Instant::now();
+        let built = build_generation(pool, dir, &self.catalogues(), |n| {
+            tracing::info!(units = n, "building the text index")
+        })
+        .await;
+        let (index, boundary, units, markers) = match built {
+            Ok(built) => built,
+            // `CURRENT` still names the generation from before (when there was one): without
+            // it, the next try is sure to build.
+            Err(error) => {
+                return Err(Unopened {
+                    error,
+                    builds: forget_current(dir),
+                })
+            }
+        };
+        tracing::info!(
+            units,
+            secs = started.elapsed().as_secs(),
+            "text index built"
+        );
+        // From here `CURRENT` names the new generation, which a next try opens: the queues'
+        // rows past its boundary are still owed to it.
+        self.set(Open::new(index, boundary, markers, database, Default::default()).map_err(kept)?);
+        // The build read every transaction below its boundary, and every catalogue card. Those
+        // rows left (the delete failed) are read again by a pass, which changes nothing.
+        if let Err(error) = sqlx::query("DELETE FROM search_index_queue WHERE xid<$1::text::xid8")
+            .bind(boundary.to_string())
+            .execute(pool)
+            .await
+        {
+            tracing::warn!(error = %crate::resolver::log_error(&error), "the queue rows the text index's build read were not deleted");
+        }
+        Ok(())
+    }
+    /// Open the generation `CURRENT` names when it is of this format and was built from this
+    /// database; otherwise (logged) the database identity a build is for.
+    async fn open_generation(&self, pool: &PgPool, dir: &Path) -> Result<Opening> {
         let xmin: String =
             sqlx::query_scalar("SELECT pg_snapshot_xmin(pg_current_snapshot())::text")
                 .fetch_one(pool)
@@ -1282,7 +1348,7 @@ impl SearchIndex {
                     owed,
                 )?);
                 tracing::info!(dir = %dir.display(), "text index opened");
-                return Ok(());
+                return Ok(Opening::Opened);
             }
             Ok(Some(_)) => {
                 tracing::warn!(dir = %dir.display(), "the text index has another format; rebuilding it from the database")
@@ -1294,30 +1360,7 @@ impl SearchIndex {
                 tracing::warn!(error = %crate::resolver::log_error(&error), dir = %dir.display(), "the text index is unreadable; rebuilding it from the database")
             }
         }
-        let started = std::time::Instant::now();
-        let (index, boundary, units, markers) =
-            build_generation(pool, dir, &self.catalogues(), |n| {
-                tracing::info!(units = n, "building the text index")
-            })
-            .await?;
-        tracing::info!(
-            units,
-            secs = started.elapsed().as_secs(),
-            "text index built"
-        );
-        self.set(Open::new(
-            index,
-            boundary,
-            markers,
-            database,
-            Default::default(),
-        )?);
-        // The build read every transaction below its boundary, and every catalogue card.
-        sqlx::query("DELETE FROM search_index_queue WHERE xid<$1::text::xid8")
-            .bind(boundary.to_string())
-            .execute(pool)
-            .await?;
-        Ok(())
+        Ok(Opening::Build(database))
     }
     /// The open index; in memory, built from the database the first time.
     async fn ready(&self, pool: &PgPool) -> Result<Option<Arc<Open>>> {
@@ -2252,6 +2295,39 @@ fn commit(writer: &mut IndexWriter, payload: &Payload) -> Result<()> {
 
 /// The file in the index directory that names the generation in use.
 const CURRENT: &str = "CURRENT";
+/// What [`SearchIndex::open_generation`] did.
+enum Opening {
+    Opened,
+    /// No generation to open: build one for this database identity.
+    Build(String),
+}
+/// Why the daemon's index did not open ([`SearchIndex::open_or_build`]).
+struct Unopened {
+    error: anyhow::Error,
+    /// The next try is sure to build the index from scratch: this one was a build, and no
+    /// `CURRENT` is left. When false, the next try may open the generation on disk again.
+    builds: bool,
+}
+/// Remove `CURRENT`, so the next open builds the index (after a build that failed); whether none
+/// is left.
+fn forget_current(dir: &Path) -> bool {
+    match std::fs::remove_file(dir.join(CURRENT)) {
+        Ok(()) => true,
+        // No `CURRENT`, or no directory to hold one.
+        Err(e)
+            if matches!(
+                e.kind(),
+                std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+            ) =>
+        {
+            true
+        }
+        Err(error) => {
+            tracing::warn!(error = %crate::resolver::log_error(&error), dir = %dir.display(), "the text index's CURRENT was not removed after a failed build; its queues stay");
+            false
+        }
+    }
+}
 /// The generation `CURRENT` names, opened, with its payload; `None` when there is none.
 fn open_current(dir: &Path) -> Result<Option<(Index, Payload)>> {
     let name = match std::fs::read_to_string(dir.join(CURRENT)) {

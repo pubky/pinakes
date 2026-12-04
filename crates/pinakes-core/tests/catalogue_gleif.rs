@@ -404,3 +404,51 @@ async fn gleif_reads_the_official_publication(pool: PgPool) {
     assert!(failed.is_err());
     assert_eq!(versions(&pool).await, before);
 }
+
+/// A full import cut off on one copy and taken up when a newer copy is out starts over in a
+/// generation of its own: the card of an entity the first copy held and the newer one does not
+/// goes at its end.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_cut_off_gleif_import_taken_up_on_a_new_copy_removes_the_gone_entity(pool: PgPool) {
+    const GONE: &str = "097900BIIX0000168239";
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, root.path());
+    let full = dir_of(
+        root.path(),
+        "full",
+        &[("lei2.csv", "lei2.csv"), ("rr.csv", "rr.csv")],
+    );
+    let importer =
+        Arc::new(gleif::Gleif::new(gleif::Source::Dir(full), "test@example.org").unwrap());
+    let (state, _) = run::run_once(importer, &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(versions(&pool).await.len(), 8);
+    // Cut off on that copy; then a newer copy without one entity.
+    let read = state.position.unwrap()["version"].clone();
+    sqlx::query(
+        "UPDATE catalogue_state SET run='import',phase='import',cursor=$1 WHERE catalogue='gleif'",
+    )
+    .bind(json!({"version": read}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let newer = dir_of(root.path(), "newer", &[("rr.csv", "rr.csv")]);
+    let lei2: String = String::from_utf8(fixture("lei2.csv"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with(&format!("\"{GONE}\"")))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(newer.join("lei2.csv"), lei2).unwrap();
+    let importer =
+        Arc::new(gleif::Gleif::new(gleif::Source::Dir(newer), "test@example.org").unwrap());
+    let (after, _) = run::run_once(importer, &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(after.generation, state.generation + 1, "started over");
+    assert_eq!(after.run, None);
+    let all = versions(&pool).await;
+    assert!(!all.contains_key(GONE), "{all:?}");
+    assert_eq!(all.len(), 7);
+}

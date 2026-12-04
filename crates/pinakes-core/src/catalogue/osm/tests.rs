@@ -543,6 +543,57 @@ async fn a_reverted_deletion_is_followed_no_more(pool: PgPool) {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// A deleted object a full import finds again (a new extract, an import asked for by hand) is
+/// followed no more either: its successor and removed rows go, and its shared link answers for
+/// itself again, so it reads the object's own card, not its successor's.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_reimport_that_finds_a_deleted_object_again_follows_it_no_more(pool: PgPool) {
+    let dir = tempfile_dir();
+    let pbf = dir.join("region.osm.pbf");
+    std::fs::write(&pbf, region()).unwrap();
+    step(&pool, &dir, Run::Import, vec![pbf.clone()], false).await;
+    let lowen = crate::store::ensure_resource(&pool, "https://www.openstreetmap.org/node/9")
+        .await
+        .unwrap();
+    let changes = dir.join("1.osc.gz");
+    std::fs::write(&changes, gz(CHANGES)).unwrap();
+    step(&pool, &dir, Run::Update, vec![changes], false).await;
+    let followed = || async {
+        sqlx::query_as::<_, (i64, i64, i64)>("SELECT (SELECT count(*) FROM osm_successor WHERE old_id=9),(SELECT count(*) FROM resource_alias WHERE alias_id=$1),(SELECT count(*) FROM osm_removed WHERE osm_type='node' AND osm_id=9)")
+            .bind(&lowen)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(followed().await, (1, 1, 1));
+    assert_eq!(name(&pool, "node/9").await, None);
+
+    // The region's file again, which holds node/9.
+    assert_eq!(
+        step(&pool, &dir, Run::Import, vec![pbf], false).await,
+        runner::Next::Again
+    );
+    assert_eq!(name(&pool, "node/9").await.as_deref(), Some("Löwen"));
+    assert_eq!(followed().await, (0, 0, 0));
+    let (resolver, osm_id, due): (Option<String>, Option<i64>, bool) =
+        sqlx::query_as("SELECT resolver,osm_id,next_attempt_at<=now() FROM resource WHERE id=$1")
+            .bind(&lowen)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        (resolver.as_deref(), osm_id, due),
+        (Some("osm"), Some(9), true)
+    );
+    // node/8, which the file holds too, is followed no more either.
+    let successors: i64 = sqlx::query_scalar("SELECT count(*) FROM osm_successor")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(successors, 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// A local replication server: `state.txt`, and each change file and its state by path. Counts
 /// the requests.
 async fn replication(

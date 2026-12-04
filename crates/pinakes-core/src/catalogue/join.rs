@@ -1156,23 +1156,38 @@ pub async fn sweep(pool: &PgPool, catalogues: &[&str], osm: bool) -> Result<u64>
     let mut after: (i64, String) = (i64::MIN, String::new());
     loop {
         let mut tx = pool.begin().await?;
-        let ids: Vec<(String, Option<String>, i64)> = sqlx::query_as(&format!(
-            "WITH old AS (SELECT r.id,r.catalogue_card AS card,r.doc#>>'{{catalogue,catalogue}}' AS catalogue FROM resource r JOIN catalogue_card c ON c.id=r.catalogue_card
-               WHERE r.catalogue_card IS NOT NULL AND (r.catalogue_card,r.id)>($3,$4) AND c.catalogue=ANY($1) ORDER BY r.catalogue_card,r.id LIMIT $2 FOR NO KEY UPDATE OF r)
-             UPDATE resource r SET catalogue_card=NULL,final=false,dead_letter=false,attempts=0,timeout_streak=0,priority_at=NULL,generation=r.generation+1,
-               refresh_at={SPREAD},next_attempt_at={SPREAD}
-             FROM old WHERE r.id=old.id RETURNING r.id,old.catalogue,old.card",
-        ))
+        // The page is picked in the index's order, then its rows are locked in ID order, the
+        // order every multi-row lock of resources takes (`also_on::prune`, the triggers' marks),
+        // so the sweep never waits for one of them while holding a row it waits for.
+        let page: Vec<(String, i64)> = sqlx::query_as(
+            "SELECT r.id,r.catalogue_card FROM resource r JOIN catalogue_card c ON c.id=r.catalogue_card \
+             WHERE r.catalogue_card IS NOT NULL AND (r.catalogue_card,r.id)>($3,$4) AND c.catalogue=ANY($1) ORDER BY r.catalogue_card,r.id LIMIT $2",
+        )
         .bind(&off)
         .bind(SWEEP_ROWS)
         .bind(after.0)
         .bind(&after.1)
         .fetch_all(&mut *tx)
         .await?;
-        if let Some(last) = ids.iter().map(|(id, _, card)| (*card, id.clone())).max() {
-            after = last;
+        let picked: Vec<&str> = page.iter().map(|(id, _)| id.as_str()).collect();
+        sqlx::query("SELECT 1 FROM resource WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE")
+            .bind(&picked)
+            .execute(&mut *tx)
+            .await?;
+        // Under the locks, those still backed by a card of a catalogue that is off.
+        let ids: Vec<(String, Option<String>)> = sqlx::query_as(&format!(
+            "UPDATE resource r SET catalogue_card=NULL,final=false,dead_letter=false,attempts=0,timeout_streak=0,priority_at=NULL,generation=r.generation+1,
+               refresh_at={SPREAD},next_attempt_at={SPREAD}
+             FROM catalogue_card c WHERE r.id=ANY($2) AND c.id=r.catalogue_card AND c.catalogue=ANY($1) RETURNING r.id,r.doc#>>'{{catalogue,catalogue}}'",
+        ))
+        .bind(&off)
+        .bind(&picked)
+        .fetch_all(&mut *tx)
+        .await?;
+        if let Some((id, card)) = page.last() {
+            after = (*card, id.clone());
         }
-        let gone: Vec<&String> = ids.iter().map(|(id, _, _)| id).collect();
+        let gone: Vec<&String> = ids.iter().map(|(id, _)| id).collect();
         sqlx::query("DELETE FROM catalogue_extras WHERE resource_id=ANY($1)")
             .bind(&gone)
             .execute(&mut *tx)
@@ -1184,12 +1199,12 @@ pub async fn sweep(pool: &PgPool, catalogues: &[&str], osm: bool) -> Result<u64>
         let gone: Vec<&str> = gone.iter().map(|g| g.as_str()).collect();
         also_on_again(&mut tx, &gone).await?;
         tx.commit().await?;
-        for (id, catalogue, _) in &ids {
+        for (id, catalogue) in &ids {
             unmark(pool, id).await?;
             crate::telemetry::catalogue_join(catalogue.as_deref().unwrap_or("none"), "released");
         }
         released += ids.len() as u64;
-        if (ids.len() as i64) < SWEEP_ROWS {
+        if (page.len() as i64) < SWEEP_ROWS {
             break;
         }
     }
@@ -1269,6 +1284,12 @@ async fn sweep_osm_websites(pool: &PgPool) -> Result<u64> {
         .bind(&ids)
         .fetch_all(&mut *tx)
         .await?;
+        // Their rows locked in ID order before they are marked, as every multi-row lock of
+        // resources is (the delete's statement trigger takes them so too).
+        sqlx::query("SELECT 1 FROM resource WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE")
+            .bind(&gone)
+            .execute(&mut *tx)
+            .await?;
         sqlx::query(&format!(
             "UPDATE resource r SET refresh_at={SPREAD},next_attempt_at={SPREAD} WHERE r.id=ANY($1) AND NOT r.dead_letter"
         ))

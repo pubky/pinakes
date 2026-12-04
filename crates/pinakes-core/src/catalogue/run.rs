@@ -329,6 +329,32 @@ impl<'a> Job<'a> {
     pub async fn new_generation_keeping(&mut self, cursor: serde_json::Value) -> Result<()> {
         self.new_generation_with(Some(cursor)).await
     }
+    /// A full import taken up from a cut-off attempt that read another version of the upstream
+    /// than the one there is now starts over ([`Job::new_generation`]): the cards that attempt
+    /// stamped with the generation and this one does not read are removed at its end, and the
+    /// shrink floor counts only what this one reads. `read`: the version the attempt's cursor
+    /// names (none: it names none, and the run goes on); `now`: the version this run reads.
+    /// Whether it started over (the cursor is then gone).
+    pub async fn start_over_on_new_version(
+        &mut self,
+        read: Option<&serde_json::Value>,
+        now: &serde_json::Value,
+    ) -> Result<bool> {
+        let Some(read) = read else {
+            return Ok(false);
+        };
+        if self.run != Run::Import || self.cursor.is_none() || read == now {
+            return Ok(false);
+        }
+        tracing::info!(
+            catalogue = self.catalogue.name(),
+            read = %shown_version(read),
+            now = %shown_version(now),
+            "catalogue import: a cut-off import read another version; starting over"
+        );
+        self.new_generation().await?;
+        Ok(true)
+    }
     async fn new_generation_with(&mut self, cursor: Option<serde_json::Value>) -> Result<()> {
         anyhow::ensure!(
             self.run == Run::Import,

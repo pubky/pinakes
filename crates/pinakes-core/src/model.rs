@@ -335,6 +335,28 @@ fn license_or_null<S: serde::Serializer>(license: &str, s: S) -> Result<S::Ok, S
         s.serialize_str(license)
     }
 }
+/// A stored card's credits, each entry read on its own: one this build cannot read (a credit of a
+/// field or a provider a later build writes, kept after a rollback) is left out, logged once per
+/// process, so the card still reads and serves without it. `null` reads as none.
+fn known_credits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Credit>, D::Error> {
+    static LOGGED: std::sync::Once = std::sync::Once::new();
+    let entries = Option::<Vec<serde_json::Value>>::deserialize(d)?.unwrap_or_default();
+    Ok(entries
+        .into_iter()
+        .filter_map(|entry| match serde_json::from_value::<Credit>(entry) {
+            Ok(credit) => Some(credit),
+            // Its text is not logged: a credit holds links.
+            Err(_) => {
+                LOGGED.call_once(|| {
+                    tracing::warn!(
+                        "a stored card holds a credit this build does not know; it is left out (logged once)"
+                    );
+                });
+                None
+            }
+        })
+        .collect())
+}
 fn license_from_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
@@ -450,8 +472,13 @@ pub struct ResourceMeta {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attribution: Option<String>,
     /// Where `image` and `description` came from when an enrichment added them (`Credit`, at
-    /// most one per field): stored with the values, and gone with them.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// most one per field): stored with the values, and gone with them. A stored credit this
+    /// build cannot read is left out ([`known_credits`]).
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "known_credits"
+    )]
     pub credits: Vec<Credit>,
     /// The enriched fields this reading could not read, for a transient failure: the queue keeps
     /// their stored values and credits (`keep_enriched`). Never stored.
@@ -1255,6 +1282,31 @@ mod tests {
         ] {
             assert_eq!(bad.clone().bounded(), None, "{bad:?}");
         }
+    }
+    /// A stored card holding a credit this build does not know (a later build's field or
+    /// provider) reads without that entry, keeping the others; `null` credits read as none.
+    #[test]
+    fn a_stored_card_reads_without_a_credit_it_does_not_know() {
+        let known = credit(
+            CreditField::Image,
+            "https://commons.wikimedia.org/wiki/File:A.jpg",
+        );
+        let mut doc = serde_json::to_value(ResourceMeta::new(
+            "https://musicbrainz.org/artist/x",
+            "musicbrainz",
+            60,
+        ))
+        .unwrap();
+        let mut later_field = serde_json::to_value(&known).unwrap();
+        later_field["field"] = "genre".into();
+        let mut later_provider = serde_json::to_value(&known).unwrap();
+        later_provider["provider"] = "musicbrainz".into();
+        doc["credits"] = serde_json::json!([later_field, known, later_provider, {"field": 7}]);
+        let read: ResourceMeta = serde_json::from_value(doc.clone()).unwrap();
+        assert_eq!(read.credits, [known]);
+        doc["credits"] = serde_json::Value::Null;
+        let read: ResourceMeta = serde_json::from_value(doc).unwrap();
+        assert!(read.credits.is_empty());
     }
     /// A credit is stored only with its field's value, once per field, within its bounds.
     #[test]

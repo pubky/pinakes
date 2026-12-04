@@ -318,12 +318,13 @@ impl OpenAlex {
         drop(tx);
         let snapshot = manifest.date.clone();
         let mut sink = Sink::new(job, None);
-        // An update taken up after its removals began keeps saying so in every cursor it saves,
-        // so it ends with the pass over every DOI however often it is cut off ([`REMOVING`]).
-        let removals_began = update && removed_before(job);
-        let cursor = |done: &BTreeSet<usize>| {
+        // An update taken up after its removals began, or after it wrote over a card that held a
+        // DOI it no longer holds, keeps saying so in every cursor it saves, so it ends with the
+        // pass over every DOI however often it is cut off ([`REMOVING`]).
+        let mut whole_pass = update && removed_before(job);
+        let cursor = |done: &BTreeSet<usize>, whole_pass: bool| {
             let mut c = json!({"snapshot": snapshot, "done": done});
-            if removals_began {
+            if whole_pass {
                 c["phase"] = json!(REMOVING);
             }
             c
@@ -334,32 +335,44 @@ impl OpenAlex {
         let mut pending: HashSet<u64> = HashSet::new();
         let mut ended = 0;
         let result: Result<Option<Vec<String>>> = async {
-            // The DOIs an update writes (whose holders `share_dois` looks at); a full import looks
-            // at every one.
+            // The DOIs an update writes or takes from a card (whose holders `share_dois` looks
+            // at); a full import looks at every one.
             let mut dois: Option<Vec<String>> = update.then(Vec::new);
             while let Some(message) = rx.recv().await {
                 match message {
                     Message::Cards(cards) => {
+                        if let Some(list) = &mut dois {
+                            let written: HashSet<&str> = cards
+                                .iter()
+                                .flat_map(|c| c.keys.iter())
+                                .filter(|k| k.starts_with("doi:"))
+                                .map(String::as_str)
+                                .collect();
+                            // The DOIs the stored cards of these works hold: a work whose DOI
+                            // changed gives its old one up, and a work that gave that one up
+                            // may take it back.
+                            let stored = stored_dois(job.pool(), &cards, &known).await?;
+                            let given_up: Vec<String> = stored
+                                .into_iter()
+                                .filter(|k| !written.contains(k.as_str()))
+                                .collect();
+                            // Saved with the write that drops them: an update cut off after it
+                            // knows them no more, and ends with the pass over every DOI.
+                            whole_pass |= !given_up.is_empty();
+                            list.extend(given_up);
+                            list.extend(written.into_iter().map(str::to_owned));
+                            // Past a million, every DOI is looked at (as in a full import).
+                            if list.len() > 1_000_000 {
+                                dois = None;
+                            }
+                        }
                         for card in &cards {
                             if let Some(n) = work_number(&card.source_id) {
                                 known.insert(n);
                                 pending.remove(&n);
                             }
                         }
-                        if let Some(list) = &mut dois {
-                            list.extend(
-                                cards
-                                    .iter()
-                                    .flat_map(|c| c.keys.iter())
-                                    .filter(|k| k.starts_with("doi:"))
-                                    .cloned(),
-                            );
-                            // Past a million, every DOI is looked at (as in a full import).
-                            if list.len() > 1_000_000 {
-                                dois = None;
-                            }
-                        }
-                        sink.write(job, cards, cursor(&done)).await?;
+                        sink.write(job, cards, cursor(&done, whole_pass)).await?;
                     }
                     Message::Gone(ids) => {
                         let hits: Vec<u64> = ids.into_iter().filter(|n| known.remove(n)).collect();
@@ -367,14 +380,14 @@ impl OpenAlex {
                             pending.extend(hits);
                         } else if !hits.is_empty() {
                             let ids: Vec<String> = hits.iter().map(|n| format!("W{n}")).collect();
-                            job.remove(&ids, cursor(&done)).await?;
+                            job.remove(&ids, cursor(&done, whole_pass)).await?;
                         }
                     }
                     Message::End(i) => {
                         done.insert(i);
                         ended += 1;
                         if !update {
-                            job.remove(&[], cursor(&done)).await?;
+                            job.remove(&[], cursor(&done, whole_pass)).await?;
                         }
                         left_per_date[rank(i)] -= 1;
                         let _ = open_tx.send(first_open(&left_per_date));
@@ -426,9 +439,32 @@ impl OpenAlex {
         result
     }
 }
-/// The cursor's `phase` once an update's removals began: an update taken up from it may have
-/// removed holders of DOIs whose other holders `share_dois` has not looked at yet, so it ends
-/// with a pass over every card's DOIs.
+/// The DOI keys the stored cards of `cards`' works hold (those with a card in `known`), read
+/// before the cards are written over.
+async fn stored_dois(
+    pool: &sqlx::PgPool,
+    cards: &[Card],
+    known: &HashSet<u64>,
+) -> Result<Vec<String>> {
+    let ids: Vec<&str> = cards
+        .iter()
+        .filter(|c| work_number(&c.source_id).is_some_and(|n| known.contains(&n)))
+        .map(|c| c.source_id.as_str())
+        .collect();
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT k FROM catalogue_card c CROSS JOIN LATERAL unnest(c.keys) AS k WHERE c.catalogue='openalex' AND c.source_id=ANY($1) AND k LIKE 'doi:%'",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?)
+}
+/// The cursor's `phase` once an update's removals began, or once it wrote over a card that held a
+/// DOI it no longer holds: an update taken up from it may have removed or rewritten holders of
+/// DOIs whose other holders `share_dois` has not looked at yet, so it ends with a pass over every
+/// card's DOIs.
 const REMOVING: &str = "removing";
 /// Whether the run was taken up from a cursor that says its removals began ([`REMOVING`]).
 fn removed_before(job: &Job<'_>) -> bool {
@@ -1242,6 +1278,10 @@ impl Importer for OpenAlex {
                 super::run::shown_version(&json!(manifest.date))
             )));
         }
+        // A full import cut off on another snapshot starts over, in a generation of its own.
+        let attempted = job.cursor().and_then(|c| c.get("snapshot")).cloned();
+        job.start_over_on_new_version(attempted.as_ref(), &json!(manifest.date))
+            .await?;
         let all: Vec<usize> = (0..manifest.works.len()).collect();
         let done = cursor_done(job, &manifest.date);
         self.read(job, &manifest, &all, done).await?;
