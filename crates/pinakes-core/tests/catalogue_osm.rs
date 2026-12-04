@@ -1401,7 +1401,8 @@ async fn a_places_website_joins_its_group_unless_a_chain_shares_it(pool: PgPool)
 }
 
 /// Dropping the OSM catalogue releases the aliases its successors made: the deleted object's
-/// link answers for itself again (a successor forgotten can't be unfollowed later).
+/// link answers for itself again (a successor forgotten can't be unfollowed later). The renames
+/// and removals its updates recorded go with it.
 #[sqlx::test(migrations = "../../migrations")]
 async fn dropping_the_catalogue_releases_the_successors_aliases(pool: PgPool) {
     sqlx::query("INSERT INTO catalogue_state(catalogue,phase) VALUES('osm','idle')")
@@ -1409,6 +1410,17 @@ async fn dropping_the_catalogue_releases_the_successors_aliases(pool: PgPool) {
         .await
         .unwrap();
     sqlx::query("INSERT INTO osm_successor(old_type,old_id,new_type,new_id,basis) VALUES('node',70,'node',71,'wikidata')").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO osm_rename(osm_type,osm_id,changed_at,old_name,new_name) VALUES('node',72,now(),'Old Inn','New Inn')").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO osm_removed(osm_type,osm_id,name,point) VALUES('node',73,'Gone Inn',ST_SetSRID(ST_MakePoint(9.52,47.14),4326))").execute(&pool).await.unwrap();
+    let recorded = |pool: PgPool| async move {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT (SELECT count(*) FROM osm_rename),(SELECT count(*) FROM osm_removed)",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    assert_eq!(recorded(pool.clone()).await, (1, 1));
     let id = pinakes_core::store::ensure_resource(&pool, "https://www.openstreetmap.org/node/70")
         .await
         .unwrap();
@@ -1432,6 +1444,7 @@ async fn dropping_the_catalogue_releases_the_successors_aliases(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(left, 0);
+    assert_eq!(recorded(pool.clone()).await, (0, 0));
 }
 
 /// A cell counts what its search lists: a job posting past its end is left out of both.

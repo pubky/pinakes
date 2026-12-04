@@ -100,25 +100,72 @@ struct Family {
     /// Tried in order: put a longer prefix before one it starts with.
     prefixes: &'static [&'static str],
     suffixes: &'static [&'static str],
-    token: fn(&str) -> bool,
+    token: Token,
     readers: &'static [&'static str],
 }
-fn any(_: &str) -> bool {
-    true
+/// What a family's token must be, besides a word of its readers' code.
+enum Token {
+    /// Any word.
+    Any,
+    /// A number.
+    Digits,
+    /// A Wikidata item (`Q` and a number).
+    Item,
+    /// One of the strings of the readers' constant array of this name (`const ENTITIES: [&str; 4] =
+    /// [..]`): the only names they open.
+    Listed(&'static str),
 }
 fn digits(t: &str) -> bool {
     t.bytes().all(|b| b.is_ascii_digit())
 }
-fn item(t: &str) -> bool {
-    t.strip_prefix('Q').is_some_and(digits)
+/// The strings of the constant array `name` in `code` (comments blanked): none when it is not
+/// there.
+fn listed(code: &str, name: &str) -> Option<Vec<String>> {
+    let rest = &code[code.find(&format!("const {name}:"))?..];
+    let value = &rest[rest.find('=')?..];
+    Some(lex(&value[value.find('[')?..=value.find(']')?]).0)
+}
+impl Family {
+    /// Whether the family's readers open `name` (a file name in `dir`), from their code `text`.
+    fn reads(&self, name: &str, text: &str) -> bool {
+        let Some(token) = self
+            .prefixes
+            .iter()
+            .find_map(|p| name.strip_prefix(p))
+            .and_then(|rest| self.suffixes.iter().find_map(|s| rest.strip_suffix(s)))
+        else {
+            return false;
+        };
+        let kind = match &self.token {
+            Token::Any => true,
+            Token::Digits => digits(token),
+            Token::Item => token.strip_prefix('Q').is_some_and(digits),
+            Token::Listed(list) => listed(text, list)
+                .unwrap_or_else(|| {
+                    assert!(removing(), "{}: no `const {list}` in its readers", self.dir);
+                    vec![]
+                })
+                .iter()
+                .any(|t| t == token),
+        };
+        !token.is_empty() && kind && text.contains(token)
+    }
+    /// The family's readers' code, without comments, joined.
+    fn text(&self, code: &BTreeMap<String, String>) -> String {
+        self.readers
+            .iter()
+            .filter_map(|r| reader(code, r))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 }
 const FAMILIES: &[Family] = &[
-    // `fixture(entity)`, `{entity}.jsonl` for each of `ENTITIES`.
+    // `fixture(entity)`, `{entity}.jsonl` for each of `ENTITIES`, and no other name.
     Family {
         dir: "catalogue/musicbrainz",
         prefixes: &[""],
         suffixes: &[".jsonl"],
-        token: any,
+        token: Token::Listed("ENTITIES"),
         readers: &[
             "tests/catalogue_musicbrainz.rs",
             "src/catalogue/musicbrainz.rs",
@@ -129,7 +176,7 @@ const FAMILIES: &[Family] = &[
         dir: "commons_licences",
         prefixes: &["wd-entity-"],
         suffixes: &[".json"],
-        token: item,
+        token: Token::Item,
         readers: &["tests/commons_licences.rs"],
     },
     // `site()`: each date's page and calendar file under its number.
@@ -137,7 +184,7 @@ const FAMILIES: &[Family] = &[
         dir: "events/meetup",
         prefixes: &[""],
         suffixes: &[".html", ".ics"],
-        token: digits,
+        token: Token::Digits,
         readers: &["tests/meetup_series.rs"],
     },
     // `fixture(name)`: `{name}.uri` and `{name}.json`.
@@ -145,7 +192,7 @@ const FAMILIES: &[Family] = &[
         dir: "pubky_apps",
         prefixes: &[""],
         suffixes: &[".json", ".uri"],
-        token: any,
+        token: Token::Any,
         readers: &["tests/pubky_apps.rs"],
     },
     // `item(id)`: `hn-item-{id}.json`.
@@ -153,7 +200,7 @@ const FAMILIES: &[Family] = &[
         dir: "sources/hacker_news",
         prefixes: &["hn-item-"],
         suffixes: &[".json"],
-        token: digits,
+        token: Token::Digits,
         readers: &["src/sources/hacker_news.rs"],
     },
     // `card(name, id)`: `{name}.json`.
@@ -161,7 +208,7 @@ const FAMILIES: &[Family] = &[
         dir: "sources/internet_archive",
         prefixes: &[""],
         suffixes: &[".json"],
-        token: any,
+        token: Token::Any,
         readers: &["src/sources/internet_archive.rs"],
     },
 ];
@@ -277,18 +324,22 @@ fn the_lexer_finds_literals_and_drops_comments() {
     assert!(!code.contains("no") && code.contains("fn f<'a>"));
 }
 
-#[test]
-fn every_fixture_is_read_by_a_test() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let fixtures = root.join("tests/fixtures");
-    let rel = |p: &Path, base: &Path| {
-        p.strip_prefix(base)
-            .unwrap()
-            .to_string_lossy()
-            .replace('\\', "/")
-    };
+fn rel(p: &Path, base: &Path) -> String {
+    p.strip_prefix(base)
+        .unwrap()
+        .to_string_lossy()
+        .replace('\\', "/")
+}
 
-    // The crate's code: its literals, and each file's code without comments.
+/// The crate's code: its literals, each code file's stem and literals, and each file's code
+/// without comments (by its path in the crate).
+type Code = (
+    BTreeSet<String>,
+    Vec<(String, BTreeSet<String>)>,
+    BTreeMap<String, String>,
+);
+fn crate_code(root: &Path) -> Code {
+    let fixtures = root.join("tests/fixtures");
     let mut sources = vec![];
     for dir in ["src", "tests", "examples", "benches"] {
         if root.join(dir).is_dir() {
@@ -313,6 +364,40 @@ fn every_fixture_is_read_by_a_test() {
         file_literals.push((stem, found.into_iter().collect()));
         code.insert(name, text);
     }
+    (literals, file_literals, code)
+}
+
+/// The MusicBrainz readers open the dump files of `ENTITIES` only: a recorded file of another
+/// entity (a label, a work), whose name is a word of their code all the same, is no file they
+/// read.
+#[test]
+fn a_musicbrainz_file_of_an_entity_the_readers_do_not_list_is_unread() {
+    let (_, _, code) = crate_code(Path::new(env!("CARGO_MANIFEST_DIR")));
+    let family = FAMILIES
+        .iter()
+        .find(|f| f.dir == "catalogue/musicbrainz")
+        .unwrap();
+    let text = family.text(&code);
+    for read in [
+        "artist.jsonl",
+        "release-group.jsonl",
+        "release.jsonl",
+        "recording.jsonl",
+    ] {
+        assert!(family.reads(read, &text), "{read}");
+    }
+    // Both are words of the readers' code: only the list tells them apart.
+    assert!(text.contains("label") && text.contains("work"));
+    for unread in ["label.jsonl", "work.jsonl", "area.jsonl", "artist.json"] {
+        assert!(!family.reads(unread, &text), "{unread}");
+    }
+}
+
+#[test]
+fn every_fixture_is_read_by_a_test() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let fixtures = root.join("tests/fixtures");
+    let (literals, file_literals, code) = crate_code(root);
     // A literal names a path under tests/fixtures whole, or as the end of a longer path.
     let mut ends = BTreeSet::new();
     for l in &literals {
@@ -402,23 +487,12 @@ fn every_fixture_is_read_by_a_test() {
     }
 
     for family in FAMILIES {
-        let text = family
-            .readers
-            .iter()
-            .filter_map(|r| reader(&code, r))
-            .collect::<Vec<_>>()
-            .join("\n");
+        let text = family.text(&code);
         for file in files
             .iter()
             .filter(|f| f.starts_with(&format!("{}/", family.dir)))
         {
-            let name = file.rsplit('/').next().unwrap();
-            let token = family
-                .prefixes
-                .iter()
-                .find_map(|p| name.strip_prefix(p))
-                .and_then(|rest| family.suffixes.iter().find_map(|s| rest.strip_suffix(s)));
-            if token.is_some_and(|t| !t.is_empty() && (family.token)(t) && text.contains(t)) {
+            if family.reads(file.rsplit('/').next().unwrap(), &text) {
                 read.insert(file.clone());
             }
         }

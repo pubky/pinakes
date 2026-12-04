@@ -1038,6 +1038,116 @@ async fn a_built_card_reads_its_wikipedia_summary_in_the_background(pool: PgPool
     assert_eq!(rows, 2);
 }
 
+/// A card whose catalogue card is gone (dropped, before the start's sweep gives the link back)
+/// loses its extras row when it comes due, and Wikipedia is asked nothing for it.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_extras_of_a_card_no_longer_built_from_a_card_go(pool: PgPool) {
+    import(&pool, Catalogue::Wikidata, &[adams()]).await;
+    let cfg = queue_cfg();
+    let article = tagged(&pool, ARTICLE).await;
+    join::referenced(&pool, &cfg, std::slice::from_ref(&article)).await;
+    let rows = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM catalogue_extras")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(rows(pool.clone()).await, 1);
+    store::drop_catalogue(&pool, Catalogue::Wikidata, |_| {})
+        .await
+        .unwrap();
+    let transport = Arc::new(Summaries(AtomicUsize::new(0)));
+    let egress = pinakes_core::resolver::egress::Egress::with_backends(
+        common::unpaced_egress_config(),
+        Arc::new(common::PublicDns),
+        transport.clone(),
+    );
+    assert_eq!(
+        pinakes_core::catalogue::extras::run_due(&pool, &egress, &cfg.catalogues, 20)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(rows(pool.clone()).await, 0);
+    assert_eq!(transport.0.load(Ordering::SeqCst), 0);
+}
+
+/// Wikipedia busy (503) for every request, counting them.
+struct Busy(AtomicUsize);
+#[async_trait::async_trait]
+impl pinakes_core::resolver::egress::Transport for Busy {
+    async fn get(
+        &self,
+        url: &url::Url,
+        _: &[SocketAddr],
+    ) -> anyhow::Result<pinakes_core::resolver::egress::Fetched> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(common::fetched(
+            url.clone(),
+            503,
+            "text/plain".into(),
+            b"busy".to_vec(),
+        ))
+    }
+}
+
+/// A summary read Wikipedia does not answer is read again later: the wait doubles from a minute
+/// with each failure in a row, up to a day, and the row stays unread.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_summary_wikipedia_does_not_answer_is_read_again_backing_off(pool: PgPool) {
+    import(&pool, Catalogue::Wikidata, &[adams()]).await;
+    let cfg = queue_cfg();
+    let article = tagged(&pool, ARTICLE).await;
+    join::referenced(&pool, &cfg, std::slice::from_ref(&article)).await;
+    let transport = Arc::new(Busy(AtomicUsize::new(0)));
+    let egress = pinakes_core::resolver::egress::Egress::with_backends(
+        common::unpaced_egress_config(),
+        Arc::new(common::PublicDns),
+        transport.clone(),
+    );
+    // Each failure's count in a row, the wait until the next read (seconds), whether it is unread.
+    let retry = |pool: PgPool| async move {
+        sqlx::query_as::<_, (i32, f64, bool)>(
+            "SELECT attempts,extract(epoch FROM due_at-now())::float8,read_at IS NULL FROM catalogue_extras",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    for (attempts, wait) in [(1, 60.0), (2, 120.0), (3, 240.0), (21, 86400.0)] {
+        if attempts == 21 {
+            // Long failing: the wait stops growing at a day.
+            sqlx::query("UPDATE catalogue_extras SET attempts=20")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            pinakes_core::catalogue::extras::run_due(&pool, &egress, &cfg.catalogues, 20)
+                .await
+                .unwrap(),
+            1
+        );
+        let (counted, left, unread) = retry(pool.clone()).await;
+        assert_eq!((counted, unread), (attempts, true));
+        assert!(left > wait - 30.0 && left <= wait, "{attempts}: {left}");
+        // Not due yet: nothing is read.
+        assert_eq!(
+            pinakes_core::catalogue::extras::run_due(&pool, &egress, &cfg.catalogues, 20)
+                .await
+                .unwrap(),
+            0
+        );
+        sqlx::query("UPDATE catalogue_extras SET due_at=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // Wikipedia was asked (the later runs find its host still waiting out the 503 at the egress,
+    // and send nothing).
+    assert!(transport.0.load(Ordering::SeqCst) >= 1);
+}
+
 /// A Tranco card for a homepage.
 fn homepage_card(host: &str) -> Card {
     Card {

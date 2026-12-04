@@ -1347,6 +1347,61 @@ pub(crate) mod tests {
             let mut reader = Reader::new(&data[..], 0);
             while let Ok(Some(_)) = reader.next_blob() {}
         }
+
+        /// Arbitrary bytes inside a valid frame, so the reading goes past the length check: a
+        /// blob header of any type stating the blob's size (or more), then the blob (the bytes
+        /// raw, or a zlib blob of them), the file cut anywhere. Whole, the reader returns the blob as
+        /// written; cut or short, an error; never a panic. Its data, inflated, as a block or a
+        /// header: a value or an error.
+        #[test]
+        fn framed_bytes_never_panic(
+            kind in proptest::prop_oneof![
+                proptest::strategy::Just("OSMHeader".to_owned()),
+                proptest::strategy::Just("OSMData".to_owned()),
+                "\\PC{0,12}",
+            ],
+            data in proptest::collection::vec(proptest::num::u8::ANY, 0..2048),
+            zlib in proptest::bool::ANY,
+            short in proptest::prop_oneof![
+                proptest::strategy::Just(0usize),
+                1usize..64,
+            ],
+            cut in proptest::num::usize::ANY,
+        ) {
+            use std::io::Write;
+            let blob = if zlib {
+                let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::fast());
+                z.write_all(&data).unwrap();
+                let mut blob = Writer::default();
+                blob.int(2, data.len() as u64);
+                blob.bytes(3, &z.finish().unwrap());
+                blob.0
+            } else {
+                data.clone()
+            };
+            let mut head = Writer::default();
+            head.bytes(1, kind.as_bytes());
+            head.int(3, (blob.len() + short) as u64);
+            let mut file = (head.0.len() as u32).to_be_bytes().to_vec();
+            file.extend_from_slice(&head.0);
+            file.extend_from_slice(&blob);
+            let whole = cut % 2 == 0;
+            let end = if whole { file.len() } else { cut % file.len() };
+            let mut reader = Reader::new(&file[..end], 0);
+            match reader.next_blob() {
+                Ok(Some(read)) => {
+                    proptest::prop_assert!(whole && short == 0);
+                    proptest::prop_assert_eq!(&read.kind, &kind);
+                    proptest::prop_assert_eq!(&read.data, &blob);
+                    if let Ok(raw) = inflate(&read.data) {
+                        let _ = block(&raw);
+                        let _ = header(&raw);
+                    }
+                }
+                Ok(None) => proptest::prop_assert_eq!(end, 0),
+                Err(_) => proptest::prop_assert!(!whole || short > 0),
+            }
+        }
     }
 
     /// Random and damaged inputs: decoding never panics and never allocates past the caps (a
