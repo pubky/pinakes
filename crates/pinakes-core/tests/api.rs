@@ -270,6 +270,49 @@ async fn info_the_openapi_document_a_card_read_and_lookup(pool: PgPool) {
         );
     }
 }
+/// A stored card holding a credit this build does not know (a later build's field or provider,
+/// kept after a rollback) reads and serves without that entry: the resource read, a search row
+/// and a lookup card answer 200 with the credits it knows.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_card_with_an_unknown_credit_reads_without_it(pool: PgPool) {
+    let ids = seed(&pool).await;
+    let known = json!({"field": "description", "provider": "wikipedia",
+        "source_url": "https://en.wikipedia.org/wiki/Rust", "author": "Wikipedia contributors",
+        "license": "CC-BY-SA-4.0", "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
+        "lang": "en", "excerpted": false, "modified": false, "subject": null});
+    let mut later = known.clone();
+    later["field"] = json!("genre");
+    later["provider"] = json!("musicbrainz");
+    sqlx::query("UPDATE resource SET doc=jsonb_set(doc,'{credits}',$2) WHERE id=$1")
+        .bind(&ids[1])
+        .bind(json!([known, later]))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
+    let (code, read) = call(&app, "GET", &format!("/v1/resources/{}", ids[1]), None).await;
+    assert_eq!(code, 200, "{read}");
+    assert_eq!(read["credits"], json!([known]));
+    let (code, page) = call(&app, "GET", "/v1/search?q=rust", None).await;
+    assert_eq!(code, 200, "{page}");
+    let row = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["id"] == ids[1].as_str())
+        .unwrap();
+    assert_eq!(row["credits"], json!([known]));
+    let (code, cards) = call(
+        &app,
+        "POST",
+        "/v1/resources/lookup",
+        Some(json!({"ids": [ids[1]]})),
+    )
+    .await;
+    assert_eq!(code, 200, "{cards}");
+    assert_eq!(cards[0]["credits"], json!([known]));
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn search_filters_facets_true_keyset_and_invalid_options(pool: PgPool) {
     let ids = seed(&pool).await;

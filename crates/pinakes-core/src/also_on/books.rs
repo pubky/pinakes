@@ -41,6 +41,23 @@ fn ol_id(value: &str, kind: char) -> Option<String> {
     media::digits(digits).then(|| value.to_owned())
 }
 
+/// An item's one Open Library work or edition (P648, `wikidata::single`): a value that is no
+/// Open Library ID of a work or an edition (an author's) is left out first, and the same ID twice
+/// is one.
+fn open_library(item: &wikidata::Item) -> Option<Book> {
+    let books = item.id("P648").iter().filter_map(|id| {
+        ol_id(id, 'W')
+            .map(Book::Work)
+            .or_else(|| ol_id(id, 'M').map(Book::Edition))
+    });
+    wikidata::single(books, |_| true)
+}
+/// The one work an edition's item is an edition of (P629, `wikidata::single`: the same work
+/// twice is one).
+fn edition_of(item: &wikidata::Item) -> Option<&String> {
+    wikidata::single(&item.edition_of, |_| true)
+}
+
 /// The book a link names: `isbn:…`, `openlibrary.org/isbn/{isbn}`,
 /// `openlibrary.org/books/{OL…M}` or `openlibrary.org/works/{OL…W}` (any title slug after it);
 /// else a Goodreads book (`goodreads.com/book/show/{id}`, an edition: P2969) or any page of the
@@ -584,7 +601,7 @@ impl Books {
                 found
                     .facts
                     .push(Fact::new("wikidata_edition", item.qid.as_str()));
-                if let [one] = item.edition_of.as_slice() {
+                if let Some(one) = edition_of(&item) {
                     found.facts.push(Fact::new("wikidata", one.as_str()));
                     work = Some(one.clone());
                 }
@@ -675,14 +692,8 @@ impl Books {
             Err(error) if over_cap(&error) => return Ok(Found::default()),
             Err(error) => return Err(error),
         };
-        let open_library = |item: &wikidata::Item| match item.id("P648") {
-            [id] => ol_id(id, 'W')
-                .map(Book::Work)
-                .or_else(|| ol_id(id, 'M').map(Book::Edition)),
-            _ => None,
-        };
         let mut book = open_library(&item);
-        if let (None, [work]) = (&book, item.edition_of.as_slice()) {
+        if let (None, Some(work)) = (&book, edition_of(&item)) {
             let works = match wikidata::items(&cx.egress, std::slice::from_ref(work)).await {
                 Err(error) if over_cap(&error) => vec![],
                 works => works?,
@@ -768,6 +779,36 @@ impl Books {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An item's Open Library ID and the work it is an edition of are its one value each
+    /// (`wikidata::single`): a value that is no work's or edition's ID is left out first, the
+    /// same one twice is one, two are a tie.
+    #[test]
+    fn an_items_one_open_library_id_and_work() {
+        let item = |values: &[&str], works: &[&str]| wikidata::Item {
+            ids: [(
+                "P648".to_owned(),
+                values.iter().map(|v| v.to_string()).collect(),
+            )]
+            .into(),
+            edition_of: works.iter().map(|w| w.to_string()).collect(),
+            ..Default::default()
+        };
+        let work = Some(Book::Work("OL468431W".into()));
+        assert_eq!(open_library(&item(&["OL468431W", "x"], &[])), work);
+        assert_eq!(open_library(&item(&["OL468431W", "OL24A"], &[])), work);
+        assert_eq!(open_library(&item(&["OL468431W", "OL468431W"], &[])), work);
+        assert_eq!(open_library(&item(&["OL468431W", "OL1W"], &[])), None);
+        assert_eq!(
+            open_library(&item(&["OL7353617M"], &[])),
+            Some(Book::Edition("OL7353617M".into()))
+        );
+        assert_eq!(
+            edition_of(&item(&[], &["Q1", "Q1"])).map(String::as_str),
+            Some("Q1")
+        );
+        assert_eq!(edition_of(&item(&[], &["Q1", "Q2"])), None);
+    }
     use crate::also_on::media::fixture;
 
     /// Its links are typed by what they are, whatever their pages call themselves

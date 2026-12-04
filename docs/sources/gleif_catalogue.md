@@ -18,6 +18,7 @@ Wikidata item that names the entity's LEI shares its key.
 | Card type | `Organization` |
 | Keys | `lei:…`, `url:…` |
 | Credit | `from: "gleif"`; the card's link is the entity's gleif.org page (root `lei:<LEI>`) |
+| Licence | GLEIF's golden copy and mapping files are CC0: nothing to show |
 | Switch | `[catalogues.gleif] enabled`, on by default |
 
 ## What it reads

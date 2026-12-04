@@ -16,6 +16,7 @@ catalogue without a fetch.
 | Card types | `SoftwareSourceCode` (crates), `MobileApplication` (F-Droid), `SoftwareApplication` (Flathub) |
 | Keys | `crate:…`, `android:…`, `flathub:…`, `url:…` |
 | Credit | `from: "software"` with the registry as the card's source; the card's link is its package page |
+| Licence | crates.io's dump: CC0, nothing to show. F-Droid's index and Flathub's AppStream data: each app's metadata has its own licence, which the importer does not read; the card names its registry (`source`) and links its package page |
 | Switch | `[catalogues.software] enabled`, on by default |
 
 ## What it reads

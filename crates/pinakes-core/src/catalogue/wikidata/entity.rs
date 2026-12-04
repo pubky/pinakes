@@ -327,24 +327,13 @@ pub fn wikipedia_articles(entity: &Value) -> Vec<Article> {
     articles
 }
 
-/// The best-rank values of a property (preferred if any, else normal; never deprecated), at
-/// most `cap`.
+/// The best-rank values of a property, at most `cap`: the values of `hubs::wikidata::best`'s
+/// main snaks (preferred if any statement is, else normal, a statement without a rank counting
+/// as normal; never deprecated; no "no value" or "unknown value").
 fn best<'a>(entity: &'a Value, property: &str, cap: usize) -> Vec<&'a Value> {
-    let claims = entity["claims"][property]
-        .as_array()
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    // The rank is chosen over every statement, as Wikidata's own best rank is: a preferred
-    // "no value" or "unknown value" statement leaves the normal ones out too.
-    let rank = if claims.iter().any(|c| c["rank"] == "preferred") {
-        "preferred"
-    } else {
-        "normal"
-    };
-    claims
-        .iter()
-        .filter(|c| c["rank"] == rank && c["mainsnak"]["snaktype"] == "value")
-        .map(|c| &c["mainsnak"]["datavalue"]["value"])
+    crate::hubs::wikidata::best(&entity["claims"][property])
+        .into_iter()
+        .map(|s| &s["datavalue"]["value"])
         .take(cap)
         .collect()
 }
@@ -360,31 +349,23 @@ fn best_items(entity: &Value, property: &str) -> Vec<String> {
 fn hub_qid(s: &str) -> Option<String> {
     crate::hubs::qid(s)
 }
-/// The one valid best-rank text value of a property: none when there are none or several
-/// different ones.
+/// The one valid best-rank text value of a property (`hubs::wikidata::single`), as `valid`
+/// spells it: none when there are none or several different ones.
 fn one_text(
     entity: &Value,
     property: &str,
     valid: impl Fn(&str) -> Option<String>,
 ) -> Option<String> {
-    let values: BTreeSet<String> = best(entity, property, 64)
-        .into_iter()
-        .filter_map(|v| valid(v.as_str()?))
-        .collect();
-    match values.len() {
-        1 => values.into_iter().next(),
-        _ => None,
-    }
+    crate::hubs::wikidata::single(
+        best(entity, property, 64)
+            .into_iter()
+            .filter_map(|v| valid(v.as_str()?)),
+        |_| true,
+    )
 }
 /// A positive decimal number without leading zeros, at most 20 digits.
 fn digits(v: &str) -> Option<String> {
     (!v.is_empty() && v.len() <= 20 && !v.starts_with('0') && v.bytes().all(|b| b.is_ascii_digit()))
-        .then(|| v.to_owned())
-}
-/// An IMDb ID: `tt` (a title) or `nm` (a person) and 7 to 10 digits.
-fn imdb(v: &str) -> Option<String> {
-    let digits = v.strip_prefix("tt").or_else(|| v.strip_prefix("nm"))?;
-    ((7..=10).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()))
         .then(|| v.to_owned())
 }
 
@@ -641,21 +622,22 @@ fn card(
             keys.push(format!("osm:{kind}/{id}"));
         }
     }
-    match one_text(&entity, "P345", imdb) {
+    // Its one IMDb ID of any kind (`media::imdb_any`): a title's keys it, a person's is a link.
+    match one_text(&entity, "P345", |v| {
+        crate::also_on::media::imdb_any(v).then(|| v.to_owned())
+    }) {
         Some(tt) if tt.starts_with("tt") => keys.push(format!("imdb:{tt}")),
-        Some(nm) => links.push(format!("https://www.imdb.com/name/{nm}/")),
-        None => {}
+        Some(nm) if nm.starts_with("nm") => links.push(format!("https://www.imdb.com/name/{nm}/")),
+        _ => {}
     }
-    let isbns: BTreeSet<String> = ["P212", "P957"]
-        .iter()
-        .filter_map(|p| {
-            one_text(&entity, p, |v| {
-                crate::catalogue::stored_key(&format!("isbn:{v}"))
-            })
+    // One ISBN between the ISBN-13 and the ISBN-10: each property's one value, as one key.
+    let isbns = ["P212", "P957"].iter().filter_map(|p| {
+        one_text(&entity, p, |v| {
+            crate::catalogue::stored_key(&format!("isbn:{v}"))
         })
-        .collect();
-    if let [isbn] = isbns.into_iter().collect::<Vec<_>>().as_slice() {
-        keys.push(isbn.clone());
+    });
+    if let Some(isbn) = crate::hubs::wikidata::single(isbns, |_| true) {
+        keys.push(isbn);
     }
     if let Some(doi) = one_text(&entity, "P356", |v| {
         crate::catalogue::stored_key(&format!("doi:{v}"))
@@ -792,13 +774,7 @@ fn card(
 pub fn ids(entity: &Value) -> crate::catalogue::Ids {
     let mut ids = crate::catalogue::Ids::new();
     for (property, claims) in entity["claims"].as_object().into_iter().flatten() {
-        let Some(claims) = claims.as_array() else {
-            continue;
-        };
-        // A property's datatype is the same in each of its claims.
-        let datatype = claims
-            .iter()
-            .find_map(|c| c["mainsnak"]["datatype"].as_str());
+        let datatype = crate::hubs::wikidata::datatype(claims);
         if !matches!(datatype, Some("external-id" | "url")) || !valid_property(property) {
             continue;
         }
@@ -1067,6 +1043,30 @@ mod tests {
             !other.iter().any(|k| k.starts_with("isbn:")),
             "two books' ISBNs: {other:?}"
         );
+    }
+
+    /// The catalogue reads ranks as every Wikidata reader does (`hubs::wikidata::best`): a
+    /// statement without a rank is normal, and a preferred "unknown value" statement leaves the
+    /// normal values out, as Wikidata's own best rank does.
+    #[test]
+    fn ranks_are_read_by_the_hubs_rule() {
+        let labels = Labels::new();
+        let keys = |claims: Value| parse_entity(entity(claims), &labels).card.unwrap().keys;
+        let mut unranked = claim("1682248".into());
+        unranked.as_object_mut().unwrap().remove("rank");
+        let one = keys(serde_json::json!({"P402": [unranked]}));
+        assert!(one.contains(&"osm:relation/1682248".to_owned()), "{one:?}");
+        let unknown =
+            serde_json::json!({"rank": "preferred", "mainsnak": {"snaktype": "somevalue"}});
+        let none = keys(serde_json::json!({"P402": [unknown, claim("1682248".into())]}));
+        assert!(!none.iter().any(|k| k.starts_with("osm:")), "{none:?}");
+        let mut no_snaktype = claim("5".into());
+        no_snaktype["mainsnak"]
+            .as_object_mut()
+            .unwrap()
+            .remove("snaktype");
+        let way = keys(serde_json::json!({"P10689": [no_snaktype]}));
+        assert!(way.contains(&"osm:way/5".to_owned()), "{way:?}");
     }
 
     /// Labels: genres then classes, each as a tag label, the human class left out; an item not

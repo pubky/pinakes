@@ -18,6 +18,7 @@ Maps or Steam page, …) gets its card from the catalogue without a fetch
 | Card types | Schema.org types by the item's class, else `Place` (with a point) or `Thing` ([type](#type)) |
 | Keys | `wikidata:Q…`, MusicBrainz, OpenStreetMap, `imdb:`, `isbn:`, `doi:`, and `url:` keys of the item's pages ([keys](#keys-and-groups)) |
 | Credit | `from: "wikidata"` (Wikidata, CC0); the card's link is its Wikipedia article |
+| Licence | CC0: nothing to show. A Wikipedia summary a built card takes is CC BY-SA and carries Wikipedia's credit ([cards](#cards)) |
 | Switch | `[catalogues.wikidata] enabled`, on by default; `limit` for a part |
 
 ## What it reads
@@ -124,7 +125,7 @@ groups.
 | `wikidata:Q…` | The item |
 | `mb:artist:`, `mb:release-group:`, `mb:recording:` | The MusicBrainz ID at the item's own level (an artist's item keys its artist, an album's its release group, a recording's its recording; an item that carries two levels, or only a release, keys none) |
 | `osm:relation/…`, `osm:way/…`, `osm:node/…` | `P402`, `P10689`, `P11693` |
-| `imdb:tt…` | `P345`, for a title (a person's IMDb page is a `url:` key instead) |
+| `imdb:tt…` | `P345`, its one IMDb ID when that is a title's (a person's is a `url:` key instead). IMDb IDs of every kind count: a title's beside a person's, a company's or another kind's is a tie and gives neither; a value that is no IMDb ID is left out |
 | `isbn:` (ISBN-13) | `P212` or `P957`, when both name one book |
 | `doi:` | `P356`, in lower case |
 | `url:<resource id>` | The item's Wikipedia articles (the 16 biggest editions first; a link to a smaller edition's article is fetched as any shared link is), and its pages on other services: Google Maps (`P3749`), Apple Maps, Tripadvisor, Yelp, app stores (App Store, Google Play, F-Droid, Flathub, Snap Store, Microsoft Store, Homebrew), game stores (Steam, GOG, Epic, itch.io, IGDB, MobyGames, PCGamingWiki, HowLongToBeat), for a film or series (by its type, or by an IMDb title or TMDB id whatever its class) IMDb, TMDB, Letterboxd, Trakt, Netflix and the others of the [`films`](films.md) table, for a book the [`books`](books.md) table, for a podcast the podcasts table (a book or podcast with an IMDb title or TMDB id gets both its own table and the films table), and for music its service pages at its level (Spotify, Apple Music, Deezer, Tidal, …). Each page also adds the keys it names by itself (an F-Droid page `android:<package>`) |

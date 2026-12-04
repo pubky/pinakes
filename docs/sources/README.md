@@ -161,7 +161,8 @@ they record, and what a lookup costs.
 ## Catalogues
 
 A catalogue is imported in bulk, one card per item, from the files its publisher offers; nothing
-of it is fetched link by link ([catalogues](../operations.md#catalogues)).
+of it is fetched link by link ([catalogues](../operations.md#catalogues)). Each catalogue's page
+names its data's licence and what Pinakes shows for it (`Licence`, beside `Credit`).
 
 | Catalogue | Imports | Credentials |
 | --- | --- | --- |

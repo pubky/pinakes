@@ -297,11 +297,15 @@ pub fn is_item_of(subject: ItemKind, mbid: &str, item: &wikidata::Item) -> bool 
     if !kinds.contains(&ItemKind::of(item)) {
         return false;
     }
+    // The one MBID it names is this one, or it names none: values that are no MBID are left out
+    // first, as the other direction does (`music_sources::item_found`).
     let ids = item.id(property);
+    let none = !ids.iter().any(|id| crate::links::is_mbid(id));
+    let one = || wikidata::only(ids, mbid, crate::links::is_mbid);
     match names {
-        Names::One => ids == [mbid],
-        Names::OneOrNone => ids.is_empty() || ids == [mbid],
-        Names::AmongOrNone => ids.is_empty() || ids.iter().any(|id| id == mbid),
+        Names::One => one(),
+        Names::OneOrNone => none || one(),
+        Names::AmongOrNone => none || ids.iter().any(|id| id == mbid),
     }
 }
 /// Whether `item` is `entity`'s own ([`is_item_of`]).
@@ -1345,18 +1349,30 @@ mod tests {
     /// item (a disambiguation page) is no one's.
     #[test]
     fn an_item_is_its_entitys_own_at_its_level() {
+        // A short name ("m", "g") of an MBID: an MBID of its own, as only MBIDs count.
+        let mb = |s: &str| -> String {
+            if crate::links::is_mbid(s) {
+                return s.to_owned();
+            }
+            format!("{:08x}-0000-4000-8000-000000000000", s.as_bytes()[0])
+        };
+        let mb_property = ["P434", "P436", "P5813", "P4404", "P435"];
         let item = |ids: &[(&str, &str)], classes: &[&str]| wikidata::Item {
             qid: "Q1".into(),
             ids: ids.iter().fold(Default::default(), |mut ids, (p, v)| {
-                ids.entry(p.to_string())
-                    .or_insert_with(Vec::new)
-                    .push(v.to_string());
+                let v = if mb_property.contains(p) {
+                    mb(v)
+                } else {
+                    v.to_string()
+                };
+                ids.entry(p.to_string()).or_insert_with(Vec::new).push(v);
                 ids
             }),
             instance_of: classes.iter().map(|c| c.to_string()).collect(),
             ..Default::default()
         };
-        let own = |kind: MbKind, item: &wikidata::Item| is_own(&entity_of(kind, "m", &[]), item);
+        let own =
+            |kind: MbKind, item: &wikidata::Item| is_own(&entity_of(kind, &mb("m"), &[]), item);
         // A recording.
         assert!(own(MbKind::Recording, &item(&[("P4404", "m")], &[])));
         assert!(!own(MbKind::Recording, &item(&[], &["Q7366"])));
@@ -1368,9 +1384,16 @@ mod tests {
             MbKind::Recording,
             &item(&[("P4404", "m"), ("P435", "w")], &[])
         ));
+        // Another MBID beside its own (a value that is no MBID would be left out first).
         assert!(!own(
             MbKind::Recording,
-            &item(&[("P4404", "m"), ("P4404", "n")], &[])
+            &item(
+                &[
+                    ("P4404", "m"),
+                    ("P4404", "00000000-0000-4000-8000-000000000001")
+                ],
+                &[]
+            )
         ));
         // A release.
         assert!(own(MbKind::Release, &item(&[("P5813", "m")], &[])));
@@ -1434,21 +1457,33 @@ mod tests {
         assert!(!own(MbKind::Recording, &song));
         // A single's item, a rock opera's, is its release group's and its work's.
         for it in [&single, &song_single, &opera] {
-            assert!(is_item_of(ItemKind::ReleaseGroup, "g", it), "{:?}", it.ids);
-            assert!(!is_item_of(ItemKind::ReleaseGroup, "h", it), "{:?}", it.ids);
+            assert!(
+                is_item_of(ItemKind::ReleaseGroup, &mb("g"), it),
+                "{:?}",
+                it.ids
+            );
+            assert!(
+                !is_item_of(ItemKind::ReleaseGroup, &mb("h"), it),
+                "{:?}",
+                it.ids
+            );
         }
         for it in [&song_single, &opera, &song] {
-            assert!(is_item_of(ItemKind::Work, "w", it), "{:?}", it.ids);
+            assert!(is_item_of(ItemKind::Work, &mb("w"), it), "{:?}", it.ids);
         }
         // A single's item is its release group's.
-        assert!(is_item_of(ItemKind::ReleaseGroup, "g", &single));
+        assert!(is_item_of(ItemKind::ReleaseGroup, &mb("g"), &single));
         // A work's item is a work's or its single's song's, naming no other work.
-        assert!(is_item_of(ItemKind::Work, "w", &work));
-        assert!(is_item_of(ItemKind::Work, "w", &single));
-        assert!(is_item_of(ItemKind::Work, "w", &item(&[], &["Q7366"])));
-        assert!(!is_item_of(ItemKind::Work, "v", &work));
+        assert!(is_item_of(ItemKind::Work, &mb("w"), &work));
+        assert!(is_item_of(ItemKind::Work, &mb("w"), &single));
+        assert!(is_item_of(ItemKind::Work, &mb("w"), &item(&[], &["Q7366"])));
+        assert!(!is_item_of(ItemKind::Work, &mb("v"), &work));
         for other in [&album, &recording, &release, &artist, &mixed] {
-            assert!(!is_item_of(ItemKind::Work, "w", other), "{:?}", other.ids);
+            assert!(
+                !is_item_of(ItemKind::Work, &mb("w"), other),
+                "{:?}",
+                other.ids
+            );
         }
         // A Wikimedia page's item is no one's, whatever it names.
         for class in NOT_AN_ENTITY {

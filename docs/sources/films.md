@@ -49,7 +49,9 @@ The source first finds the IMDb ID:
 - an IMDb link names it;
 - TVmaze's record of the show names it;
 - any other link reaches it through the one Wikidata item that carries the link's ID, when that
-  item has exactly one IMDb ID.
+  item has one IMDb ID and it is a title's: a value that is no IMDb ID is left out, the same ID
+  twice is one, and IMDb IDs of every kind count: a person's, a company's or another kind's
+  (`nm…`, `co…`, `ch…`, `ev…`, `ni…`) beside the title's is a tie and gives none.
 
 For the Wikidata search, the index only proposes: each hit is read back and its value compared
 exactly. An ID that two items carry is ambiguous and gives nothing. The title's item is the one
