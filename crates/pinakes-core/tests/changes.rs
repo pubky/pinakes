@@ -2852,3 +2852,120 @@ async fn a_venue_recorded_for_an_event_is_kept_for_its_save(pool: PgPool) {
         .unwrap();
     assert_eq!(named, Some(venue_id));
 }
+
+/// What the text index has queued for `id`, and the search revision (search pages' ETag).
+async fn search_writes(pool: &PgPool, id: &str) -> (i64, i64) {
+    sqlx::query_as("SELECT (SELECT count(*) FROM search_index_queue WHERE resource_id=$1),(SELECT revision FROM search_revision)")
+        .bind(id)
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+/// A refresh the site answers 304, and a save that changes only when the document was read,
+/// change nothing search reads: they queue nothing for the text index and leave the search
+/// revision alone. A save that renames the card does both; for an OSM place the same.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_refresh_that_finds_the_same_document_queues_nothing(pool: PgPool) {
+    let (id, mut doc) = seed(&pool, "https://example.org/unchanged").await;
+    let before = search_writes(&pool, &id).await;
+    doc.fetched_at += 60_000;
+    doc.ttl_secs *= 2;
+    doc.event.warnings = vec!["a parser warning".into()];
+    store::save_document(&pool, &id, 0, &doc).await.unwrap();
+    let saved: Value = sqlx::query_scalar("SELECT doc FROM resource WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(saved["fetched_at"], doc.fetched_at, "saved");
+    assert_eq!(search_writes(&pool, &id).await, before, "read again");
+    for _ in 0..2 {
+        sqlx::query("UPDATE resource SET next_attempt_at=now() WHERE id=$1")
+            .bind(&id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let job = queue::claim(&pool, "web", &QueueConfig::default())
+            .await
+            .unwrap()
+            .unwrap();
+        queue::run_job(&pool, &Unchanged, &QueueConfig::default(), &job)
+            .await
+            .unwrap();
+        assert_eq!(search_writes(&pool, &id).await, before, "304");
+    }
+    let generation: i64 = sqlx::query_scalar("SELECT generation FROM resource WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    doc.name = Some("Renamed".into());
+    store::save_document(&pool, &id, generation, &doc)
+        .await
+        .unwrap();
+    let after = search_writes(&pool, &id).await;
+    assert!(
+        after.0 > before.0 && after.1 > before.1,
+        "{before:?} {after:?}"
+    );
+    // A new venue alone (search filters by it): both too.
+    let venue = store::ensure_resource(&pool, "https://example.org/venue")
+        .await
+        .unwrap();
+    let before = search_writes(&pool, &id).await;
+    sqlx::query("UPDATE resource SET venue_id=$2 WHERE id=$1")
+        .bind(&id)
+        .bind(&venue)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after = search_writes(&pool, &id).await;
+    assert!(
+        after.0 > before.0 && after.1 > before.1,
+        "venue {before:?} {after:?}"
+    );
+
+    sqlx::query("INSERT INTO osm_place(osm_type,osm_id,type,type_path,name,doc,fetch_doc,fetched_at,refresh_at,status) VALUES('node',1,'Place',ARRAY['Thing','Place'],'Vaduz','{\"name\":\"Vaduz\",\"fetched_at\":1}','{}',now(),now(),'ok')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let place = store::ensure_resource(&pool, "https://www.openstreetmap.org/node/1")
+        .await
+        .unwrap();
+    sqlx::query("UPDATE resource SET osm_type='node',osm_id=1 WHERE id=$1")
+        .bind(&place)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = search_writes(&pool, &place).await;
+    sqlx::query("UPDATE osm_place SET doc=doc||'{\"fetched_at\":2,\"ttl_secs\":60}',fetched_at=now(),refresh_at=now()+interval '1 day'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        search_writes(&pool, &place).await,
+        before,
+        "place read again"
+    );
+    sqlx::query("UPDATE osm_place SET name='Vaduz FL',doc=doc||'{\"name\":\"Vaduz FL\"}'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after = search_writes(&pool, &place).await;
+    assert!(
+        after.0 > before.0 && after.1 > before.1,
+        "{before:?} {after:?}"
+    );
+    // Another OSM object alone (search items read it for their embed and attribution): both too.
+    let before = search_writes(&pool, &place).await;
+    sqlx::query("UPDATE resource SET osm_id=2 WHERE id=$1")
+        .bind(&place)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let after = search_writes(&pool, &place).await;
+    assert!(
+        after.0 > before.0 && after.1 > before.1,
+        "osm {before:?} {after:?}"
+    );
+}

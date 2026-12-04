@@ -531,18 +531,23 @@ pub async fn share_dois(pool: &sqlx::PgPool, scope: DoiScope<'_>) -> Result<u64>
                 .and_then(Value::as_str)
                 .unwrap_or(&uri)
                 .to_owned();
-            let mut back: Vec<String> = keys.clone();
+            // The keys it gave up first (its link's own key among them), then those it kept: at
+            // most as many as a card keeps (the table refuses more).
+            let mut back: Vec<String> = vec![];
             for k in shared
                 .get("keys")
                 .and_then(Value::as_array)
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .chain(keys.iter().cloned())
             {
-                if !back.iter().any(|b| b == k) {
-                    back.push(k.to_owned());
+                if !back.contains(&k) {
+                    back.push(k);
                 }
             }
+            back.truncate(super::KEYS_CAP);
             sqlx::query("UPDATE catalogue_card SET uri=$2, keys=$3, details=details-'shared_doi', content_hash=sha256(content_hash||'\\x01'::bytea), updated_at=now() WHERE id=$1")
                 .bind(id)
                 .bind(&back_uri)
@@ -1384,6 +1389,39 @@ pub fn local(dir: PathBuf) -> Input {
 mod tests {
     use super::*;
     use proptest::prelude::*;
+
+    /// A work that takes back a DOI it gave up, when the keys it gave up and those it kept since
+    /// are more than a card keeps: it keeps the 64 a card may hold, the given-back ones first (the
+    /// DOI among them), so the table takes the write and the pass goes on.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_taken_back_doi_keeps_at_most_a_card_s_keys(pool: sqlx::PgPool) {
+        let doi = "doi:10.1016/j.kint.2022.02.042";
+        let given = vec![
+            doi.to_owned(),
+            "url:0123456789abcdef0123456789abcdef".to_owned(),
+        ];
+        let kept: Vec<String> = (0..super::super::KEYS_CAP)
+            .map(|n| format!("openalex:W{n:09}"))
+            .collect();
+        let shared = serde_json::json!({"key": doi, "uri": "https://doi.org/10.1016/j.kint.2022.02.042", "keys": given});
+        sqlx::query("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,keys,fame,details,content_hash,seen_generation) VALUES('openalex','openalex','W2','https://openalex.org/W2','ScholarlyArticle','A work',$1,0.5,jsonb_build_object('shared_doi',$2::jsonb),sha256('W2'),1)")
+            .bind(&kept)
+            .bind(&shared)
+            .execute(&pool)
+            .await
+            .unwrap();
+        share_dois(&pool, DoiScope::Dois(&[doi.to_owned()]))
+            .await
+            .unwrap();
+        let (uri, keys): (String, Vec<String>) =
+            sqlx::query_as("SELECT uri,keys FROM catalogue_card WHERE source_id='W2'")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(uri, "https://doi.org/10.1016/j.kint.2022.02.042");
+        assert_eq!(keys.len(), super::super::KEYS_CAP);
+        assert_eq!(keys[..2], given[..]);
+    }
 
     fn fixture(name: &str) -> Vec<u8> {
         std::fs::read(format!(

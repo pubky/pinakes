@@ -1726,7 +1726,8 @@ relevance, never what is shown.
 The index is derived data, rebuilt from the database when it is missing.
 
 - **Referenced links.** Triggers on the resource, reference, score, occurrence, alias and OSM
-  place tables queue each changed resource (`search_index_queue`). Every
+  place tables queue each changed resource (`search_index_queue`); a refresh that finds the same
+  document (a 304, or only a new read time, TTL or parser warning) queues nothing. Every
   `limits.search_index_commit_secs` (2 s) the daemon reads the queue in order, 20,000 rows at a
   time, reads those resources' units again, replaces their documents, commits, and deletes the
   rows it read; a row of a transaction still running is read by a later pass. A card that is
@@ -1842,6 +1843,10 @@ without a contact they ask nothing, and `catalogue status` says they wait for on
 | `related_uris` | Links in the item's group that are not the item, such as an official website: `http` or `https` links, each stored as its root |
 | `point`, `fame`, `details` | A point, a 0–1 fame from the source's own signal, and the catalogue's own extras |
 | `ids` | What identifies the item in other databases and its pages there, as the source gives them: an object of scheme (a Wikidata property, a sitelink's site, a MusicBrainz relation type, an OSM tag, the registry's field name) to values, sorted, at most 32 values a scheme and 64 KiB a card. Kept as data: no key, link, field or search reads it, and it goes with its card (a switched-off catalogue's are not read, a dropped one's are deleted). They are part of the card's content hash, so a change in them alone is a change of the card (queued for the text index and the catalogue join like any change), and the first import after an upgrade from a build without `ids` rewrites, once, every card that has some (and MusicBrainz reads its dump again: its spill files from before are not reused). Each catalogue's page lists its schemes |
+
+The table checks each card's type and the caps of its texts and lists (a name of 1 to 512 bytes, at
+most 32 other names, 32 labels, 64 keys of up to 512 bytes and 32 related links, a description of up
+to 2048 bytes); a write leaves out a card over one and writes the rest of its part.
 
 `catalogue_state` holds one row per catalogue: its phase (`idle`, `import`, `update`, `failed`,
 `disabled`), the run under way and where it resumes, where the next update starts, its cards, the
@@ -2008,7 +2013,10 @@ under way, or at its next step (MusicBrainz: within the hour when idle); a full 
 is the one asked for, and its end, or its abandonment, clears the request. The command says when no process holds the
 catalogue.
 
-`scripts/lock-waits` names these locks `catalogue <name>` and `large catalogue import`.
+`scripts/lock-waits` names these locks `catalogue <name>` and `large catalogue import`. A write of
+cards with points (an insert, a removal, a moved point) also takes `map cells` until it commits, so
+importers update the map's per-cell counts (`catalogue_map_cell`) one after the other; a full
+import's stamp of unchanged cards takes no lock, and a cell left with no card is deleted.
 `catalogue drop tranco` also deletes Tranco's site list (`catalogue_site`).
 
 ### Run an import

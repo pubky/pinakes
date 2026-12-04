@@ -502,6 +502,8 @@ pub const RELATED_CAP: usize = model::RELATED_CAP;
 pub const NAME_CAP: usize = 512;
 /// The longest key and source ID (bytes).
 pub const KEY_CAP: usize = 512;
+/// The longest link a card holds, its own or a related one (bytes), as a resource's.
+pub const LINK_CAP: usize = 2048;
 /// The largest `details` object (bytes of its JSON text), as a resource's document.
 pub const DETAILS_CAP: usize = model::DOCUMENT_CAP;
 /// The largest `ids` object (bytes of its JSON text as PostgreSQL prints it): the table's check.
@@ -593,7 +595,7 @@ fn link_root(uri: &str) -> Option<String> {
         _ if crate::alias::web_page(&normal).is_some() => normal,
         _ => return None,
     };
-    (root.len() <= 2048 && !crate::capability::is_capability(uri) && publishable(&root))
+    (root.len() <= LINK_CAP && !crate::capability::is_capability(uri) && publishable(&root))
         .then_some(root)
 }
 /// The web page of a card's root that is no web link (`doi:…`: its `doi.org` page,

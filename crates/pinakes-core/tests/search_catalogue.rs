@@ -880,6 +880,279 @@ async fn a_famous_card_comes_after_an_inactive_link(pool: PgPool) {
     );
 }
 
+/// `n_cards` synthetic Wikidata cards, each named with `round`: a round changes every card.
+fn bench_cards(n_cards: usize, round: usize) -> Vec<Card> {
+    (0..n_cards)
+        .map(|n| Card {
+            source_id: format!("Q{n}"),
+            uri: format!("https://en.wikipedia.org/wiki/Bench_{n}"),
+            r#type: if n % 3 == 0 { "Place" } else { "Person" }.into(),
+            name: format!("Bench item {n} round {round}"),
+            description: Some(format!("A synthetic card number {n} for the benchmark.")),
+            labels: vec![format!("label-{}", n % 50)],
+            point: (n % 3 == 0).then(|| Point {
+                lat: 45.0 + (n % 1000) as f64 / 1000.0,
+                lon: 7.0 + (n % 777) as f64 / 777.0,
+            }),
+            fame: (n % 100) as f32 / 100.0,
+            ..Card::default()
+        })
+        .collect()
+}
+/// The rows of the catalogue queue.
+async fn catalogue_queued(pool: &PgPool) -> i64 {
+    sqlx::query_scalar("SELECT count(*) FROM search_index_catalogue_queue")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+/// `index`, on disk, built by the daemon's task, which then stops.
+async fn opened_on_disk(index: &std::sync::Arc<search_index::SearchIndex>, pool: &PgPool) {
+    let passed = prometheus::IntGauge::new("passed", "test").unwrap();
+    let opened = prometheus::IntGauge::new("opened", "test").unwrap();
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(index.clone().run(
+        pool.clone(),
+        std::time::Duration::from_millis(500),
+        passed,
+        opened.clone(),
+        shutdown,
+    ));
+    tokio::time::timeout(std::time::Duration::from_secs(120), async {
+        while opened.get() == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .expect("the index opens");
+    stop.send(true).unwrap();
+    task.await.unwrap();
+}
+/// A full import of Wikidata that writes `cards` (no queue rows) and finishes; the time of the
+/// write.
+async fn bench_import(pool: &PgPool, cards: &[Card]) -> std::time::Duration {
+    sqlx::query("INSERT INTO catalogue_state(catalogue,run,phase,generation) VALUES('wikidata','import','import',1)")
+        .execute(pool)
+        .await
+        .unwrap();
+    let started = std::time::Instant::now();
+    store::upsert(pool, Catalogue::Wikidata, 1, cards, None)
+        .await
+        .unwrap();
+    let write = started.elapsed();
+    sqlx::query("UPDATE catalogue_state SET run=NULL,phase='idle',last_import_at=now() WHERE catalogue='wikidata'")
+        .execute(pool)
+        .await
+        .unwrap();
+    write
+}
+/// An update run of Wikidata that writes `cards` (queued); the time of the write.
+async fn bench_update(pool: &PgPool, cards: &[Card]) -> std::time::Duration {
+    sqlx::query(
+        "UPDATE catalogue_state SET run='update',phase='update' WHERE catalogue='wikidata'",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+    let started = std::time::Instant::now();
+    store::upsert(pool, Catalogue::Wikidata, 1, cards, None)
+        .await
+        .unwrap();
+    started.elapsed()
+}
+
+/// The daemon's pass on disk reads an update run's changes from the catalogue queue a batch per
+/// pass and deletes the rows it read: the queue ends empty and every card is found by its new
+/// name.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_daemon_drains_the_catalogue_queue_on_disk(pool: PgPool) {
+    let n_cards = 300;
+    let root = common::unique_dir("index-catalogue-drain");
+    let dir = root.join("index");
+    let index = search_index::SearchIndex::on_disk_with_batch(&dir, 100);
+    index.set_catalogues(&["wikidata"]);
+    opened_on_disk(&index, &pool).await;
+    bench_import(&pool, &bench_cards(n_cards, 1)).await;
+    assert_eq!(catalogue_queued(&pool).await, 0);
+    // The re-read (one part), and one pass more.
+    for _ in 0..2 {
+        index.sync(&pool).await.unwrap();
+    }
+    assert_eq!(index.documents().len(), n_cards, "every card read");
+    bench_update(&pool, &bench_cards(n_cards, 2)).await;
+    assert_eq!(catalogue_queued(&pool).await, n_cards as i64);
+    // A hundred rows a pass: three passes.
+    for pass in 1..=3 {
+        index.sync(&pool).await.unwrap();
+        assert_eq!(catalogue_queued(&pool).await, (n_cards - 100 * pass) as i64);
+    }
+    assert_eq!(
+        catalogue_queued(&pool).await,
+        0,
+        "the rows read are deleted"
+    );
+    for n in [0, n_cards / 2, n_cards - 1] {
+        let card: i64 = sqlx::query_scalar("SELECT id FROM catalogue_card WHERE source_id=$1")
+            .bind(format!("Q{n}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let found = index
+            .candidates(
+                &pool,
+                search_index::TextQuery {
+                    text: format!("bench item {n} round 2"),
+                    at: chrono::Utc::now(),
+                    catalogues: vec!["wikidata".into()],
+                    ..Default::default()
+                },
+                10,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let cards: Vec<Option<i64>> = found.units.iter().map(|u| u.card).collect();
+        assert_eq!(cards, [Some(card)], "card {n}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// An update run that writes new cards between two passes of the daemon on disk: each pass
+/// deletes only the queue rows it read, so the cards written meanwhile are read by the passes
+/// after it, and the queue ends empty with every card found by its name.
+#[sqlx::test(migrations = "../../migrations")]
+async fn cards_written_between_two_passes_on_disk_are_read_by_the_next(pool: PgPool) {
+    let root = common::unique_dir("index-catalogue-between");
+    let dir = root.join("index");
+    let index = search_index::SearchIndex::on_disk_with_batch(&dir, 100);
+    index.set_catalogues(&["wikidata"]);
+    opened_on_disk(&index, &pool).await;
+    bench_import(&pool, &bench_cards(300, 1)).await;
+    for _ in 0..2 {
+        index.sync(&pool).await.unwrap();
+    }
+    assert_eq!(index.documents().len(), 300, "every card read");
+    bench_update(&pool, &bench_cards(300, 2)).await;
+    index.sync(&pool).await.unwrap();
+    assert_eq!(catalogue_queued(&pool).await, 200);
+    // The importer goes on: a hundred new cards, queued behind the rows the passes have not read.
+    let new = bench_cards(400, 2).split_off(300);
+    store::upsert(&pool, Catalogue::Wikidata, 1, &new, None)
+        .await
+        .unwrap();
+    assert_eq!(catalogue_queued(&pool).await, 300);
+    for _ in 0..3 {
+        index.sync(&pool).await.unwrap();
+    }
+    assert_eq!(catalogue_queued(&pool).await, 0);
+    assert_eq!(index.documents().len(), 400, "the new cards are read");
+    for n in [0, 299, 300, 399] {
+        let card: i64 = sqlx::query_scalar("SELECT id FROM catalogue_card WHERE source_id=$1")
+            .bind(format!("Q{n}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let found = index
+            .candidates(
+                &pool,
+                search_index::TextQuery {
+                    text: format!("bench item {n} round 2"),
+                    at: chrono::Utc::now(),
+                    catalogues: vec!["wikidata".into()],
+                    ..Default::default()
+                },
+                10,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let cards: Vec<Option<i64>> = found.units.iter().map(|u| u.card).collect();
+        assert_eq!(cards, [Some(card)], "card {n}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A pass on disk deletes the queue rows it read and no others: a row an importer's transaction
+/// wrote before the pass read the queue, committed only once the pass had read it (here while
+/// the pass waits to read the cards), stays for the next pass. (Deleting up to the last row it
+/// read, the pass took that earlier row unread.)
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_queue_row_committed_during_a_pass_on_disk_is_left_for_the_next(pool: PgPool) {
+    let root = common::unique_dir("index-catalogue-late");
+    let dir = root.join("index");
+    let index = search_index::SearchIndex::on_disk_with_batch(&dir, 1000);
+    index.set_catalogues(&["wikidata"]);
+    opened_on_disk(&index, &pool).await;
+    bench_import(&pool, &bench_cards(20, 1)).await;
+    for _ in 0..2 {
+        index.sync(&pool).await.unwrap();
+    }
+    assert_eq!(index.documents().len(), 20, "every card read");
+    bench_update(&pool, &bench_cards(10, 2)).await;
+    // The importer's transaction queues a card (as a card's change does): its row comes before
+    // the rows of the changes written next. It holds no lock on the cards.
+    let q15: i64 = sqlx::query_scalar("SELECT id FROM catalogue_card WHERE source_id='Q15'")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let mut late = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO search_index_catalogue_queue(card_id) VALUES($1)")
+        .bind(q15)
+        .execute(&mut *late)
+        .await
+        .unwrap();
+    bench_update(&pool, &bench_cards(20, 2)[10..]).await;
+    assert_eq!(catalogue_queued(&pool).await, 20);
+    // The pass reads the queue's committed rows, then waits to read their cards.
+    let mut locker = pool.begin().await.unwrap();
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        sqlx::query("LOCK TABLE catalogue_card IN ACCESS EXCLUSIVE MODE").execute(&mut *locker),
+    )
+    .await
+    .expect("nothing else holds the cards")
+    .unwrap();
+    let pass = {
+        let (index, pool) = (index.clone(), pool.clone());
+        tokio::spawn(async move { index.sync(&pool).await })
+    };
+    common::lock_waiters_reach(&pool, 1, "the pass").await;
+    late.commit().await.unwrap();
+    locker.commit().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(30), pass)
+        .await
+        .expect("the pass ends")
+        .unwrap()
+        .unwrap();
+    assert_eq!(catalogue_queued(&pool).await, 1, "the late row stays");
+    index.sync(&pool).await.unwrap();
+    assert_eq!(catalogue_queued(&pool).await, 0);
+    for n in [0, 15, 19] {
+        let card: i64 = sqlx::query_scalar("SELECT id FROM catalogue_card WHERE source_id=$1")
+            .bind(format!("Q{n}"))
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let found = index
+            .candidates(
+                &pool,
+                search_index::TextQuery {
+                    text: format!("bench item {n} round 2"),
+                    at: chrono::Utc::now(),
+                    catalogues: vec!["wikidata".into()],
+                    ..Default::default()
+                },
+                10,
+            )
+            .await
+            .unwrap()
+            .unwrap();
+        let cards: Vec<Option<i64>> = found.units.iter().map(|u| u.card).collect();
+        assert_eq!(cards, [Some(card)], "card {n}");
+    }
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The cost of catalogue cards in the index, for the handoff: 100,000 cards written by a full
 /// import (no queue rows; the next pass reads them all), then 100,000 changed by an update run
 /// (queued, drained a batch at a time). Run with `--ignored --nocapture`.
@@ -891,64 +1164,15 @@ async fn catalogue_index_cost_at_100k_cards(pool: PgPool) {
         .ok()
         .and_then(|n| n.parse().ok())
         .unwrap_or(100_000);
-    let cards = |round: usize| -> Vec<Card> {
-        (0..n_cards)
-            .map(|n| Card {
-                source_id: format!("Q{n}"),
-                uri: format!("https://en.wikipedia.org/wiki/Bench_{n}"),
-                r#type: if n % 3 == 0 { "Place" } else { "Person" }.into(),
-                name: format!("Bench item {n} round {round}"),
-                description: Some(format!("A synthetic card number {n} for the benchmark.")),
-                labels: vec![format!("label-{}", n % 50)],
-                point: (n % 3 == 0).then(|| Point {
-                    lat: 45.0 + (n % 1000) as f64 / 1000.0,
-                    lon: 7.0 + (n % 777) as f64 / 777.0,
-                }),
-                fame: (n % 100) as f32 / 100.0,
-                ..Card::default()
-            })
-            .collect()
-    };
-    let queued = || async {
-        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM search_index_catalogue_queue")
-            .fetch_one(&pool)
-            .await
-            .unwrap()
-    };
+    let queued = || catalogue_queued(&pool);
     let root = common::unique_dir("index-bench");
     let dir = root.join("index");
     let index = search_index::SearchIndex::on_disk(&dir);
     index.set_catalogues(&["wikidata"]);
-    let passed = prometheus::IntGauge::new("passed", "test").unwrap();
-    let opened = prometheus::IntGauge::new("opened", "test").unwrap();
-    let (stop, shutdown) = tokio::sync::watch::channel(false);
-    let task = tokio::spawn(index.clone().run(
-        pool.clone(),
-        std::time::Duration::from_millis(500),
-        passed.clone(),
-        opened.clone(),
-        shutdown,
-    ));
-    while opened.get() == 0 {
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    stop.send(true).unwrap();
-    task.await.unwrap();
+    opened_on_disk(&index, &pool).await;
     // A full import: written, then finished.
-    sqlx::query("INSERT INTO catalogue_state(catalogue,run,phase,generation) VALUES('wikidata','import','import',1)")
-        .execute(&pool)
-        .await
-        .unwrap();
-    let started = std::time::Instant::now();
-    store::upsert(&pool, Catalogue::Wikidata, 1, &cards(1), None)
-        .await
-        .unwrap();
-    let write = started.elapsed();
+    let write = bench_import(&pool, &bench_cards(n_cards, 1)).await;
     let after_import = queued().await;
-    sqlx::query("UPDATE catalogue_state SET run=NULL,phase='idle',last_import_at=now() WHERE catalogue='wikidata'")
-        .execute(&pool)
-        .await
-        .unwrap();
     // The re-read goes a part (20,000 cards) per pass: as many passes as it takes, and one more.
     let started = std::time::Instant::now();
     let parts = n_cards.div_ceil(20_000) + 1;
@@ -959,17 +1183,7 @@ async fn catalogue_index_cost_at_100k_cards(pool: PgPool) {
     assert_eq!(index.documents().len(), n_cards, "every card read");
     let size: u64 = walk(&dir);
     // An update run that changes every card.
-    sqlx::query(
-        "UPDATE catalogue_state SET run='update',phase='update' WHERE catalogue='wikidata'",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let started = std::time::Instant::now();
-    store::upsert(&pool, Catalogue::Wikidata, 1, &cards(2), None)
-        .await
-        .unwrap();
-    let update_write = started.elapsed();
+    let update_write = bench_update(&pool, &bench_cards(n_cards, 2)).await;
     let after_update = queued().await;
     // One batch (20,000 rows) of the catalogue queue per pass.
     let started = std::time::Instant::now();

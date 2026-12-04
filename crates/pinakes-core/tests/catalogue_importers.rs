@@ -987,6 +987,81 @@ async fn a_podcast_index_update_that_removes_too_much_is_refused_once(pool: PgPo
     );
 }
 
+/// An archive whose database says it is 13 GiB (a base-256 size field), past the database's cap;
+/// it holds one byte.
+fn oversized_podcast_archive() -> Vec<u8> {
+    let mut archive = tar(&[("./podcastindex_feeds.db", &b"x"[..])]);
+    let header = &mut archive[..512];
+    header[124..136].fill(0);
+    header[124] = 0x80;
+    header[128..136].copy_from_slice(&(13u64 << 30).to_be_bytes());
+    header[148..156].copy_from_slice(b"        ");
+    let sum: u64 = header.iter().map(|b| u64::from(*b)).sum();
+    header[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    gzip(&archive)
+}
+
+/// A Podcast Index database that can't be read as it is (a file that is no SQLite database, an
+/// archive without the database, a database over the cap) is refused: the unpacked file is
+/// removed, no card is removed, the version is kept as refused, and the task's next update does
+/// not download it again.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_broken_podcast_index_database_is_removed_and_refused(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), |_| {});
+    let files = Files::default();
+    let path = "/podcastindex_feeds.db.tgz";
+    let db = fixture("podcastindex", "podcastindex_feeds.db");
+    files.put(path, podcast_archive(&db), "p1");
+    let base = files.serve().await;
+    let input = Input::Url(url::Url::parse(&format!("{base}{path}")).unwrap());
+    let importer = Arc::new(
+        podcastindex::PodcastIndex::new(input, "test@example.org")
+            .unwrap()
+            .configured(&ctx.config),
+    );
+    run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "podcastindex", None).await, 11);
+    age(&pool, Catalogue::Podcastindex).await;
+    let work = ctx.config.catalogues.work_dir(Catalogue::Podcastindex);
+    for (etag, archive, class) in [
+        ("b1", podcast_archive(b"no database here"), "database"),
+        ("b2", gzip(&tar(&[("./other.db", &db[..])])), "archive"),
+        ("b3", oversized_podcast_archive(), "size"),
+    ] {
+        files.put(path, archive, etag);
+        let failed = run::run_once(importer.clone(), &ctx, Run::Update, |_| {})
+            .await
+            .unwrap_err();
+        assert!(
+            failed
+                .to_string()
+                .contains(&format!(": {class} (database #")),
+            "{etag}: {failed}"
+        );
+        assert!(
+            !work.join("podcastindex_feeds.db").exists()
+                && !work.join("podcastindex_feeds.db.version").exists(),
+            "{etag}: the database is removed"
+        );
+        assert_eq!(count(&pool, "podcastindex", None).await, 11, "{etag}");
+        let state = state_of(&pool, Catalogue::Podcastindex).await;
+        assert_eq!(state.run, None, "{etag}");
+        assert_eq!(
+            state.position.unwrap()["refused"],
+            format!("\"{etag}\""),
+            "{etag}"
+        );
+        // The task's next update ends at once, downloading nothing.
+        let gets = files.gets(path);
+        let again = run::step(&*importer, &ctx).await.unwrap_err();
+        assert!(again.is::<run::StillRefused>(), "{etag}: {again}");
+        assert_eq!(files.gets(path), gets, "{etag}");
+    }
+}
+
 /// An update's refused cards (a record that makes no card the table takes) and unchanged cards
 /// are counted as a full import counts them (`pinakes_catalogue_cards_total`); a refused card's
 /// stored copy stays.
@@ -2232,6 +2307,36 @@ async fn tranco_counts_its_sites_when_a_list_loads(pool: PgPool) {
     assert_eq!(shown().await, "4 sites, 4 read)");
 }
 
+/// Dropping the Tranco catalogue (`pinakesd catalogue drop tranco`) takes its list with its
+/// cards and its state row: no site is left to read.
+#[sqlx::test(migrations = "../../migrations")]
+async fn dropping_tranco_removes_its_sites_with_its_cards(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), without_large);
+    let list = dir.path().join("list.csv");
+    std::fs::write(&list, "1,a.example\n2,b.example\n").unwrap();
+    let sites = Sites::default();
+    for host in ["a", "b"] {
+        sites.page(&format!("https://{host}.example/"), host);
+    }
+    let importer = Arc::new(tranco_over(&list, &sites, &[]));
+    run::run_once(importer, &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(outcomes(&pool).await.len(), 2);
+    assert_eq!(count(&pool, "tranco", None).await, 2);
+    let dropped = store::drop_catalogue(&pool, Catalogue::Tranco, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(dropped, 2);
+    assert!(outcomes(&pool).await.is_empty());
+    assert_eq!(count(&pool, "tranco", None).await, 0);
+    assert!(store::state(&pool, Catalogue::Tranco)
+        .await
+        .unwrap()
+        .is_none());
+}
+
 /// A card stays through two transient failures in a row (no answer, a server error) and goes
 /// with the third; a page read between them starts the count again.
 #[sqlx::test(migrations = "../../migrations")]
@@ -3180,4 +3285,75 @@ async fn tranco_sites_removed_past_a_tenth_are_read_again_within_a_week(pool: Pg
     }
     assert!(soon >= 48, "{soon} of 58 due within a week");
     assert!(due_in(hosts[0].clone()).await > 80.0);
+}
+
+/// The sites a round's reads take past a tenth of the cards are made due within a week before
+/// their cards are removed: a run cut off between the two (here the removal fails) leaves them
+/// due within a week, with their cards, not at the usual 90-day re-read.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_tranco_run_cut_before_its_removal_has_set_the_week_s_re_read(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), without_large);
+    let list = dir.path().join("list.csv");
+    let hosts: Vec<String> = (1..=60).map(|n| format!("site{n}.example")).collect();
+    let text: String = hosts
+        .iter()
+        .enumerate()
+        .map(|(i, h)| format!("{},{h}\n", i + 1))
+        .collect();
+    std::fs::write(&list, text).unwrap();
+    let sites = Sites::default();
+    for host in &hosts {
+        sites.page(&format!("https://{host}/"), host);
+    }
+    let importer = Arc::new(tranco_over(&list, &sites, &[]));
+    run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(count(&pool, "tranco", None).await, 60);
+    // A removal that leaves fewer than 50 of the 60 cards (more than ten gone, and more than a
+    // tenth) fails: rounds that remove ten or fewer in all go through, and the first round past
+    // that is cut off before its cards go.
+    sqlx::query(
+        "CREATE FUNCTION cut_tranco_removal() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN \
+         IF (SELECT count(*) FROM catalogue_card WHERE catalogue='tranco')<50 THEN RAISE EXCEPTION 'cut off'; END IF; \
+         RETURN NULL; END $$",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("CREATE TRIGGER cut_tranco_removal AFTER DELETE ON catalogue_card FOR EACH STATEMENT EXECUTE FUNCTION cut_tranco_removal()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // Every site answers 404 (a blanket answer).
+    for host in &hosts {
+        sites.set(&format!("https://{host}/"), 404, "text/plain", vec![]);
+    }
+    sqlx::query("UPDATE catalogue_site SET due_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cut = run::run_once(importer.clone(), &ctx, Run::Update, |_| {})
+        .await
+        .unwrap_err();
+    assert!(format!("{cut:#}").contains("cut off"), "{cut:#}");
+    // The cut round's sites: read (404) and still carded. Each is due within a week.
+    let due: Vec<(String, f64)> = sqlx::query_as(
+        "SELECT s.host,extract(epoch FROM s.due_at-now())::float8/86400 FROM catalogue_site s \
+         JOIN catalogue_card c ON c.catalogue='tranco' AND c.source_id=s.host WHERE s.outcome IS DISTINCT FROM 'ok'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let all: Vec<(String, Option<String>, f64)> = sqlx::query_as(
+        "SELECT host,outcome,extract(epoch FROM due_at-now())::float8/86400 FROM catalogue_site ORDER BY host",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(!due.is_empty(), "no cut round: {all:?}");
+    for (host, days) in &due {
+        assert!(*days <= 7.01, "{host} due in {days} days");
+    }
 }

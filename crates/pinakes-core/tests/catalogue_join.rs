@@ -1038,6 +1038,116 @@ async fn a_built_card_reads_its_wikipedia_summary_in_the_background(pool: PgPool
     assert_eq!(rows, 2);
 }
 
+/// A card whose catalogue card is gone (dropped, before the start's sweep gives the link back)
+/// loses its extras row when it comes due, and Wikipedia is asked nothing for it.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_extras_of_a_card_no_longer_built_from_a_card_go(pool: PgPool) {
+    import(&pool, Catalogue::Wikidata, &[adams()]).await;
+    let cfg = queue_cfg();
+    let article = tagged(&pool, ARTICLE).await;
+    join::referenced(&pool, &cfg, std::slice::from_ref(&article)).await;
+    let rows = |pool: PgPool| async move {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM catalogue_extras")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    assert_eq!(rows(pool.clone()).await, 1);
+    store::drop_catalogue(&pool, Catalogue::Wikidata, |_| {})
+        .await
+        .unwrap();
+    let transport = Arc::new(Summaries(AtomicUsize::new(0)));
+    let egress = pinakes_core::resolver::egress::Egress::with_backends(
+        common::unpaced_egress_config(),
+        Arc::new(common::PublicDns),
+        transport.clone(),
+    );
+    assert_eq!(
+        pinakes_core::catalogue::extras::run_due(&pool, &egress, &cfg.catalogues, 20)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(rows(pool.clone()).await, 0);
+    assert_eq!(transport.0.load(Ordering::SeqCst), 0);
+}
+
+/// Wikipedia busy (503) for every request, counting them.
+struct Busy(AtomicUsize);
+#[async_trait::async_trait]
+impl pinakes_core::resolver::egress::Transport for Busy {
+    async fn get(
+        &self,
+        url: &url::Url,
+        _: &[SocketAddr],
+    ) -> anyhow::Result<pinakes_core::resolver::egress::Fetched> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(common::fetched(
+            url.clone(),
+            503,
+            "text/plain".into(),
+            b"busy".to_vec(),
+        ))
+    }
+}
+
+/// A summary read Wikipedia does not answer is read again later: the wait doubles from a minute
+/// with each failure in a row, up to a day, and the row stays unread.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_summary_wikipedia_does_not_answer_is_read_again_backing_off(pool: PgPool) {
+    import(&pool, Catalogue::Wikidata, &[adams()]).await;
+    let cfg = queue_cfg();
+    let article = tagged(&pool, ARTICLE).await;
+    join::referenced(&pool, &cfg, std::slice::from_ref(&article)).await;
+    let transport = Arc::new(Busy(AtomicUsize::new(0)));
+    let egress = pinakes_core::resolver::egress::Egress::with_backends(
+        common::unpaced_egress_config(),
+        Arc::new(common::PublicDns),
+        transport.clone(),
+    );
+    // Each failure's count in a row, the wait until the next read (seconds), whether it is unread.
+    let retry = |pool: PgPool| async move {
+        sqlx::query_as::<_, (i32, f64, bool)>(
+            "SELECT attempts,extract(epoch FROM due_at-now())::float8,read_at IS NULL FROM catalogue_extras",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    for (attempts, wait) in [(1, 60.0), (2, 120.0), (3, 240.0), (21, 86400.0)] {
+        if attempts == 21 {
+            // Long failing: the wait stops growing at a day.
+            sqlx::query("UPDATE catalogue_extras SET attempts=20")
+                .execute(&pool)
+                .await
+                .unwrap();
+        }
+        assert_eq!(
+            pinakes_core::catalogue::extras::run_due(&pool, &egress, &cfg.catalogues, 20)
+                .await
+                .unwrap(),
+            1
+        );
+        let (counted, left, unread) = retry(pool.clone()).await;
+        assert_eq!((counted, unread), (attempts, true));
+        assert!(left > wait - 30.0 && left <= wait, "{attempts}: {left}");
+        // Not due yet: nothing is read.
+        assert_eq!(
+            pinakes_core::catalogue::extras::run_due(&pool, &egress, &cfg.catalogues, 20)
+                .await
+                .unwrap(),
+            0
+        );
+        sqlx::query("UPDATE catalogue_extras SET due_at=now()")
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    // Wikipedia was asked (the later runs find its host still waiting out the 503 at the egress,
+    // and send nothing).
+    assert!(transport.0.load(Ordering::SeqCst) >= 1);
+}
+
 /// A Tranco card for a homepage.
 fn homepage_card(host: &str) -> Card {
     Card {
@@ -2014,6 +2124,153 @@ async fn a_podcast_feed_is_fetched_and_joins_its_card_s_group(pool: PgPool) {
         catalogue_keys(&pool, &id).await,
         ["catalogue:podcastindex:920666"]
     );
+}
+
+/// A Podcast Index card's group key leaves its feed and its Apple pages as soon as the card drops
+/// the Apple ID (the pages only) or is removed (all): the change and the removal mark every row
+/// the card gave its key to, in whatever spelling of the Apple link (the canonical one, one with
+/// the show's name, another country's), so none stays grouped by a card that no longer names it.
+/// An episode's link names no show and never takes the key.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_podcast_card_s_key_leaves_its_feed_and_apple_page_with_the_card(pool: PgPool) {
+    let cfg = queue_cfg();
+    let feed = "https://feeds.example.org/show.xml";
+    let apple = "https://podcasts.apple.com/us/podcast/id1200361736";
+    let key = "catalogue:podcastindex:920666";
+    let card = Card {
+        source_id: "920666".into(),
+        uri: feed.into(),
+        r#type: "PodcastSeries".into(),
+        name: "A show".into(),
+        keys: vec!["podcast:apple:1200361736".into()],
+        ..Default::default()
+    };
+    import(&pool, Catalogue::Podcastindex, std::slice::from_ref(&card)).await;
+    let ids = [
+        tagged(&pool, feed).await,
+        tagged(&pool, apple).await,
+        tagged(
+            &pool,
+            "https://podcasts.apple.com/us/podcast/the-daily/id1200361736",
+        )
+        .await,
+        tagged(
+            &pool,
+            "https://podcasts.apple.com/gb/podcast/the-daily/id1200361736",
+        )
+        .await,
+    ];
+    let episode = tagged(
+        &pool,
+        "https://podcasts.apple.com/us/podcast/the-daily/id1200361736?i=1000600000000",
+    )
+    .await;
+    join::referenced(&pool, &cfg, &ids).await;
+    join::referenced(&pool, &cfg, std::slice::from_ref(&episode)).await;
+    for id in &ids {
+        assert_eq!(catalogue_keys(&pool, id).await, [key], "{id}");
+    }
+    assert_eq!(catalogue_keys(&pool, &episode).await, Vec::<String>::new());
+    // The card drops the Apple ID: the Apple page leaves the group, the feed stays.
+    let dropped = Card {
+        keys: vec![],
+        ..card.clone()
+    };
+    import(&pool, Catalogue::Podcastindex, &[dropped]).await;
+    drain(&pool, &cfg).await;
+    assert_eq!(catalogue_keys(&pool, &ids[0]).await, [key]);
+    for id in &ids[1..] {
+        assert_eq!(
+            catalogue_keys(&pool, id).await,
+            Vec::<String>::new(),
+            "{id}"
+        );
+    }
+    // Back with the Apple ID, then removed upstream: all leave at once.
+    import(&pool, Catalogue::Podcastindex, &[card]).await;
+    join::referenced(&pool, &cfg, &ids).await;
+    drain(&pool, &cfg).await;
+    for id in &ids {
+        assert_eq!(catalogue_keys(&pool, id).await, [key], "{id}");
+    }
+    store::remove(&pool, Catalogue::Podcastindex, &["920666".to_owned()], None)
+        .await
+        .unwrap();
+    let marked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM catalogue_join_due WHERE resource_id=ANY($1)")
+            .bind(&ids)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(marked, 4);
+    drain(&pool, &cfg).await;
+    for id in &ids {
+        assert_eq!(
+            catalogue_keys(&pool, id).await,
+            Vec::<String>::new(),
+            "{id}"
+        );
+    }
+}
+
+/// A link two Podcast Index cards name by a `url:` key joins neither; when one of them is removed,
+/// the removal marks the link (it holds no key, and only the `url:` key names it), and it joins
+/// the card left.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_link_two_cards_named_joins_the_one_left_when_the_other_goes(pool: PgPool) {
+    let cfg = queue_cfg();
+    let page = "https://shows.example.org/a-show";
+    let card = |id: &str| Card {
+        source_id: id.into(),
+        uri: format!("https://feeds.example.org/{id}.xml"),
+        r#type: "PodcastSeries".into(),
+        name: format!("Show {id}"),
+        keys: vec![link_key(page).unwrap()],
+        ..Default::default()
+    };
+    import(&pool, Catalogue::Podcastindex, &[card("1"), card("2")]).await;
+    let id = tagged(&pool, page).await;
+    join::referenced(&pool, &cfg, std::slice::from_ref(&id)).await;
+    assert_eq!(catalogue_keys(&pool, &id).await, Vec::<String>::new());
+    sqlx::query("DELETE FROM catalogue_join_due")
+        .execute(&pool)
+        .await
+        .unwrap();
+    store::remove(&pool, Catalogue::Podcastindex, &["2".to_owned()], None)
+        .await
+        .unwrap();
+    let marked: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM catalogue_join_due WHERE resource_id=$1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(marked, 1);
+    drain(&pool, &cfg).await;
+    assert_eq!(
+        catalogue_keys(&pool, &id).await,
+        ["catalogue:podcastindex:1"]
+    );
+}
+
+/// The schema's group key of a card (`catalogue_card_key`, by which the join triggers find the
+/// rows holding it) is `join::card_key`'s.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_schema_spells_a_card_s_group_key_as_the_join_does(pool: PgPool) {
+    for (catalogue, id) in [
+        ("wikidata", "Q42"),
+        ("software", "crates.io:serde"),
+        ("musicbrainz", "recording/b1a9"),
+        ("podcastindex", "9%20:1"),
+    ] {
+        let spelled: String = sqlx::query_scalar("SELECT catalogue_card_key($1,$2)")
+            .bind(catalogue)
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(Some(spelled), join::card_key(catalogue, id), "{id}");
+    }
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -4677,6 +4677,76 @@ mod tests {
         assert!(!open.purge_owed());
     }
 
+    /// The pass on disk keeps the boundary the index recorded, so an index restored from a cluster
+    /// further on still reads as one when it opens after a pass of this database: it is rebuilt
+    /// from the database, and what only the copy held is gone.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_copy_past_the_cluster_s_transactions_is_rebuilt_after_a_pass(pool: PgPool) {
+        let scratch = tempfile::tempdir().unwrap();
+        let dir = scratch.path().join("index");
+        let first = SearchIndex::on_disk(&dir);
+        first
+            .open_or_build(&pool, &dir)
+            .await
+            .unwrap_or_else(|u| panic!("{:#}", u.error));
+        let open = first.current().unwrap();
+        // The copy: its boundary is past this cluster's transactions, and it holds a document
+        // this database never had.
+        {
+            let mut writer = open.writer.lock().unwrap();
+            let mut doc = TantivyDocument::default();
+            doc.add_text(open.fields.resource_id, "elsewhere");
+            doc.add_text(open.fields.name, "elsewhere");
+            doc.add_u64(open.fields.has_text, 1);
+            writer.add_document(doc).unwrap();
+            commit(&mut writer, &open.stamp(u64::MAX / 2)).unwrap();
+        }
+        // A write of this database's, drained by the pass on disk.
+        let uri = "https://example.org/after-the-restore";
+        let id = crate::store::ensure_resource(&pool, uri).await.unwrap();
+        let mut meta = crate::model::ResourceMeta::new(uri, "web", 86400);
+        meta.name = Some("Aurora".into());
+        meta.set_type("WebPage");
+        crate::store::save_document(&pool, &id, 0, &meta)
+            .await
+            .unwrap();
+        let queued = || async {
+            sqlx::query_scalar::<_, i64>("SELECT count(*) FROM search_index_queue")
+                .fetch_one(&pool)
+                .await
+                .unwrap()
+        };
+        assert!(queued().await > 0);
+        first.sync(&pool).await.unwrap();
+        assert_eq!(queued().await, 0, "the pass committed");
+        drop(open);
+        drop(first);
+        let again = SearchIndex::on_disk(&dir);
+        again
+            .open_or_build(&pool, &dir)
+            .await
+            .unwrap_or_else(|u| panic!("{:#}", u.error));
+        let open = again.current().unwrap();
+        let searcher = open.reader.searcher();
+        let held = |id: &str| {
+            let term = Term::from_field_text(open.fields.resource_id, id);
+            searcher
+                .search(
+                    &TermQuery::new(term, IndexRecordOption::Basic),
+                    &tantivy::collector::Count,
+                )
+                .unwrap()
+        };
+        assert_eq!(held("elsewhere"), 0, "rebuilt from this database");
+        let xmin: String =
+            sqlx::query_scalar("SELECT pg_snapshot_xmin(pg_current_snapshot())::text")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let boundary = committed_boundary(&open.index).unwrap();
+        assert!(boundary <= xmin.parse::<u64>().unwrap(), "{boundary}");
+    }
+
     #[test]
     fn pieces_are_pg_trgm_s() {
         assert_eq!(pieces("Cat"), ["  c", " ca", "at ", "cat"]);

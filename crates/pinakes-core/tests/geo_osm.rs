@@ -540,7 +540,8 @@ async fn viewport_distance_time_facets_and_etag(pool: PgPool) {
         .0,
         304
     );
-    sqlx::query("UPDATE resource SET resolved_at=now() WHERE id=$1")
+    // A write that changes what the page shows moves its ETag (a new read time alone does not).
+    sqlx::query("UPDATE resource SET name=coalesce(name,'')||' (renamed)' WHERE id=$1")
         .bind(&ids[0])
         .execute(&pool)
         .await
