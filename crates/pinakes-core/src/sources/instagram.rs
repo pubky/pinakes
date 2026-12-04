@@ -372,6 +372,23 @@ pub fn profile_card(doc: ResourceMeta, name: &str, tags: &OpenGraph) -> Resource
     doc
 }
 
+/// A post page's title as its author and caption: `{author} on Instagram: "{caption}"`, the
+/// caption without the one pair of quotes Instagram wraps it in (its own quotes stay). A title
+/// in another form is all caption.
+fn title_parts(title: &str) -> (Option<&str>, &str) {
+    match title.split_once(" on Instagram: ") {
+        Some((by, caption)) => {
+            let caption = caption.trim();
+            let caption = caption.strip_prefix('"').unwrap_or(caption);
+            (
+                Some(by.trim()),
+                caption.strip_suffix('"').unwrap_or(caption),
+            )
+        }
+        None => (None, title),
+    }
+}
+
 /// The card of a post or reel from its page's tags, when Instagram wrote them on the object's own
 /// page: a title naming the author (`Name on Instagram: "caption"`), and the address the page gives
 /// itself (`og:url`, else the one the fetch ended at) with the link's code. Else the plain card,
@@ -395,10 +412,7 @@ pub fn post_card(
     let (true, Some(title)) = (own, title) else {
         return social::shape_only(doc);
     };
-    let (by, caption) = match title.split_once(" on Instagram: ") {
-        Some((by, caption)) => (Some(by.trim()), caption.trim().trim_matches('"')),
-        None => (None, title),
-    };
+    let (by, caption) = title_parts(title);
     social::post_text(&mut doc, caption, by);
     if doc.description.is_none() {
         doc.description = tags
@@ -571,6 +585,33 @@ impl Source for Instagram {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A title's caption loses only the one pair of quotes Instagram wraps it in: a caption that
+    /// starts or ends with a quotation keeps its own quote marks.
+    #[test]
+    fn a_caption_keeps_its_own_quotes() {
+        for (title, by, caption) in [
+            (
+                "Steve on Instagram: \"\"Stay hungry\" – Jobs\"",
+                Some("Steve"),
+                "\"Stay hungry\" – Jobs",
+            ),
+            (
+                "Ann on Instagram: \"She said \"hi\"\"",
+                Some("Ann"),
+                "She said \"hi\"",
+            ),
+            (
+                "Bo on Instagram: \"plain caption\"",
+                Some("Bo"),
+                "plain caption",
+            ),
+            ("Motorsport on Instagram: \"\"", Some("Motorsport"), ""),
+            ("Instagram photo", None, "Instagram photo"),
+        ] {
+            assert_eq!(title_parts(title), (by, caption), "{title}");
+        }
+    }
 
     #[test]
     fn addresses() {

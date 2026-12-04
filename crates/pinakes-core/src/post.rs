@@ -419,12 +419,24 @@ pub fn from_bytes(
 
 /// The entities of `text` for links found in order (`(shown, kind, href)`): each one at the
 /// first place at or after the last one where `text` holds what it shows (Mastodon's links,
-/// read from its HTML).
+/// read from its HTML). Only the first [`TEXT_CAP`] bytes are searched, the most a stored post
+/// keeps ([`Post::bounded`] drops the entities past its cut). A link whose text lies only past
+/// them ends the search, as every later link lies past them too: no link is placed on earlier
+/// text. Whether a link missing from the kept text lies past it is checked for at most
+/// [`ENTITIES_CAP`] links; past that, the search ends. The UTF-16 offsets are counted on from the
+/// last link, never from the start: the work stays linear in the text and the links.
 pub fn find_in(
     text: &str,
     links: impl IntoIterator<Item = (String, EntityKind, String)>,
 ) -> Vec<Entity> {
-    let mut from = 0;
+    let mut kept = TEXT_CAP.min(text.len());
+    while !text.is_char_boundary(kept) {
+        kept -= 1;
+    }
+    let (all, text) = (text, &text[..kept]);
+    // The byte where the search goes on, and the UTF-16 units before it.
+    let (mut from, mut units) = (0, 0);
+    let mut checked = 0;
     let mut out = vec![];
     for (shown, kind, href) in links {
         let shown = shown.trim();
@@ -432,16 +444,23 @@ pub fn find_in(
             continue;
         }
         let Some(at) = text[from..].find(shown).map(|at| at + from) else {
+            if kept < all.len() {
+                checked += 1;
+                if checked > ENTITIES_CAP || all[from..].contains(shown) {
+                    break;
+                }
+            }
             continue;
         };
-        let end = at + shown.len();
+        let start = units + utf16_len(&text[from..at]);
+        let end = start + utf16_len(shown);
         out.push(Entity {
             kind,
-            start: utf16_len(&text[..at]),
-            end: utf16_len(&text[..end]),
+            start,
+            end,
             href,
         });
-        from = end;
+        (from, units) = (at + shown.len(), end);
     }
     out
 }
@@ -456,6 +475,42 @@ pub fn time(value: &serde_json::Value) -> Option<DateTime<Utc>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A link's offsets count UTF-16 units on from the last link (a character past the Basic
+    /// Multilingual Plane is two), a link found only past the text a post keeps is none, and
+    /// thousands of links after a long text take a fraction of a second of CPU time (searched
+    /// and counted from the start each, they took minutes).
+    #[test]
+    fn links_are_found_in_order_within_the_kept_text() {
+        let tag = |t: &str| {
+            (
+                t.to_owned(),
+                EntityKind::Hashtag,
+                format!("https://m.example/{t}"),
+            )
+        };
+        let e = find_in("😀 #a é #b 😀 #a", [tag("#a"), tag("#b"), tag("#a")]);
+        let at: Vec<_> = e.iter().map(|e| (e.start, e.end)).collect();
+        assert_eq!(at, [(3, 5), (8, 10), (14, 16)]);
+        let past = format!("{} #c", "x".repeat(TEXT_CAP));
+        assert!(find_in(&past, [tag("#c")]).is_empty());
+        // A link whose text lies only past the kept text ends the search: a later one is never
+        // placed on earlier text that shows the same. One shown nowhere is skipped.
+        let late = format!("#d {} #e #d", "x".repeat(TEXT_CAP));
+        assert!(find_in(&late, [tag("#e"), tag("#d")]).is_empty());
+        let e = find_in(&late, [tag("#none"), tag("#d")]);
+        assert_eq!(e.iter().map(|e| e.start).collect::<Vec<_>>(), [0]);
+        let long = format!("{}{}", "word ".repeat(50_000), "#t ".repeat(8_000));
+        let started = crate::capability::thread_cpu_time();
+        let e = find_in(&long, (0..8_000).map(|_| tag("#t")));
+        let used = crate::capability::thread_cpu_time() - started;
+        assert!(used < std::time::Duration::from_secs(5), "{used:?}");
+        assert!(e.is_empty());
+        let near = format!("{}{}", "word ".repeat(250), "#t ".repeat(8_000));
+        let e = find_in(&near, (0..8_000).map(|_| tag("#t")));
+        assert_eq!(e.len(), (TEXT_CAP - 1250) / 3);
+        assert_eq!((e[1].start, e[1].end), (1253, 1255));
+    }
 
     fn post(text: &str) -> Post {
         Post {

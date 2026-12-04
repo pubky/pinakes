@@ -11,7 +11,7 @@ use super::{
 use crate::{
     model::ResourceMeta,
     post::{self, Author, Counts, EntityKind, Media, MediaKind, Post},
-    resolver::{egress::FetchOptions, interstitial::Blocked},
+    resolver::egress::FetchOptions,
 };
 use anyhow::{Context as _, Result};
 use async_trait::async_trait;
@@ -115,10 +115,12 @@ pub fn syndication_url(id: &str) -> String {
 }
 
 /// The syndication endpoint's answer for post `id`, when it names that post (`__typename`
-/// `Tweet`). Anything else (no such post, a tombstone for one X does not show, a refusal, an
-/// answer that is not JSON or that the fetch refuses) is `None`: the oEmbed endpoint is asked
-/// instead. A rate limit or a
-/// server error waits (`RetryLater`), so a stored card stays as it is.
+/// `Tweet`). Any other answer (no such post, a tombstone for one X does not show, a refusal, an
+/// access wall, an answer that is not JSON or whose content type the fetch refuses) is `None`:
+/// the oEmbed endpoint is asked instead. A read that failed (a timeout, a failed connection, name
+/// lookup or TLS handshake, an answer cut short or past its size cap) fails, and a rate limit or
+/// a server error waits (`RetryLater`), so a stored card stays as it is: a failed read is never
+/// "no such post".
 async fn syndicated(cx: &Context<'_>, id: &str) -> Result<Option<Value>> {
     let fetched = match cx
         .egress
@@ -126,21 +128,20 @@ async fn syndicated(cx: &Context<'_>, id: &str) -> Result<Option<Value>> {
         .await
     {
         Ok(fetched) => fetched,
-        Err(e) if e.is::<crate::resolver::RetryLater>() => return Err(e),
-        Err(e) if e.is::<Blocked>() => return Ok(None),
-        // A timeout or a failed connection is the network's, not the endpoint's answer: the read
-        // fails and a stored card stays, as on every route.
-        Err(e) if matches!(crate::resolver::error_class(&e), "timeout" | "connect") => {
-            return Err(e)
-        }
-        Err(e) => {
+        // A wall, or an answer the egress refuses (its content type, the operator's policy), is
+        // an answer that names no post: oEmbed is asked.
+        Err(e) if crate::resolver::refusal(&e) => {
             let class = crate::resolver::error_class(&e);
             tracing::debug!(
                 class,
-                "X's syndication endpoint gave no answer; oEmbed is asked"
+                "X's syndication endpoint named no post; oEmbed is asked"
             );
             return Ok(None);
         }
+        // Every other failure (a wait, a read that got no answer, a TLS or protocol failure, a
+        // body cut short or past its size cap) says nothing about the post: the read fails and a
+        // stored card stays, as on every route.
+        Err(e) => return Err(e),
     };
     super::retry(&fetched)?;
     if fetched.status != 200 {
@@ -1262,6 +1263,128 @@ mod tests {
             .unwrap_err();
         assert!(error.is::<crate::resolver::RetryLater>());
         assert_eq!(id_time("20"), None);
+    }
+
+    /// A transport whose read of X's syndication host fails: its TLS handshake (`true`), or its
+    /// answer's content type, refused as the real read refuses it (`false`). Every other host
+    /// answers as recorded.
+    struct SyndicationFails(std::sync::Arc<crate::sources::fixture::Recorded>, bool);
+    #[async_trait::async_trait]
+    impl crate::resolver::egress::Transport for SyndicationFails {
+        async fn get(
+            &self,
+            url: &url::Url,
+            addresses: &[std::net::SocketAddr],
+        ) -> Result<crate::resolver::egress::Fetched> {
+            self.get_with(url, addresses, &Default::default()).await
+        }
+        async fn get_with(
+            &self,
+            url: &url::Url,
+            addresses: &[std::net::SocketAddr],
+            options: &FetchOptions,
+        ) -> Result<crate::resolver::egress::Fetched> {
+            if url.host_str() == Some("cdn.syndication.twimg.com") {
+                return Err(if self.1 {
+                    anyhow::anyhow!("invalid peer certificate: UnknownIssuer")
+                } else {
+                    anyhow::Error::new(crate::resolver::ErrorClass("policy"))
+                        .context("content type is not allowed")
+                });
+            }
+            crate::resolver::egress::Transport::get_with(&*self.0, url, addresses, options).await
+        }
+    }
+
+    /// A read of the syndication endpoint that got no answer about the post (its host's name did
+    /// not resolve, its answer passed the size cap, its TLS handshake failed) fails, so the
+    /// stored card stays and oEmbed's poorer card never replaces it. An answer that names no post
+    /// (one whose content type the fetch refuses, a 404) still gives oEmbed's card.
+    #[tokio::test(start_paused = true)]
+    async fn a_syndication_read_without_an_answer_fails_the_read() {
+        let id = "2119830751713829276";
+        let link = format!("https://x.com/joenakamoto/status/{id}");
+        let mut oembed = url::Url::parse(OEMBED).unwrap();
+        oembed.query_pairs_mut().append_pair("url", &link);
+        let syndication = syndication_url(id);
+        let answered = read("oembed-joenakamoto-2119830751713829276.json");
+        // The syndication host's name does not resolve.
+        let (egress, recorded) = crate::sources::fixture::egress_without_name(
+            "cdn.syndication.twimg.com",
+            vec![(oembed.as_str(), 200, "application/json", answered.clone())],
+        );
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let error = X.resolve(&cx, &link).await.unwrap_err();
+        assert_eq!(crate::resolver::error_class(&error), "dns", "{error:#}");
+        assert!(recorded.asked().is_empty(), "{:?}", recorded.asked());
+        // Its answer is past the size cap.
+        let (egress, recorded) = crate::sources::fixture::egress(vec![
+            (oembed.as_str(), 200, "application/json", answered.clone()),
+            (syndication.as_str(), 200, "!too-large", vec![]),
+        ]);
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let error = X.resolve(&cx, &link).await.unwrap_err();
+        assert_eq!(
+            crate::resolver::error_class(&error),
+            "too_large",
+            "{error:#}"
+        );
+        assert_eq!(recorded.asked(), std::slice::from_ref(&syndication));
+        // Its TLS handshake fails (no answer X gave): the read fails, oEmbed is not asked.
+        // An answer whose content type the fetch refuses names no post: oEmbed's card.
+        for tls in [true, false] {
+            let (_, recorded) = crate::sources::fixture::egress(vec![(
+                oembed.as_str(),
+                200,
+                "application/json",
+                answered.clone(),
+            )]);
+            let egress = crate::resolver::egress::Egress::with_backends(
+                Default::default(),
+                std::sync::Arc::new(crate::sources::fixture::PublicDns),
+                std::sync::Arc::new(SyndicationFails(recorded.clone(), tls)),
+            );
+            let cx = Context {
+                egress: &egress,
+                ttl: 3600,
+            };
+            let read = X.resolve(&cx, &link).await;
+            if tls {
+                let error = read.unwrap_err();
+                assert_eq!(crate::resolver::error_class(&error), "parse", "{error:#}");
+                assert!(recorded.asked().is_empty(), "{:?}", recorded.asked());
+            } else {
+                read.unwrap();
+                assert_eq!(recorded.asked(), [oembed.to_string()]);
+            }
+        }
+        // It answers that there is no such post: oEmbed's card.
+        let (egress, recorded) = crate::sources::fixture::egress(vec![
+            (oembed.as_str(), 200, "application/json", answered),
+            (
+                syndication.as_str(),
+                404,
+                "application/json",
+                b"{}".to_vec(),
+            ),
+        ]);
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let doc = X.resolve(&cx, &link).await.unwrap();
+        assert_eq!(recorded.asked(), [syndication, oembed.to_string()]);
+        assert!(doc
+            .post
+            .unwrap()
+            .text
+            .starts_with("this guy has been on a rampage"));
     }
 
     #[test]

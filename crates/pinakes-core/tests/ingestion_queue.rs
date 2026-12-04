@@ -881,6 +881,112 @@ async fn a_refused_connection_retries_and_never_dead_letters(pool: PgPool) {
         .unwrap();
     assert_eq!(after, before);
 }
+/// Name lookups that fail while `failures` lasts, then answer a public address.
+struct FailingLookups(std::sync::atomic::AtomicUsize);
+#[async_trait::async_trait]
+impl pinakes_core::resolver::egress::Dns for FailingLookups {
+    async fn lookup(&self, _: &str, port: u16) -> anyhow::Result<Vec<std::net::SocketAddr>> {
+        use std::sync::atomic::Ordering::SeqCst;
+        anyhow::ensure!(
+            self.0
+                .try_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                .is_err(),
+            "no such name"
+        );
+        Ok(vec![std::net::SocketAddr::new(
+            [93, 184, 216, 34].into(),
+            port,
+        )])
+    }
+}
+/// A host's name that does not resolve says nothing about the link, but the name may be gone for
+/// good: it waits as an upstream outage does. A short outage leaves the link to be read again
+/// with the capped backoff, `attempts` as it was and a stored card `ok` and unchanged; a name
+/// that has not resolved for three days dead-letters. A `dns` class a resolver names itself (a
+/// Pubky key with no PKARR record) is an answer about the link and is charged.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_failed_name_lookup_waits_as_an_outage(pool: PgPool) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let cfg = QueueConfig {
+        max_failures: 2,
+        backoff_secs: 30,
+        max_backoff_secs: 240,
+        ..Default::default()
+    };
+    let lookups = std::sync::Arc::new(FailingLookups(3.into()));
+    let resolver = Fetching(pinakes_core::resolver::egress::Egress::with_backends(
+        common::unpaced_egress_config(),
+        lookups.clone(),
+        Refusing::new(0),
+    ));
+    let id = store::ensure_resource(&pool, "https://books.example/isbn/9780141036144")
+        .await
+        .unwrap();
+    for (streak, status) in [(1, "pending"), (2, "error"), (3, "error")] {
+        run_due(&pool, &id, &resolver, &cfg).await;
+        let row = queue_row(&pool, &id).await;
+        assert_eq!(
+            (row.0, row.1, row.2, row.4.as_str(), row.5.as_deref()),
+            (streak, 0, false, status, Some("dns")),
+            "{row:?}"
+        );
+    }
+    // The name resolves again: the card is read and the streak is gone.
+    run_due(&pool, &id, &resolver, &cfg).await;
+    let row = queue_row(&pool, &id).await;
+    assert_eq!(
+        (row.0, row.1, row.2, row.4.as_str(), row.5.as_deref()),
+        (0, 0, false, "ok", None),
+        "{row:?}"
+    );
+    // A stored card keeps its card and `ok` through a short outage.
+    let doc = |pool: PgPool, id: String| async move {
+        sqlx::query_scalar::<_, serde_json::Value>("SELECT doc FROM resource WHERE id=$1")
+            .bind(id)
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    let before = doc(pool.clone(), id.clone()).await;
+    lookups.0.store(4, SeqCst);
+    for streak in 1..=4 {
+        run_due(&pool, &id, &resolver, &cfg).await;
+        let row = queue_row(&pool, &id).await;
+        assert_eq!(
+            (row.0, row.1, row.2, row.4.as_str(), row.5.as_deref()),
+            (streak, 0, false, "ok", Some("dns")),
+            "{row:?}"
+        );
+    }
+    assert_eq!(doc(pool.clone(), id.clone()).await, before);
+    // A `dns` class a resolver names is charged.
+    run_due(&pool, &id, &FailingAs("dns"), &cfg).await;
+    let row = queue_row(&pool, &id).await;
+    assert_eq!(
+        (row.0, row.1, row.5.as_deref()),
+        (0, 1, Some("dns")),
+        "{row:?}"
+    );
+    // A name that has not resolved for three days dead-letters (at the defaults, the 79th failed
+    // lookup in a row); the 78th still leaves the card `ok`.
+    let defaults = QueueConfig::default();
+    sqlx::query("UPDATE resource SET timeout_streak=77,last_error='dns',status='ok' WHERE id=$1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    lookups.0.store(2, SeqCst);
+    run_due(&pool, &id, &resolver, &defaults).await;
+    let row = queue_row(&pool, &id).await;
+    assert_eq!((row.0, row.2, row.4.as_str()), (78, false, "ok"), "{row:?}");
+    run_due(&pool, &id, &resolver, &defaults).await;
+    let row = queue_row(&pool, &id).await;
+    assert_eq!(
+        (row.0, row.2, row.4.as_str(), row.5.as_deref()),
+        (79, true, "error", Some("dns")),
+        "{row:?}"
+    );
+}
 /// A resolver that fails with one stored error kind.
 struct FailingAs(&'static str);
 #[async_trait::async_trait]

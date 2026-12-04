@@ -1089,6 +1089,8 @@ impl Egress {
                         })
                     } else if super::unreached(&error) {
                         anyhow::Error::new(super::Unreached)
+                    } else if super::unresolved(&error) {
+                        anyhow::Error::new(super::Unresolved).context(super::ErrorClass("dns"))
                     } else {
                         anyhow::Error::new(super::ErrorClass(super::error_class(&error)))
                     }
@@ -1379,6 +1381,7 @@ impl Egress {
                     .dns
                     .lookup(&host, port)
                     .await
+                    .context(super::Unresolved)
                     .context(super::ErrorClass("dns"))?,
             };
             if addresses.is_empty() || addresses.iter().any(|a| !public_ip(a.ip())) {
@@ -4193,6 +4196,37 @@ mod tests {
         assert!(!format!("{error:#} {error:?}").contains("SECRETKEY"));
         assert_eq!(super::super::error_class(&error), "connect");
         assert!(super::super::unreached(&error));
+    }
+    /// A failed name lookup on a request with credentials is rebuilt without its cause, and still
+    /// reads as egress's own failed lookup (`resolver::unresolved`, class `dns`): the queue waits on
+    /// it as on an outage, never charging it.
+    #[tokio::test]
+    async fn a_failed_lookup_with_credentials_stays_unresolved() {
+        struct NoName;
+        #[async_trait]
+        impl Dns for NoName {
+            async fn lookup(&self, host: &str, _: u16) -> Result<Vec<SocketAddr>> {
+                anyhow::bail!("{host}: no such name")
+            }
+        }
+        let egress = Egress::with_backends(
+            EgressConfig::default(),
+            Arc::new(NoName),
+            Arc::new(PinnedTransport),
+        );
+        let options = FetchOptions {
+            query_secret: Some(("api_key", "SECRETKEY".into())),
+            sensitive: true,
+            ..Default::default()
+        };
+        let error = egress
+            .fetch_with("https://api.example.org/3/find/tt1", &options)
+            .await
+            .unwrap_err();
+        assert!(!format!("{error:#} {error:?}").contains("SECRETKEY"));
+        assert!(!format!("{error:#}").contains("no such name"), "{error:#}");
+        assert_eq!(super::super::error_class(&error), "dns");
+        assert!(super::super::unresolved(&error));
     }
     #[test]
     fn a_sensitive_request_s_debug_hides_its_credentials_and_two_bodies_are_refused() {

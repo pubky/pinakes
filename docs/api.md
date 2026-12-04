@@ -2900,7 +2900,11 @@ they are on.
 An article's card comes from its Wikipedia's REST summary: `Article`, the title, the first
 paragraph up to 600 characters, the thumbnail, and `site` `Wikipedia ({lang})`. So a long
 article whose page exceeds the page cap still gets a card. A page the summary does not cover (a
-special page) is read as a web page.
+special page) is read as a web page. Where the article has a card already, a summary read that
+fails (a timeout, a failed connection, name lookup or TLS handshake, a body cut short or over the
+size cap) or a busy summary (a 408, a 429, a server error) is an error that is retried, so that
+card stays; an article without one is read as a web page. An access wall or a content type the
+fetch does not read sends it to the web page either way.
 
 The Wikidata item the summary names (Wikidata is CC0: no credit) adds, read with the card:
 

@@ -438,6 +438,25 @@ impl std::fmt::Display for Unreached {
 }
 impl std::error::Error for Unreached {}
 
+/// A host's name that did not resolve, as egress names it (class `dns`, `egress::Egress`'s name
+/// lookup): no answer about the link. A `dns` class a resolver names itself (a Pubky key with no
+/// PKARR record) is an answer about the link and is not one.
+#[derive(Debug, Clone, Copy)]
+pub struct Unresolved;
+impl std::fmt::Display for Unresolved {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("the host's name did not resolve")
+    }
+}
+impl std::error::Error for Unresolved {}
+
+/// Whether a fetch failed at its host's name lookup ([`Unresolved`]): like a connection that
+/// never reached the upstream (`unreached`), it says nothing about the link, so the queue never
+/// dead-letters on it.
+pub fn unresolved(error: &anyhow::Error) -> bool {
+    error.downcast_ref::<Unresolved>().is_some()
+}
+
 /// Whether a request failed in the network under it, not in an answer: the connection was
 /// refused, reset or aborted, the pipe broke, or the host or its network is unreachable, while
 /// connecting, sending the request or reading the answer. Not a timeout (it has its own grace,
@@ -482,6 +501,22 @@ pub fn unreached(error: &anyhow::Error) -> bool {
                     .downcast_ref::<reqwest::Error>()
                     .is_some_and(transport)
         })
+}
+
+/// Whether a read got no answer about the link: it timed out, or its connection or its host's
+/// name lookup failed. It says nothing about the host: a source's check of a host it does not
+/// know yet does not take it for "not this service".
+pub fn unanswered(error: &anyhow::Error) -> bool {
+    matches!(error_class(error), "timeout" | "connect" | "dns")
+}
+
+/// Whether a fetch error is the far side's or the operator's "no" rather than a failed read: an
+/// access wall (`interstitial::Blocked`), or a refusal by the egress policy (class `policy`: a
+/// content type the fetch does not read, the operator's host policy). Every other error (a wait,
+/// a read that got no answer, a TLS or protocol failure, a body cut short or past its size cap)
+/// is a failed read, never "no such object": where a stored card would be lost, it fails the read.
+pub fn refusal(error: &anyhow::Error) -> bool {
+    error.is::<interstitial::Blocked>() || error_class(error) == "policy"
 }
 
 #[cfg(test)]

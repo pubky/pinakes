@@ -179,12 +179,16 @@ impl WebResolver {
     /// the summary's card, which keeps what the stored card took from the item
     /// (`ResourceMeta::unread_item`), and reads the card again early
     /// (`limits.music_enrichment_retry_secs`, then less and less often). `None` falls back to the
-    /// page (a missing article, a page outside the article namespace, a failed request).
+    /// page (a missing article, a page outside the article namespace, a refused request). Where
+    /// the article has a stored card (`sources::has_card`), every failure of the summary's read
+    /// but a refusal (`resolver::refusal`: a wall, the egress policy) and a busy answer (a 429, a
+    /// 408, a server error) fail the card's read instead, so that card stays; an article without
+    /// one is read from its page.
     async fn wikipedia_card(
         &self,
         uri: &str,
         article: &crate::wikipedia::Article,
-    ) -> Option<ResourceMeta> {
+    ) -> Result<Option<ResourceMeta>> {
         let started = tokio::time::Instant::now();
         let options = super::egress::FetchOptions::json();
         let fetched = match self
@@ -193,17 +197,29 @@ impl WebResolver {
             .await
         {
             Ok(fetched) if fetched.status == 200 => fetched,
-            Ok(_) => return None,
+            Ok(fetched) if crate::sources::has_card(uri) => {
+                crate::sources::retry(&fetched)?;
+                return Ok(None);
+            }
+            Ok(_) => return Ok(None),
+            Err(error) if !super::refusal(&error) && crate::sources::has_card(uri) => {
+                return Err(error)
+            }
             Err(error) => {
                 tracing::debug!(
                     kind = crate::resolver::error_class(&error),
                     "Wikipedia summary failed; reading the page"
                 );
-                return None;
+                return Ok(None);
             }
         };
-        let v: Value = serde_json::from_slice(&fetched.body).ok()?;
-        let mut doc = crate::wikipedia::summary_card(uri, article, &v, self.config.ttl_secs)?;
+        let Ok(v) = serde_json::from_slice::<Value>(&fetched.body) else {
+            return Ok(None);
+        };
+        let Some(mut doc) = crate::wikipedia::summary_card(uri, article, &v, self.config.ttl_secs)
+        else {
+            return Ok(None);
+        };
         if let Some(qid) = crate::wikipedia::summary_item(&v) {
             let deadline = (tokio::time::Instant::now()
                 + Duration::from_millis(self.config.music_enrichment_timeout_ms))
@@ -238,7 +254,7 @@ impl WebResolver {
                 doc.refresh_by = Some(doc.refresh_by.map_or(at, |by| by.min(at)));
             }
         }
-        doc.bounded(ATTRIBUTES).ok()
+        Ok(doc.bounded(ATTRIBUTES).ok())
     }
     /// A MusicBrainz page's card from the entity MusicBrainz serves (`None`: not such a page, an
     /// entity MusicBrainz doesn't know, or an answer over its cap, so the page is read). A busy
@@ -361,7 +377,7 @@ impl WebResolver {
             return Ok(doc);
         }
         if let Some(article) = crate::wikipedia::parse(uri) {
-            if let Some(doc) = self.wikipedia_card(uri, &article).await {
+            if let Some(doc) = self.wikipedia_card(uri, &article).await? {
                 return Ok(doc);
             }
         }

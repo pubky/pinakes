@@ -50,8 +50,10 @@ Each host is remembered for a day by how it answered:
   missing message.
 - A host not known as an archive whose `/raw` answered anything else, a 404 included, is not an
   archive. Its links get ordinary web cards.
-- On a host not known as an archive, a `/raw` that cannot be read at all gives the link an ordinary
-  web card. A rate limit or a server error is retried instead.
+- On a host not known as an archive, a `/raw` the fetch refuses gives the link an ordinary web
+  card. A rate limit or a server error is retried instead. So is a timeout or a failed
+  connection or name lookup where the link has a stored card, which stays; a link without one
+  gets an ordinary web card.
 
 ### Pipermail addresses
 
