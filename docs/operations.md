@@ -209,7 +209,7 @@ resolver limits apply to pubky and to each card route.
 | `resolver_requests_per_second` | `2.0` | 0.001–100 | Jobs per second per pubky or card resolver. |
 | `resolver_ttl_secs` | `86400` | 3600–31536000 | Refresh time of an official card (seconds), and how long the web and card resolvers ask their discovery answers to be kept. Other cards refresh by [tier](#refresh-tiers). |
 | `pkarr_relay_timeout_ms` | `4000` | 100–7000 | How long one PKARR relay may take to answer (milliseconds), from when its request is sent ([Pubky](#pubky)). |
-| `music_enrichment_timeout_ms` | `8000` | 100–13000 | How long a MusicBrainz card's enrichment, or a Wikipedia article card's read of its Wikidata item, may take, within the card's own read (milliseconds). Past it, a MusicBrainz card keeps its stored image and description, and an article's card the type, point and facts its stored card took from the item. |
+| `music_enrichment_timeout_ms` | `8000` | 100–13000 | How long a MusicBrainz card's enrichment, or a Wikipedia article card's read of its Wikidata item, may take, within the card's own read (milliseconds); also how long the [`musicbrainz` source](sources/musicbrainz.md#facts) may take to read a music link's genres. Past it, a MusicBrainz card keeps its stored image and description, an article's card the type, point and facts its stored card took from the item, and a music link the `genre` the source recorded before. |
 | `music_enrichment_retry_secs` | `3600` | 60–604800 | The earliest a MusicBrainz card whose enrichment, a Wikidata item's card whose Commons image, or a Wikipedia article's card whose Wikidata item failed for a while is read again (seconds). It waits at least twice as long as since its last reading, up to its own refresh time. |
 | `music_image_width` | `640` | 20–4096 | Width of the Commons thumbnail an enriched card or a Wikidata item's card asks for (pixels). Commons serves the next of its standard sizes (960 for 640). |
 | `podcast_items` | `2000` | 1–10000 | Podcast feed items read for a show's or an episode's card. A show's episode list looks at a feed's first 2000 items at most (fewer on a feed's own card when this is lower) and keeps the newest 1000. |
@@ -1076,7 +1076,7 @@ class (`last_error`) decides what a failure costs:
 | Class | When | Charged | Dead-letters |
 | --- | --- | --- | --- |
 | `timeout` | No answer in time | Past `limits.timeout_grace` in a row (by default from the fourth) | After `limits.max_failures` charged |
-| `upstream`, `http_5xx`, `http_4xx` as a wait | An official source, an ISBN or DOI card, or an event platform got a 5xx, 408 or 429; Nominatim answered 5xx; any other request got a 429 | No | Only once the failures have lasted three days |
+| `upstream`, `http_5xx`, `http_4xx` as a wait; `dns` from a name lookup | An official source, an ISBN or DOI card, or an event platform got a 5xx, 408 or 429; Nominatim answered 5xx; any other request got a 429; the host's name did not resolve | No | Only once the failures have lasted three days |
 | `connect`, never answered | Connection refused, reset or aborted, or host unreachable | No | Never |
 | `connect`, named by a resolver; TLS failures (stored `connect`) | A PKARR relay, a key-pinned homeserver, a bad certificate | Yes | After `limits.max_failures` |
 | `rate_limited`, `discovery_cached`, `quota` | The daemon's own wait: its host budget, a cached failure, the operator's quota (GitHub's token limit, Nominatim's 429) | No | Never |
@@ -1092,7 +1092,7 @@ class (`last_error`) decides what a failure costs:
 | `too_complex` | A [parse](#html-parsing) past its limits | Final | No |
 | `http_5xx`, `http_4xx` | A web page, calendar feed or Pubky object answered 5xx, or a 4xx that is neither missing, unreachable nor a 429 (408 included) | Yes | After `limits.max_failures`: at the defaults, about 8 minutes (30 + 60 + 120 + 240 seconds of backoff) |
 | Any charged failure on the `geo` route | A `geo:` URI or map point that fails to resolve | Yes | At the first attempt |
-| `dns`, `parse`, `too_large` and the rest | Anything else | Yes | After `limits.max_failures` |
+| `dns` named by a resolver (no PKARR record), `parse`, `too_large` and the rest | Anything else | Yes | After `limits.max_failures` |
 
 Details:
 
@@ -1100,7 +1100,9 @@ Details:
   is longer. The backoff doubles while one of these answers follows another (the streak is kept in
   `timeout_streak`). Three days are measured as the backoff of the streak's waits from its first; at the
   defaults that is the 79th in a row. Until then an accepted card keeps its status, and a link with no
-  card yet shows `error` after `limits.max_failures` in a row.
+  card yet shows `error` after `limits.max_failures` in a row. A host's name that does not resolve
+  waits the same way: a short DNS outage leaves a stored card `ok` and its refreshes going, and a name
+  gone for good dead-letters after three days.
 - **Never answered.** The streak is kept in `timeout_streak` while `last_error` is `connect`. A link
   with no card yet turns `error` after `limits.max_failures` in a row and is still retried.
 - **Refusals.** A link a social site refuses (its sign-in redirect, a challenge page, a 401 or 403, a
@@ -1109,7 +1111,8 @@ Details:
   `timeout_streak` while `last_error` is `wall`, both for a kept card and for a `blocked` card; a read
   that answers ends it, and another failure in between starts it again. A card found gone stays gone: a refusal says nothing
   about the object. Asking a site that refuses the request again soon only makes it refuse longer.
-- **Own waits** keep the streak of a refused connection, an upstream wait or a refusal.
+- **Own waits** keep the streak of a refused connection, a failed name lookup, an upstream wait or a
+  refusal.
 
 ### Missing results
 
@@ -1499,7 +1502,7 @@ links are spelled, typed or named, run `reextract all`.
 | Outcome | What happens |
 | --- | --- |
 | A source fails or panics | Its earlier rows stay, the others' results stand, and the run is retried after `limits.also_on_retry_secs`, doubling to an hour, or after the wait a service named when longer. |
-| A secondary service of a source fails | What the link and the other services gave is recorded and nothing the source recorded before is deleted. The run comes back with the same backoff. `pinakes_also_on_service_errors_total{service,class}` counts it. |
+| A secondary service of a source fails | What the link and the other services gave is recorded and nothing the source recorded before is deleted; when the failed part gives facts alone (a music link's genres, from the `musicbrainz` source), only those facts recorded before stay and the run's keys and links replace the rest. The run comes back with the same backoff. `pinakes_also_on_service_errors_total{service,class}` counts it. |
 | Six such runs in a row | The run comes back once a day, or at the sources' lifetime when shorter. |
 | A service refuses the operator's credentials | Nothing is deleted, and no run comes back early. The refusal is held for `limits.also_on_refusal_hold_secs`. |
 | Every service answers | The rows are replaced and the streak starts over. |

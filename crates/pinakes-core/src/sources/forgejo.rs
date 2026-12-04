@@ -467,6 +467,11 @@ impl Source for Forgejo {
             None => KNOWN.contains(&t.host.as_str()) || t.distinctive(),
         })
     }
+    /// A probe of a host not yet known that gets no answer fails the read only where the link
+    /// has a stored card (`Context::has_card`), which then stays.
+    fn asks_for_card(&self) -> bool {
+        true
+    }
     fn alias_root(&self, uri: &str) -> Option<String> {
         // `{repo}.git` names the repository, on the instances known without asking.
         let t = Target::of_uri(uri)?;
@@ -529,14 +534,26 @@ impl Source for Forgejo {
             Some(true) => {}
             None if KNOWN.contains(&host.as_str()) => {}
             None => {
-                // Any failed or other answer means "not an instance" for the memo's day; only
-                // this daemon's own host budget is no answer at all.
+                // Any other answer means "not an instance" for the memo's day. This daemon's own
+                // host budget waits. Where the link has a stored card, every failure but a refusal
+                // (`resolver::refusal`: a wall, the egress policy) fails the read and the card
+                // stays. Without one, a busy answer (a 429, a 408, a server error) and a read that
+                // got no answer (`unanswered`: a timeout, a failed connection or name lookup) give
+                // an ordinary web card for now and nothing is remembered; any other failure (an
+                // answer the fetch refuses or cannot read) means "not an instance" for the day.
                 let is = match cx
                     .fetch(&format!("https://{host}/api/v1/version"), &json)
                     .await
                 {
                     Ok(f) => is_instance(f.status, &f.body),
                     Err(e) if super::own_rate_limit(&e) => return Err(e),
+                    Err(e) if !crate::resolver::refusal(&e) && cx.has_card(uri) => return Err(e),
+                    Err(e)
+                        if e.is::<crate::resolver::RetryLater>()
+                            || crate::resolver::unanswered(&e) =>
+                    {
+                        return Err(Declined.into())
+                    }
                     Err(_) => false,
                 };
                 INSTANCES.set(&host, is);
@@ -1016,8 +1033,56 @@ mod resolve_tests {
         assert!(Forgejo.reads(release));
     }
 
+    /// A probe that got no answer (the host's name did not resolve) leaves the host unjudged:
+    /// a link with a stored card fails the read, so the card stays; one without gets an ordinary
+    /// web card for now. Either way the next read asks again.
     #[tokio::test(start_paused = true)]
-    async fn a_failed_probe_is_remembered() {
+    async fn a_probe_without_an_answer_is_not_remembered() {
+        let (egress, recorded) = fixture::egress_without_name("unresolved.example", vec![]);
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let link = "https://unresolved.example/a/b/src/branch/main";
+        assert!(Forgejo.reads(link));
+        let error = Forgejo.resolve(&cx, link).await.unwrap_err();
+        assert!(error.is::<Declined>(), "{error:#}");
+        assert_eq!(INSTANCES.get("unresolved.example"), None);
+        let stored = crate::sources::Stored::card(link);
+        let error = crate::sources::with_stored(stored, Forgejo.resolve(&cx, link))
+            .await
+            .unwrap_err();
+        assert_eq!(crate::resolver::error_class(&error), "dns", "{error:#}");
+        assert_eq!(INSTANCES.get("unresolved.example"), None);
+        assert!(recorded.asked().is_empty());
+    }
+
+    /// A probe whose answer could not be read (a connection closed mid-answer) fails the read
+    /// where the link has a stored card, which stays, and nothing is remembered; without one, the
+    /// host is no instance for the day and the link gets an ordinary web card, as before.
+    #[tokio::test(start_paused = true)]
+    async fn an_unreadable_probe_keeps_a_stored_card() {
+        let (egress, _) = fixture::egress_broken("broken.example", vec![]);
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let link = "https://broken.example/a/b/src/branch/main";
+        let stored = crate::sources::Stored::card(link);
+        let error = crate::sources::with_stored(stored, Forgejo.resolve(&cx, link))
+            .await
+            .unwrap_err();
+        assert_eq!(crate::resolver::error_class(&error), "parse", "{error:#}");
+        assert_eq!(INSTANCES.get("broken.example"), None);
+        let error = Forgejo.resolve(&cx, link).await.unwrap_err();
+        assert!(error.is::<Declined>(), "{error:#}");
+        assert_eq!(INSTANCES.get("broken.example"), Some(false));
+    }
+
+    /// A busy host (a 429, a server error) is not judged: a link with a stored card fails the
+    /// read, so the card stays; one without gets an ordinary web card for now.
+    #[tokio::test(start_paused = true)]
+    async fn a_busy_probe_is_not_remembered() {
         let (egress, recorded) = fixture::egress(vec![(
             "https://busy.example/api/v1/version",
             503,
@@ -1028,18 +1093,17 @@ mod resolve_tests {
             egress: &egress,
             ttl: 3600,
         };
-        let link = "https://busy.example/a/b/releases/tag/v1";
-        assert!(Forgejo
-            .resolve(&cx, link)
+        let link = "https://busy.example/a/b/src/branch/main";
+        let error = Forgejo.resolve(&cx, link).await.unwrap_err();
+        assert!(error.is::<Declined>(), "{error:#}");
+        assert_eq!(INSTANCES.get("busy.example"), None);
+        assert!(Forgejo.reads(link));
+        let stored = crate::sources::Stored::card(link);
+        let error = crate::sources::with_stored(stored, Forgejo.resolve(&cx, link))
             .await
-            .unwrap_err()
-            .is::<Declined>());
-        assert!(!Forgejo.reads(link));
-        assert!(Forgejo
-            .resolve(&cx, link)
-            .await
-            .unwrap_err()
-            .is::<Declined>());
-        assert_eq!(recorded.asked().len(), 1);
+            .unwrap_err();
+        assert!(error.is::<crate::resolver::RetryLater>(), "{error:#}");
+        assert_eq!(INSTANCES.get("busy.example"), None);
+        assert!(!recorded.asked().is_empty());
     }
 }

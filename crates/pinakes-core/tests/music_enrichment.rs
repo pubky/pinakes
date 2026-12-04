@@ -36,6 +36,12 @@ const KIND_OF_BLUE: &str =
     "https://musicbrainz.org/release-group/8e8a594f-2175-38c7-a871-abb68ec363e7";
 const GET_LUCKY: &str = "https://musicbrainz.org/recording/833f00e1-781f-4edd-90e4-e52712618862";
 const COLBURN: &str = "https://musicbrainz.org/artist/e7528aba-c5e2-4917-9a52-9b61d56f9a13";
+/// Miles Davis's artist page on Spotify, which MusicBrainz's URL lookup relates to his artist
+/// (the answer is built in code).
+const SPOTIFY_MILES: &str = "https://open.spotify.com/artist/0kbYTNQb4Pb1rPbbaF0pT4";
+/// Kind of Blue's album on Spotify, which the lookup relates to the release (as the release's own
+/// relations name it).
+const SPOTIFY_KIND_OF_BLUE: &str = "https://open.spotify.com/album/1weenld61qoidwYuZ1GESA";
 
 /// The Wikidata answers the fake serves by the item asked (`wd-entities-{Q}`, `wd-pages-{Q}`,
 /// `wd-p18-{Q}`): a request for any other is a request the tests never expect.
@@ -156,7 +162,30 @@ struct Mode {
     cover_art_delay_ms: u64,
     /// Daft Punk's Commons file as Commons writes a file under `{{GPL}}`.
     daft_punk_gpl: GplFile,
+    /// Miles Davis's answer lists no genres (its `genres` emptied), and his item (Q93341) read
+    /// back also names a film genre (Q157443).
+    no_genres: bool,
+    /// Wikidata answers a request for items' labels with 503 (Retry-After: 120).
+    labels_busy: bool,
+    /// Wikidata answers the read of the genres' items (`GENRES`) with 503 (Retry-After: 120).
+    genre_items_busy: bool,
+    /// Wikidata's answer to a read of several genres' items together is over the read's cap;
+    /// one genre's alone is not.
+    genre_items_over_cap: bool,
 }
+/// The genres Miles Davis's item (Q93341) names, with the English label and the class (P31) the
+/// fake answers for each, written in code (not recorded): two labels spelled with " music", as
+/// Wikidata writes many genres' labels, one of them a genre named twice; and a film genre
+/// (`Mode::no_genres` adds it to the item), whose label is never asked.
+const GENRES: &[(&str, &str, &str)] = &[
+    ("Q8341", "jazz", "Q188451"),
+    ("Q105513", "Bebop", "Q188451"),
+    ("Q327547", "hard bop", "Q188451"),
+    ("Q181010", "jazz music", "Q188451"),
+    ("Q1127530", "modal jazz", "Q188451"),
+    ("Q105527", "Jazz fusion music", "Q188451"),
+    ("Q157443", "comedy film", "Q201658"),
+];
 /// Daft Punk's Commons answer under `{{GPL}}`: its License removed, LicenseShortName `GPL` and
 /// LicenseUrl `http://www.gnu.org/licenses/gpl.html`.
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -417,6 +446,22 @@ impl Transport for Recorded {
             {
                 (200, 0, br#"{"release-count":0,"releases":[]}"#.to_vec())
             }
+            // MusicBrainz's URL lookup: Miles Davis's Spotify page is related to his artist, Kind
+            // of Blue's to the release.
+            ("musicbrainz.org", "/ws/2/url") => {
+                let resource = query("resource");
+                let mut relation = match resource.as_str() {
+                    SPOTIFY_MILES => json!({"target-type": "artist",
+                        "artist": {"id": MILES_MBID, "name": "Miles Davis"}}),
+                    SPOTIFY_KIND_OF_BLUE => json!({"target-type": "release",
+                        "release": {"id": "4c8af71f-5746-4981-92d7-0d6c64db1155", "title": "Kind of Blue"}}),
+                    other => panic!("an unexpected URL lookup: {other}"),
+                };
+                relation["type"] = json!("free streaming");
+                relation["ended"] = json!(false);
+                let answer = json!({"resource": resource, "relations": [relation]});
+                (200, 60, serde_json::to_vec(&answer).unwrap())
+            }
             ("musicbrainz.org", path) => {
                 let file = match path.trim_start_matches("/ws/2/") {
                     "artist/b5416a54-4941-4fcf-b2a0-7f98da6f9344" => "mb-artist-sefa.json",
@@ -470,6 +515,8 @@ impl Transport for Recorded {
                         .unwrap()
                         .replace("wiki/Q185828", "wiki/Q5554322")
                         .into_bytes()
+                } else if mode.no_genres && file == "mb-artist-miles-davis.json" {
+                    edited(file, |v| v["genres"] = json!([]))
                 } else if mode.work_without_item && file == "mb-recording-get-lucky-works.json" {
                     edited(file, |v| {
                         for r in v["relations"].as_array_mut().unwrap() {
@@ -493,6 +540,48 @@ impl Transport for Recorded {
                         mode.mbid_search
                     };
                     search(&statement, mode)
+                }
+                // The items of the genres of Miles Davis's item (`GENRES`), with their class.
+                "wbgetentities"
+                    if query("props") == "claims|sitelinks/urls"
+                        && query("ids")
+                            .split('|')
+                            .all(|id| GENRES.iter().any(|(q, _, _)| *q == id)) =>
+                {
+                    if mode.genre_items_over_cap && query("ids").contains('|') {
+                        return Err(pinakes_core::resolver::egress::BodyTooLarge {
+                            cap: 8 * 1024 * 1024,
+                        }
+                        .into());
+                    }
+                    if mode.genre_items_busy {
+                        return Ok(Fetched {
+                            retry_after_secs: 120,
+                            ..common::fetched(
+                                url.clone(),
+                                503,
+                                "application/json".into(),
+                                b"{}".to_vec(),
+                            )
+                        });
+                    }
+                    let mut entities = serde_json::Map::new();
+                    for id in query("ids").split('|') {
+                        let (_, _, class) = GENRES.iter().find(|(q, _, _)| *q == id).unwrap();
+                        entities.insert(
+                            id.into(),
+                            json!({"type": "item", "id": id, "claims": {"P31": [{
+                                "rank": "normal",
+                                "mainsnak": {"snaktype": "value", "datatype": "wikibase-item",
+                                             "datavalue": {"type": "wikibase-entityid",
+                                                           "value": {"id": class}}}}]}}),
+                        );
+                    }
+                    (
+                        200,
+                        60,
+                        serde_json::to_vec(&json!({"entities": entities})).unwrap(),
+                    )
                 }
                 // An item read back, however it was found: its claims and sitelinks.
                 "wbgetentities" if query("props") == "claims|sitelinks/urls" => {
@@ -566,6 +655,16 @@ impl Transport for Recorded {
                                 );
                             claims["P435"] = serde_json::from_str(&work).unwrap();
                         })
+                    } else if mode.no_genres && ids == "Q93341" {
+                        edited(&file, |v| {
+                            let genres = v["entities"]["Q93341"]["claims"]["P136"]
+                                .as_array_mut()
+                                .unwrap();
+                            let mut film = genres[0].clone();
+                            film["mainsnak"]["datavalue"]["value"] = json!({"entity-type": "item", "numeric-id": 157443, "id": "Q157443"});
+                            film["id"] = json!("Q93341$film-genre");
+                            genres.push(film);
+                        })
                     } else if mode.other_mbid && ids == "Q55825905" {
                         String::from_utf8(fixture(&file))
                             .unwrap()
@@ -575,6 +674,38 @@ impl Transport for Recorded {
                         fixture(&file)
                     };
                     (200, 60, body)
+                }
+                // Items' labels: the music genres of Miles Davis's item (`GENRES`).
+                "wbgetentities" if query("props") == "labels" => {
+                    assert_eq!(query("languages"), "en|mul");
+                    if mode.labels_busy {
+                        return Ok(Fetched {
+                            retry_after_secs: 120,
+                            ..common::fetched(
+                                url.clone(),
+                                503,
+                                "application/json".into(),
+                                b"{}".to_vec(),
+                            )
+                        });
+                    }
+                    let mut entities = serde_json::Map::new();
+                    for id in query("ids").split('|') {
+                        let (_, label, _) = GENRES
+                            .iter()
+                            .find(|(q, _, class)| *q == id && *class == "Q188451")
+                            .unwrap_or_else(|| panic!("an unexpected label request: {id}"));
+                        entities.insert(
+                            id.into(),
+                            json!({"type": "item", "id": id,
+                                   "labels": {"en": {"language": "en", "value": label}}}),
+                        );
+                    }
+                    (
+                        200,
+                        60,
+                        serde_json::to_vec(&json!({"entities": entities})).unwrap(),
+                    )
                 }
                 // An item's pages and English description.
                 "wbgetentities" => {
@@ -721,8 +852,24 @@ async fn card(web: &WebResolver, uri: &str) -> ResourceMeta {
         .await
         .unwrap()
 }
+/// The credits enrichment gave the card (its image's and description's): MusicBrainz's own
+/// credit of its genres and rating is the card's from MusicBrainz (`musicbrainz_credits`).
 fn credits(doc: &ResourceMeta) -> Value {
-    serde_json::to_value(&doc.credits).unwrap()
+    let enriched: Vec<_> = doc
+        .credits
+        .iter()
+        .filter(|c| c.provider != pinakes_core::model::CreditProvider::MusicBrainz)
+        .collect();
+    serde_json::to_value(enriched).unwrap()
+}
+/// MusicBrainz's credit of the entity's genres or rating (`field`), from its page `page`.
+fn musicbrainz_credit(field: &str, page: &str) -> Value {
+    json!({
+        "field": field, "provider": "musicbrainz", "source_url": page,
+        "author": "MusicBrainz contributors", "license": "CC-BY-NC-SA-3.0",
+        "license_url": "https://creativecommons.org/licenses/by-nc-sa/3.0/",
+        "lang": null, "excerpted": false, "modified": false, "subject": null,
+    })
 }
 fn extract(file: &str) -> String {
     fixture_json(file)["extract"].as_str().unwrap().to_owned()
@@ -852,7 +999,7 @@ async fn cards_take_credited_content_from_their_own_item() {
         (&song, GET_LUCKY),
     ] {
         let own = card(&plain, uri).await;
-        assert!(own.credits.is_empty() && own.image.is_none(), "{uri}");
+        assert!(credits(&own) == json!([]) && own.image.is_none(), "{uri}");
         let strip = |d: &ResourceMeta| {
             let mut v = serde_json::to_value(d).unwrap();
             for key in ["image", "description", "credits", "fetched_at"] {
@@ -1619,7 +1766,7 @@ async fn a_named_wait_holds_and_leaves_the_field_unread() {
             (miles.image.as_deref(), miles.description.as_deref()),
             (None, None)
         );
-        assert!(miles.credits.is_empty());
+        assert_eq!(credits(&miles), json!([]));
         assert_eq!(
             serde_json::to_value(&miles.unread_enriched).unwrap(),
             json!(["image", "description"])
@@ -1646,8 +1793,8 @@ async fn enrichment_off_asks_musicbrainz_alone() {
     for uri in [MILES, SEFA] {
         let t = Recorded::new(Mode::default());
         let doc = card(&web(t.clone(), false), uri).await;
-        assert_eq!((doc.image, doc.description), (None, None));
-        assert!(doc.credits.is_empty() && doc.unread_enriched.is_empty());
+        assert_eq!((&doc.image, &doc.description), (&None, &None));
+        assert!(credits(&doc) == json!([]) && doc.unread_enriched.is_empty());
         assert_eq!(t.hosts(), ["musicbrainz.org"]);
         assert!(doc.attributes.contains_key("country_code"), "{uri}");
     }
@@ -1731,7 +1878,7 @@ async fn transient_failures_keep_stored_content_and_misses_clear_it(pool: PgPool
         (first.name.as_deref(), first.image.as_deref()),
         (Some("Miles Davis"), None)
     );
-    assert!(first.credits.is_empty());
+    assert_eq!(credits(&first), json!([]));
     let (id, _, _) = identity(MILES).unwrap();
     let soon: bool = sqlx::query_scalar(
         "SELECT refresh_at <= now() + interval '3601 seconds' FROM resource WHERE id=$1",
@@ -1844,8 +1991,439 @@ async fn call(app: &Router, method: &str, path: &str, body: Option<Value>) -> Va
     value
 }
 
+/// An entity MusicBrainz gives no genre takes its own item's (P136), through the queue: their
+/// English labels written as MusicBrainz writes genres (lower case, no trailing " music"), each
+/// once, in the item's order, with no credit (Wikidata's data is CC0); the read shows them as
+/// the `genre` fact, with MusicBrainz's credit for its rating alone. A busy Wikidata keeps them.
+/// Once MusicBrainz lists genres, its own stand, credited, and the item's are not asked.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_entity_without_genres_takes_its_item_s(pool: PgPool) {
+    use pinakes_core::model::{CreditField, CreditProvider};
+    let musicbrainz = |doc: &ResourceMeta| -> Vec<CreditField> {
+        doc.credits
+            .iter()
+            .filter(|c| c.provider == CreditProvider::MusicBrainz)
+            .map(|c| c.field)
+            .collect()
+    };
+    let asked_labels = |t: &Recorded| t.seen().iter().any(|u| u.contains("props=labels"));
+    tag(&pool, &[MILES]).await;
+    let bare = Mode {
+        no_genres: true,
+        ..Default::default()
+    };
+    let t = Recorded::new(bare);
+    let filled = resolve_once(&pool, &web(t.clone(), true), MILES).await;
+    const FILLED: &str = "jazz; bebop; hard bop; modal jazz; jazz fusion";
+    assert_eq!(
+        filled.attributes.get("genre").map(String::as_str),
+        Some(FILLED)
+    );
+    assert_eq!(musicbrainz(&filled), [CreditField::Rating]);
+    assert!(asked_labels(&t));
+    // Without enrichment, nothing is filled and Wikidata is not asked.
+    let t = Recorded::new(bare);
+    let plain = resolve_once(&pool, &web(t.clone(), false), MILES).await;
+    assert!(!plain.attributes.contains_key("genre"));
+    assert_eq!(t.hosts(), ["musicbrainz.org"]);
+    resolve_once(&pool, &web(Recorded::new(bare), true), MILES).await;
+    let (id, _, _) = identity(MILES).unwrap();
+    let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
+    let read = call(&app, "GET", &format!("/v1/resources/{id}"), None).await;
+    assert_eq!(read["facts"]["genre"], FILLED, "{read}");
+    let mut expected = miles_credits().as_array().unwrap().clone();
+    expected.push(musicbrainz_credit("rating", MILES));
+    assert_eq!(read["credits"], json!(expected));
+    // A busy Wikidata (the genres' items or their labels) keeps the item's genres, the image and
+    // description stay as found, and the card is read again early.
+    for busy in [
+        Mode {
+            no_genres: true,
+            labels_busy: true,
+            ..Default::default()
+        },
+        Mode {
+            no_genres: true,
+            genre_items_busy: true,
+            ..Default::default()
+        },
+    ] {
+        let kept = resolve_once(&pool, &web(Recorded::new(busy), true), MILES).await;
+        assert_eq!(
+            kept.attributes.get("genre").map(String::as_str),
+            Some(FILLED)
+        );
+        assert_eq!(
+            (&kept.image, &kept.description),
+            (&filled.image, &filled.description)
+        );
+        assert_eq!(credits(&kept), miles_credits());
+    }
+    let soon: bool = sqlx::query_scalar(
+        "SELECT refresh_at <= now() + interval '1 day' FROM resource WHERE id=$1",
+    )
+    .bind(&id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(soon);
+    // MusicBrainz lists genres again: its own stand, credited; the item's are not asked.
+    let t = Recorded::new(Mode::default());
+    let own = resolve_once(&pool, &web(t.clone(), true), MILES).await;
+    assert_eq!(
+        own.attributes.get("genre").map(String::as_str),
+        Some("jazz; jazz fusion; modal jazz")
+    );
+    assert_eq!(musicbrainz(&own), [CreditField::Genre, CreditField::Rating]);
+    assert!(!asked_labels(&t));
+}
+
+/// A music link's card (Miles Davis's Spotify page) takes the genres of the entity MusicBrainz
+/// relates it to, through the `musicbrainz` source, as the entity's own MusicBrainz page shows
+/// them: MusicBrainz's top genres, with the fact that names his page for MusicBrainz's credit;
+/// MusicBrainz listing none, his own item's music genres (the film genre left out), with no
+/// such fact. Genres of several items read together over the read's cap are read one at a time.
+/// A busy Wikidata leaves the genres out of the run and brings it back after Wikidata's wait; the
+/// keys and links stand. An album link takes its release group's genres.
+#[tokio::test]
+async fn a_music_link_takes_its_entity_s_genres() {
+    use pinakes_core::also_on::{self, musicbrainz::MusicBrainzSource, Keep, Source, Subject};
+    const FILLED: &str = "jazz; bebop; hard bop; modal jazz; jazz fusion";
+    let lookup = |mode: Mode, uri: &'static str| async move {
+        let t = Recorded::new(mode);
+        let cx = also_on::Context {
+            egress: Egress::with_backends(
+                common::unpaced_egress_config(),
+                Arc::new(PublicDns),
+                t.clone(),
+            ),
+            config: Arc::new(Config::default()),
+        };
+        let subject = Subject {
+            id: String::new(),
+            uri: uri.into(),
+            status: "ok".into(),
+            type_name: Some(
+                if uri == SPOTIFY_MILES {
+                    "Person"
+                } else {
+                    "MusicAlbum"
+                }
+                .into(),
+            ),
+            doc: None,
+            keys: vec![],
+            first_seen_at: None,
+            candidates: vec![],
+        };
+        (MusicBrainzSource.lookup(&cx, &subject).await.unwrap(), t)
+    };
+    let fact = |found: &also_on::Found, name: &str| -> Option<String> {
+        let values: Vec<&str> = found
+            .facts
+            .iter()
+            .filter(|f| f.name == name)
+            .map(|f| f.value.as_str())
+            .collect();
+        assert!(values.len() <= 1, "{name}: {values:?}");
+        values.first().map(|v| v.to_string())
+    };
+    let (found, t) = lookup(Mode::default(), SPOTIFY_MILES).await;
+    assert!(found
+        .keys
+        .iter()
+        .any(|k| k.key == format!("mb:artist:{MILES_MBID}")));
+    assert_eq!(
+        fact(&found, "genre").as_deref(),
+        Some("jazz; jazz fusion; modal jazz")
+    );
+    assert_eq!(fact(&found, "genre_credit").as_deref(), Some(MILES));
+    assert!(!t.seen().iter().any(|u| u.contains("www.wikidata.org")));
+    for mode in [
+        Mode {
+            no_genres: true,
+            ..Default::default()
+        },
+        Mode {
+            no_genres: true,
+            genre_items_over_cap: true,
+            ..Default::default()
+        },
+    ] {
+        let (found, t) = lookup(mode, SPOTIFY_MILES).await;
+        assert_eq!(fact(&found, "genre").as_deref(), Some(FILLED));
+        assert_eq!(fact(&found, "genre_credit"), None);
+        assert!(found.retry_after.is_none() && found.keep_stored == Keep::Nothing);
+        // Over the cap together: each of the seven genres read alone.
+        let alone = t
+            .seen()
+            .iter()
+            .filter(|u| u.contains("props=claims%7Csitelinks%2Furls") && !u.contains("Q93341"))
+            .filter(|u| !u.contains("%7CQ"))
+            .count();
+        assert_eq!(alone, if mode.genre_items_over_cap { 7 } else { 0 });
+    }
+    let busy = Mode {
+        no_genres: true,
+        labels_busy: true,
+        ..Default::default()
+    };
+    let (found, _) = lookup(busy, SPOTIFY_MILES).await;
+    assert_eq!(fact(&found, "genre"), None);
+    assert!(found
+        .keys
+        .iter()
+        .any(|k| k.key == format!("mb:artist:{MILES_MBID}")));
+    // The run comes back after Wikidata's own wait; the keys and links it found replace the
+    // earlier ones, and the genres recorded before stay.
+    assert_eq!(found.retry_after, Some(std::time::Duration::from_secs(120)));
+    assert_eq!(found.keep_stored, Keep::Nothing);
+    assert_eq!(found.keep_facts, ["genre", "genre_credit"]);
+    // An album link takes its release group's genres, credited to the release group's page.
+    let (found, t) = lookup(Mode::default(), SPOTIFY_KIND_OF_BLUE).await;
+    assert!(found
+        .keys
+        .iter()
+        .any(|k| k.key == "mb:release-group:8e8a594f-2175-38c7-a871-abb68ec363e7"));
+    assert_eq!(
+        fact(&found, "genre").as_deref(),
+        Some("jazz; cool jazz; modal jazz")
+    );
+    assert_eq!(fact(&found, "genre_credit").as_deref(), Some(KIND_OF_BLUE));
+    assert!(t
+        .seen()
+        .iter()
+        .any(|u| u.contains("/ws/2/release-group/8e8a594f-2175-38c7-a871-abb68ec363e7")));
+}
+
+/// The `musicbrainz` source's lookup of a music link, with `config`, against [`Recorded`].
+async fn music_link(
+    mode: Mode,
+    uri: &str,
+    config: Config,
+) -> (pinakes_core::also_on::Found, Arc<Recorded>) {
+    use pinakes_core::also_on::{self, musicbrainz::MusicBrainzSource, Source, Subject};
+    let t = Recorded::new(mode);
+    let cx = also_on::Context {
+        egress: Egress::with_backends(
+            common::unpaced_egress_config(),
+            Arc::new(PublicDns),
+            t.clone(),
+        ),
+        config: Arc::new(config),
+    };
+    let subject = Subject {
+        id: String::new(),
+        uri: uri.into(),
+        status: "ok".into(),
+        type_name: Some("Person".into()),
+        doc: None,
+        keys: vec![],
+        first_seen_at: None,
+        candidates: vec![],
+    };
+    (MusicBrainzSource.lookup(&cx, &subject).await.unwrap(), t)
+}
+fn genre_of(found: &pinakes_core::also_on::Found) -> Option<&str> {
+    found
+        .facts
+        .iter()
+        .find(|f| f.name == "genre")
+        .map(|f| f.value.as_str())
+}
+
+/// With `[web] music_enrichment` off, a music link takes MusicBrainz's genres as before but no
+/// genre from Wikidata, which it does not ask, as a MusicBrainz page's card does.
+#[tokio::test]
+async fn a_music_link_takes_no_wikidata_genre_with_enrichment_off() {
+    let mut off = Config::default();
+    off.web.music_enrichment = false;
+    let (found, t) = music_link(Mode::default(), SPOTIFY_MILES, off.clone()).await;
+    assert_eq!(genre_of(&found), Some("jazz; jazz fusion; modal jazz"));
+    assert!(!t.seen().iter().any(|u| u.contains("www.wikidata.org")));
+    let bare = Mode {
+        no_genres: true,
+        ..Default::default()
+    };
+    let (found, t) = music_link(bare, SPOTIFY_MILES, off).await;
+    assert_eq!(genre_of(&found), None);
+    assert!(found.retry_after.is_none());
+    assert!(!t.seen().iter().any(|u| u.contains("www.wikidata.org")));
+    // On, the same link takes the item's genres.
+    let (found, _) = music_link(bare, SPOTIFY_MILES, Config::default()).await;
+    assert!(genre_of(&found).is_some());
+}
+
+/// A music link's genre read past `limits.music_enrichment_timeout_ms` (a slow Wikidata) gives
+/// no genre this run, keeps the keys found, is counted and comes back after the default wait
+/// (900 s); recorded, the genre and its credit fact the source wrote before stay, and a read
+/// still credits MusicBrainz. A busy Wikidata is counted by its class.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_slow_or_busy_genre_read_keeps_the_link_s_stored_genres(pool: PgPool) {
+    use pinakes_core::{also_on, telemetry};
+    tag(&pool, &[SPOTIFY_MILES]).await;
+    let (id, _, _) = identity(SPOTIFY_MILES).unwrap();
+    let mut doc = ResourceMeta::new(SPOTIFY_MILES, "media", 86400);
+    doc.name = Some("Miles Davis".into());
+    doc.set_type("Person");
+    pinakes_core::store::save_document(&pool, &id, 0, &doc)
+        .await
+        .unwrap();
+    let ttl = std::time::Duration::from_secs(30 * 86400);
+    let record = |found: also_on::Found| {
+        let pool = pool.clone();
+        let id = id.clone();
+        async move {
+            also_on::record(&pool, &id, "musicbrainz", found, ttl, &Default::default())
+                .await
+                .unwrap()
+        }
+    };
+    let facts = || {
+        let pool = pool.clone();
+        let id = id.clone();
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT name||' '||value FROM resource_fact WHERE resource_id=$1 AND name IN ('genre','genre_credit') ORDER BY name")
+                .bind(&id)
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+        }
+    };
+    let (found, _) = music_link(Mode::default(), SPOTIFY_MILES, Config::default()).await;
+    record(found).await;
+    let stored = vec![
+        "genre jazz; jazz fusion; modal jazz".to_owned(),
+        format!("genre_credit {MILES}"),
+    ];
+    assert_eq!(facts().await, stored);
+    // MusicBrainz lists no genre now and Wikidata answers past the time.
+    let mut quick = Config::default();
+    quick.web.music_enrichment_timeout_ms = 100;
+    let slow = Mode {
+        no_genres: true,
+        wikidata_delay_ms: 1000,
+        ..Default::default()
+    };
+    let timeouts = telemetry::also_on_service_errors("wikidata", "timeout");
+    let (found, _) = music_link(slow, SPOTIFY_MILES, quick).await;
+    assert_eq!(genre_of(&found), None);
+    assert!(found
+        .keys
+        .iter()
+        .any(|k| k.key == format!("mb:artist:{MILES_MBID}")));
+    assert_eq!(found.retry_after, Some(std::time::Duration::from_secs(900)));
+    assert_eq!(found.keep_facts, ["genre", "genre_credit"]);
+    assert!(telemetry::also_on_service_errors("wikidata", "timeout") > timeouts);
+    record(found).await;
+    assert_eq!(facts().await, stored);
+    let keys: Vec<String> = sqlx::query_scalar(
+        "SELECT key FROM resource_key WHERE resource_id=$1 AND source='musicbrainz'",
+    )
+    .bind(&id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        keys.contains(&format!("mb:artist:{MILES_MBID}")),
+        "{keys:?}"
+    );
+    let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
+    let read = call(&app, "GET", &format!("/v1/resources/{id}"), None).await;
+    assert_eq!(read["facts"]["genre"], "jazz; jazz fusion; modal jazz");
+    assert_eq!(read["credits"], json!([musicbrainz_credit("genre", MILES)]));
+    // A busy Wikidata: counted by its class, and the stored genres stay too.
+    let busy = telemetry::also_on_service_errors("wikidata", "wikidata_busy");
+    let mode = Mode {
+        no_genres: true,
+        labels_busy: true,
+        ..Default::default()
+    };
+    let (found, _) = music_link(mode, SPOTIFY_MILES, Config::default()).await;
+    assert!(telemetry::also_on_service_errors("wikidata", "wikidata_busy") > busy);
+    record(found).await;
+    assert_eq!(facts().await, stored);
+    // A run that answers in full replaces them: the item's genres, no credit fact.
+    let bare = Mode {
+        no_genres: true,
+        ..Default::default()
+    };
+    let (found, _) = music_link(bare, SPOTIFY_MILES, Config::default()).await;
+    record(found).await;
+    assert_eq!(
+        facts().await,
+        ["genre jazz; bebop; hard bop; modal jazz; jazz fusion"]
+    );
+}
+
+/// A read shows the `genre` fact a music link's source gave and turns the source's
+/// `genre_credit` fact into MusicBrainz's credit, never showing it; Wikidata's genres alone
+/// (no such fact) carry no credit. A search row shows no facts and no such credit.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_music_link_s_musicbrainz_genres_are_credited_on_its_read(pool: PgPool) {
+    tag(&pool, &[SPOTIFY_MILES]).await;
+    let (id, _, _) = identity(SPOTIFY_MILES).unwrap();
+    let mut doc = ResourceMeta::new(SPOTIFY_MILES, "media", 86400);
+    doc.name = Some("Miles Davis".into());
+    doc.set_type("Person");
+    pinakes_core::store::save_document(&pool, &id, 0, &doc)
+        .await
+        .unwrap();
+    let facts = |rows: &[(&str, &str)]| {
+        let pool = pool.clone();
+        let id = id.clone();
+        let rows: Vec<(String, String)> = rows
+            .iter()
+            .map(|(n, v)| (n.to_string(), v.to_string()))
+            .collect();
+        async move {
+            sqlx::query("DELETE FROM resource_fact WHERE resource_id=$1")
+                .bind(&id)
+                .execute(&pool)
+                .await
+                .unwrap();
+            for (name, value) in rows {
+                sqlx::query("INSERT INTO resource_fact(resource_id,name,value,source,expires_at) VALUES($1,$2,$3,'musicbrainz',now()+interval '1 day')")
+                    .bind(&id)
+                    .bind(name)
+                    .bind(value)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            }
+        }
+    };
+    let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
+    facts(&[
+        ("genre", "jazz; jazz fusion; modal jazz"),
+        ("genre_credit", MILES),
+    ])
+    .await;
+    let read = call(&app, "GET", &format!("/v1/resources/{id}"), None).await;
+    assert_eq!(
+        read["facts"]["genre"], "jazz; jazz fusion; modal jazz",
+        "{read}"
+    );
+    assert!(read["facts"].get("genre_credit").is_none(), "{read}");
+    assert_eq!(read["credits"], json!([musicbrainz_credit("genre", MILES)]));
+    let search = call(&app, "GET", "/v1/search?q=Miles", None).await;
+    assert_eq!(search["items"][0]["id"], id.as_str());
+    assert_eq!(search["items"][0]["credits"], json!([]));
+    facts(&[("genre", "jazz; bebop")]).await;
+    let read = call(&app, "GET", &format!("/v1/resources/{id}"), None).await;
+    assert_eq!(read["facts"]["genre"], "jazz; bebop", "{read}");
+    assert_eq!(read["credits"], json!([]));
+    // The credit's fact alone shows nothing.
+    facts(&[("genre_credit", MILES)]).await;
+    let read = call(&app, "GET", &format!("/v1/resources/{id}"), None).await;
+    assert!(read["facts"].is_null(), "{read}");
+    assert_eq!(read["credits"], json!([]));
+}
+
 /// Every route that shows a card's image and description shows their credits: a read by URI and
-/// by ID, a search and a lookup; a card without any shows `[]`.
+/// by ID, a search and a lookup; a card without any shows `[]`. A read, which shows the facts,
+/// also credits MusicBrainz for its genres and rating there; a search or lookup card shows no
+/// facts and no such credit.
 #[sqlx::test(migrations = "../../migrations")]
 async fn credits_show_on_every_card_route(pool: PgPool) {
     tag(&pool, &[MILES, SEFA]).await;
@@ -1877,7 +2455,13 @@ async fn credits_show_on_every_card_route(pool: PgPool) {
     ] {
         assert_eq!(card["id"], id, "{route}: {card}");
         assert_eq!(card["image"], MILES_IMAGE, "{route}");
-        assert_eq!(card["credits"], miles_credits(), "{route}");
+        let mut expected = miles_credits().as_array().unwrap().clone();
+        if matches!(route, "by-uri" | "read") {
+            assert!(!card["facts"]["genre"].is_null() && !card["facts"]["rating"].is_null());
+            expected.push(musicbrainz_credit("genre", MILES));
+            expected.push(musicbrainz_credit("rating", MILES));
+        }
+        assert_eq!(card["credits"], json!(expected), "{route}");
         assert_eq!(card["type"], "Person", "{route}");
     }
     // A card nothing enriched has none.
@@ -1889,7 +2473,8 @@ async fn credits_show_on_every_card_route(pool: PgPool) {
     resolve_once(&pool, &web(Recorded::new(none), true), SEFA).await;
     let (sefa, _, _) = identity(SEFA).unwrap();
     let read = call(&app, "GET", &format!("/v1/resources/{sefa}"), None).await;
-    assert_eq!(read["credits"], json!([]));
+    // Nothing enriched; MusicBrainz's genres are credited (nobody rated Sefa).
+    assert_eq!(read["credits"], json!([musicbrainz_credit("genre", SEFA)]));
     assert_eq!(read["description"], Value::Null);
     // The item its MBID names gives it Wikidata's credit.
     resolve_once(&pool, &web(Recorded::new(Mode::default()), true), SEFA).await;
@@ -1902,9 +2487,14 @@ async fn credits_show_on_every_card_route(pool: PgPool) {
     )
     .await;
     let search = call(&app, "GET", "/v1/search?q=Sefa", None).await;
-    for card in [&by_uri, &search["items"][0]] {
+    let mut read_credits = sefa_credits().as_array().unwrap().clone();
+    read_credits.push(musicbrainz_credit("genre", SEFA));
+    for (card, credits) in [
+        (&by_uri, json!(read_credits)),
+        (&search["items"][0], sefa_credits()),
+    ] {
         assert_eq!(card["id"], sefa, "{card}");
-        assert_eq!(card["credits"], sefa_credits(), "{card}");
+        assert_eq!(card["credits"], credits, "{card}");
         assert_eq!(card["description"], SEFA_DESCRIPTION);
     }
 }

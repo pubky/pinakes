@@ -300,6 +300,15 @@ const BOOK: &[ItemFact] = &[
     fact("series", &["P179"], Kind::Item, 1),
     fact("first_published", &["P577"], Kind::Date, 1),
 ];
+/// The facts a MusicBrainz page takes from its entity's own item (`music_enrichment`): its
+/// genres, when MusicBrainz gives none (more than a card shows: their labels may name one
+/// genre twice, `music_sources::genres`).
+const MUSIC: &[ItemFact] = &[fact(
+    "genre",
+    &["P136"],
+    Kind::Item,
+    2 * crate::music_sources::FILLED_GENRES,
+)];
 /// A card of another source that takes facts from an item ([`item_extra_facts`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Extra {
@@ -309,12 +318,15 @@ pub enum Extra {
     /// A book, from its work's item: `author` (P50, up to five), `genre` (P136, up to three),
     /// `series` (P179) and `first_published` (P577, a date).
     Book,
+    /// A MusicBrainz page, from its entity's own item: `genre` (P136, up to twenty).
+    Music,
 }
 impl Extra {
     fn table(self) -> &'static [ItemFact] {
         match self {
             Self::OsmPlace => OSM_PLACE,
             Self::Book => BOOK,
+            Self::Music => MUSIC,
         }
     }
 }

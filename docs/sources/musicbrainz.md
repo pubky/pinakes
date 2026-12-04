@@ -14,7 +14,7 @@ music-service pages as [also on](../api.md#also-on) links. It never matches by t
 | Rows live | 30 days; rows expire after 60 |
 | Keys | `mb:recording:…`, `mb:release:…`, `mb:release-group:…`, `mb:artist:…`, `isrc:…`, `upc:…` |
 | Links | The entity's current pages on music services at the link's level, exact (keyed by the entity) |
-| Facts | `mbid`, `mbid_was`, `video_mbid`, `isrc`, `upc`, `artist`, `duration`, `artist_type`, `original_album` |
+| Facts | `mbid`, `mbid_was`, `video_mbid`, `isrc`, `upc`, `artist`, `duration`, `artist_type`, `original_album`, `genre` |
 | Switch | `[also_on.sources.musicbrainz] enabled`, on by default |
 
 ## What it does
@@ -143,8 +143,15 @@ URL lookup is ambiguous.
 | `duration` | The recording's length in seconds |
 | `artist_type` | An artist's type (`Person`, `Group`, …) |
 | `original_album` | A recording's original album: the title of the release group of its earliest official release that is an album with no secondary type (no compilation, live or remix album) |
+| `genre` | The entity's genres, as its own MusicBrainz page's `genre` fact gives them ([MusicBrainz facts](../api.md#musicbrainz-facts)): MusicBrainz's top three, else the music genres of the entity's own Wikidata item ([MusicBrainz enrichment](../api.md#musicbrainz-enrichment)). An album's are its release group's. |
 
-For several releases, only the facts every release has are kept.
+For several releases, only the facts every release has are kept (the genres are their release
+group's).
+
+MusicBrainz's genres are its supplementary data (CC BY-NC-SA 3.0; its core data is CC0). When the
+`genre` fact holds MusicBrainz's genres, the source also records a `genre_credit` fact naming the
+entity's MusicBrainz page; a resource read never shows it and credits MusicBrainz for the genres
+in `credits` from that page ([Credits](../api.md#credits)). Wikidata's genres have no credit.
 
 ## Cost
 
@@ -155,6 +162,15 @@ follow:
 - a track found by its ISRC: one ISRC lookup;
 - an album found by its barcode: up to two barcode searches;
 - a Discogs master: one Wikidata read;
+- the genres: for an album (a release, or editions of one release group), one read of its
+  release group; for an entity MusicBrainz lists no genre, its own Wikidata item (found as
+  enrichment finds it: its `wikidata` relation read back, else a search by its MBID, and for an
+  artist its Discogs pages' searches), its genres' items (ten to a request, one at a time when ten
+  are over the cap) and their labels, all within `limits.music_enrichment_timeout_ms`, and the
+  item only with `[web] music_enrichment` on. A busy MusicBrainz or Wikidata, or a read past that
+  time, is logged and counted (`pinakes_also_on_service_errors_total`), keeps the `genre` and
+  `genre_credit` the source recorded before while the run's keys and links replace theirs, and
+  brings the run back after the service's wait;
 - a recording's ISRCs: one ISRC lookup each, to see whether the ISRC names this recording alone;
 - a music video: one read of the video's recording relations, then the song's reads in place of
   the video's.

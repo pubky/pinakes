@@ -56,7 +56,7 @@ sha2 = "0.10.9"
 # Exact version: it embeds one tzf-rel data release, which `event::time::ATTRIBUTION`,
 # data/README.md and data/LICENSE.tzf-rel.md name. Move them together.
 tzf-rs = { version = "=1.1.4", default-features = false }
-nostr = { version = "0.45.5", default-features = false, features = ["std"] }
+nostr = { version = "0.45.9", default-features = false, features = ["std"] }
 tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-webpki-roots"] }
 # The relay connections' TLS configuration names its provider (ring) and roots itself
 # (`resolver::egress`): the build links two providers, so rustls has no default of its own.
@@ -92,10 +92,13 @@ crossbeam-channel = "0.5"
 # Line ends in the importers' bulk files.
 memchr = "2"
 # The Podcast Index catalogue is an SQLite database (`catalogue::podcastindex`), read with
-# SQLite built from its bundled source (libsqlite3-sys 0.30.1: SQLite 3.46.0). Dependency note: it
-# stays at 0.32 while sqlx is 0.8, whose sqlx-sqlite (in the lock file, unused) needs
-# libsqlite3-sys 0.30 and only one package may link `sqlite3`; a SQLite security release means
-# moving sqlx and rusqlite together.
+# SQLite built from its bundled source (libsqlite3-sys 0.30.1: SQLite 3.46.0). Dependency note: only
+# one package may link `sqlite3`, and Cargo locks sqlx's optional sqlx-sqlite (never built here)
+# with the rest of sqlx, so no feature drops it. sqlx 0.8's needs libsqlite3-sys 0.30: rusqlite
+# stays at 0.32 while sqlx is 0.8. sqlx 0.9's takes libsqlite3-sys up to 0.40: with sqlx 0.9,
+# rusqlite 0.43 (SQLite 3.54.1) resolves. sqlx 0.9 refuses unaudited dynamic SQL strings and
+# changes `QueryBuilder`, a code change across pinakes-core. deny.toml says why this SQLite's
+# advisory does not reach the reader.
 rusqlite = { version = "0.32", features = ["bundled", "limits", "hooks"] }
 
 [[example]]

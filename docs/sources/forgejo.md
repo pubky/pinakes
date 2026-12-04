@@ -54,11 +54,19 @@ answered as an instance within the last day. Release links have the same shape a
 they are not read on unknown hosts.
 
 The `/src/…` shapes are read on any host. An unknown host is first asked for `/api/v1/version`,
-which must answer exactly as Forgejo and Gitea do: `{"version": "…"}` and nothing else, the value
-a version such as `1.22.0` or `11.0.1+gitea-1.22.0`. The answer is remembered for a day, in
-memory. A host that answers otherwise, fails or does not answer gets ordinary web cards. On a host
-learned this way, a two-segment page the API does not know as a repository gets an ordinary web
-card too.
+which must answer exactly as Forgejo and Gitea do: `{"version": "…"}` and nothing else, the value a
+version such as `1.22.0` or `11.0.1+gitea-1.22.0`. The answer is remembered for a day, in memory. A
+host that answers otherwise is remembered as no instance for the day and its links get ordinary web
+cards. Where the link has a stored card, every failure of the question but an access wall or a
+content type the fetch does not read fails the read instead (an error that is retried), the card
+stays, and nothing is remembered. A link without one gets an ordinary web card: for now, with the
+host asked again, when the host is busy (a 429, a 408, a server error) or the read times out or its
+connection or name lookup fails; for the day, with the host remembered as no instance, when the
+fetch refuses or cannot read the answer (one over the size cap, an access wall, a content type it
+does not read, a protocol failure, a body cut short). On an instance, an API answer over the size
+cap is an error: the card stays stored, marked `error`, and the link dead-letters after
+`limits.max_failures`. On a host learned this way, a two-segment page the API does not know as a
+repository gets an ordinary web card too.
 
 ### Branch names with slashes
 

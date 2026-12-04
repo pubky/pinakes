@@ -528,6 +528,7 @@ async fn fixture(pool: &PgPool) {
                     editions: vec![],
                     keep: vec![],
                     keep_stored: pinakes_core::also_on::Keep::Nothing,
+                    keep_facts: vec![],
                     keys: vec![
                         key("openlibrary:edition:OL7353617M", "openlibrary"),
                         key("openlibrary:work:OL45804W", "openlibrary"),
@@ -552,6 +553,7 @@ async fn fixture(pool: &PgPool) {
                     editions: vec![],
                     keep: vec![],
                     keep_stored: pinakes_core::also_on::Keep::Nothing,
+                    keep_facts: vec![],
                     keys: vec![
                         key("podcast:apple:1200361736", "itunes"),
                         key(
@@ -582,6 +584,7 @@ async fn fixture(pool: &PgPool) {
                     editions: vec![],
                     keep: vec![],
                     keep_stored: pinakes_core::also_on::Keep::Nothing,
+                    keep_facts: vec![],
                     keys: vec![key("gtin:0840440422266", "page")],
                     links: vec![],
                     facts: vec![],
@@ -596,6 +599,7 @@ async fn fixture(pool: &PgPool) {
                     editions: vec![],
                     keep: vec![],
                     keep_stored: pinakes_core::also_on::Keep::Nothing,
+                    keep_facts: vec![],
                     keys: vec![key("imdb:tt0111161", "imdb")],
                     facts: vec![
                         Fact::new("wikidata", "Q172241"),

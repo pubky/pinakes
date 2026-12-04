@@ -2780,6 +2780,16 @@ mod tests {
         .unwrap_err();
         let asked = asked.downcast_ref::<TooComplex>().expect("too complex");
         assert_eq!(asked.reason, "the wall deadline");
+        // So does reading a parsed fragment as a post's text (`social::html_lines`).
+        let lines = blocking_with(&parses, move || {
+            let fragment = fragment(&"<p>a</p>".repeat(2_000)).unwrap();
+            JOB.with(|j| j.borrow_mut().as_mut().unwrap().deadline = Instant::now());
+            crate::sources::social::html_lines(fragment.root_element())
+        })
+        .await
+        .unwrap_err();
+        let lines = lines.downcast_ref::<TooComplex>().expect("too complex");
+        assert_eq!(lines.reason, "the wall deadline");
     }
 
     /// While no permit is free (another test's parses hold them all), a paused test waits for

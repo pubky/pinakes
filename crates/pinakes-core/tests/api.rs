@@ -281,8 +281,8 @@ async fn a_card_with_an_unknown_credit_reads_without_it(pool: PgPool) {
         "license": "CC-BY-SA-4.0", "license_url": "https://creativecommons.org/licenses/by-sa/4.0/",
         "lang": "en", "excerpted": false, "modified": false, "subject": null});
     let mut later = known.clone();
-    later["field"] = json!("genre");
-    later["provider"] = json!("musicbrainz");
+    later["field"] = json!("lyrics");
+    later["provider"] = json!("a_later_service");
     sqlx::query("UPDATE resource SET doc=jsonb_set(doc,'{credits}',$2) WHERE id=$1")
         .bind(&ids[1])
         .bind(json!([known, later]))
