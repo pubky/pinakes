@@ -55,8 +55,16 @@ answered as GitLab within the last day.
 
 The `/-/` shapes are read on any host. A host answers as GitLab when it gives the object asked for
 (a project with its path, a branch or tag with its commit, a release with its tag, a list of
-commits), or GitLab's own error (`{"message": "404 …"}`). A host that answers otherwise, fails or
-does not answer is remembered for a day, in memory, and its links get ordinary web cards. A known
+commits), or GitLab's own error (`{"message": "404 …"}`). A host that answers otherwise is
+remembered as not GitLab for a day, in memory, and its links get ordinary web cards. Where the link
+has a stored card, every failure of an unknown host's read but an access wall or a content type the
+fetch does not read fails the read instead (an error that is retried), the card stays, and nothing
+is remembered. A link without one gets an ordinary web card: for now, with the host asked again,
+when the host is busy (a 429, a 408, a server error) or the read times out or its connection or name
+lookup fails; for the day, with the host remembered as not GitLab, when the fetch refuses or cannot
+read the answer (one over the size cap, an access wall, a content type it does not read, a protocol
+failure, a body cut short). On a known instance, an API answer over the size cap is an error: the
+card stays stored, marked `error`, and the link dead-letters after `limits.max_failures`. A known
 instance is never marked as not GitLab. An empty list of commits from an unknown host says nothing:
 the link gets a web card and the host is asked again. A request this daemon's own rate limit holds
 back is not an answer either: the host is not marked, and the link is tried again later.

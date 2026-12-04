@@ -555,6 +555,11 @@ impl Source for PublicInbox {
             None => false,
         }
     }
+    /// A probe of a host not yet known that gets no answer fails the read only where the link
+    /// has a stored card (`Context::has_card`), which then stays.
+    fn asks_for_card(&self) -> bool {
+        true
+    }
     fn alias_root(&self, uri: &str) -> Option<String> {
         // `/T/`, `/t/` and `/raw` name the message, in the archives known without asking.
         let target = Target::of_uri(uri)?;
@@ -640,8 +645,14 @@ impl Source for PublicInbox {
                 return Err(Declined.into())
             }
             // So does the page of a host not known as an archive whose `/raw` cannot be read.
-            // A wait (this daemon's own host budget, a 429, a server error) is no answer.
-            Err(e) if !known && e.downcast_ref::<crate::resolver::RetryLater>().is_none() => {
+            // A wait (this daemon's own host budget, a 429, a server error) is no answer: the
+            // read waits. Nor is a read that got no answer (`unanswered`) where the link has a
+            // stored card: the read fails and the card stays.
+            Err(e)
+                if !known
+                    && e.downcast_ref::<crate::resolver::RetryLater>().is_none()
+                    && !(crate::resolver::unanswered(&e) && cx.has_card(uri)) =>
+            {
                 return Err(Declined.into())
             }
             Err(e) => return Err(e),
@@ -1070,6 +1081,27 @@ mod tests {
             .await
             .unwrap_err();
         assert!(error.is::<Declined>(), "{error:#}");
+    }
+
+    /// A probe that got no answer (the host's name did not resolve) fails the read where the link
+    /// has a stored card: no web card replaces the message's. A link without one gets an ordinary
+    /// web card.
+    #[tokio::test(start_paused = true)]
+    async fn a_probe_without_an_answer_fails_the_read() {
+        let (egress, _) = fixture::egress_without_name("unresolved.example.net", vec![]);
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let link = "https://unresolved.example.net/devel/abc@example.org/";
+        let error = PublicInbox.resolve(&cx, link).await.unwrap_err();
+        assert!(error.is::<Declined>(), "{error:#}");
+        let stored = crate::sources::Stored::card(link);
+        let error = crate::sources::with_stored(stored, PublicInbox.resolve(&cx, link))
+            .await
+            .unwrap_err();
+        assert!(!error.is::<Declined>(), "{error:#}");
+        assert_eq!(crate::resolver::error_class(&error), "dns", "{error:#}");
     }
 
     #[test]

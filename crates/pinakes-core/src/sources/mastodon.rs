@@ -218,7 +218,12 @@ pub fn card(
         return Err(Declined.into());
     }
     let ap = web_url(&ap).context("no ActivityPub id")?;
-    let content = text(&v["content"]).map(|c| plain(&c)).unwrap_or_default();
+    let mut post = status_post(&v, &target.host);
+    // The post's text is the content's ([`rich`] reads what [`plain`] does): it is read once.
+    let content = match &post {
+        Some(post) => post.text.clone(),
+        None => text(&v["content"]).map(|c| plain(&c)).unwrap_or_default(),
+    };
     let warning = text(&v["spoiler_text"]);
     doc.set_type("SocialMediaPosting");
     let by = text(&account["display_name"]).or_else(|| text(&account["acct"]));
@@ -230,7 +235,6 @@ pub fn card(
         Some(super::excerpt(&shown, 120))
     };
     doc.description = (!shown.is_empty()).then(|| super::excerpt_lines(&shown, 200));
-    let mut post = status_post(&v, &target.host);
     // The post it quotes, where its author accepted the quote (Mastodon 4.4's `quote`).
     if let Some(post) = post.as_mut() {
         let quote = &v["quote"];
@@ -435,6 +439,52 @@ mod tests {
             "http://mastodon.social/@Gargron/1",
         ] {
             assert_eq!(Target::of_uri(uri), None, "{uri}");
+        }
+    }
+
+    /// A hostile status's text reads in linear time: thousands of links after a long text, whose
+    /// text the post does not show (each searched for in vain) or does (each counted from the
+    /// start), and a long run of spaces followed by thousands of empty paragraphs, also in a
+    /// quoted status. Each card takes a fraction of a second of CPU time; the quadratic reads
+    /// took minutes.
+    #[test]
+    fn a_hostile_status_text_reads_in_linear_time() {
+        let target = link("https://mastodon.social/@Gargron/1");
+        let base = ResourceMeta::new("https://mastodon.social/@Gargron/1", "mastodon", 3600);
+        let status: Value = serde_json::from_slice(&read("status-1.json")).unwrap();
+        let long = "word ".repeat(50_000);
+        let misses = format!(
+            "<p>{long}</p>{}",
+            "<a href=\"https://example.org/\"><style>q</style></a>".repeat(8_000)
+        );
+        let hits = format!(
+            "<p>{long}{}</p>",
+            "<a href=\"https://example.org/\">x</a> ".repeat(8_000)
+        );
+        let blanks = format!("<p>{}</p>{}", " ".repeat(200_000), "<p></p>".repeat(20_000));
+        for (content, quoted) in [
+            (misses.as_str(), None),
+            (hits.as_str(), None),
+            (blanks.as_str(), None),
+            ("<p>plain</p>", Some(blanks.as_str())),
+        ] {
+            let mut v = status.clone();
+            v["content"] = content.into();
+            if let Some(quoted) = quoted {
+                let mut q = status.clone();
+                q["content"] = quoted.into();
+                v["quote"] = serde_json::json!({"state": "accepted", "quoted_status": q});
+            }
+            let body = serde_json::to_vec(&v).unwrap();
+            let started = crate::capability::thread_cpu_time();
+            let doc = card(base.clone(), &target, 200, &body).unwrap().unwrap();
+            let used = crate::capability::thread_cpu_time() - started;
+            assert!(used < std::time::Duration::from_secs(5), "{used:?}");
+            let post = doc.post.unwrap();
+            assert_eq!(post.quoted.is_some(), quoted.is_some());
+            if content != blanks {
+                assert!(post.text.starts_with("word word") || post.text == "plain");
+            }
         }
     }
 

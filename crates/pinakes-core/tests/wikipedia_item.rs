@@ -50,6 +50,12 @@ struct Mode {
     wikidata: Wikidata,
     /// The summary names no Wikidata item.
     no_item: bool,
+    /// The summary's answer is past its size cap (the article's page answers).
+    summary_too_large: bool,
+    /// The summary answers 503 (the article's page answers).
+    summary_busy: bool,
+    /// The summary's connection closes mid-answer (the article's page answers).
+    summary_broken: bool,
 }
 /// Answers by host, path and query from the recorded fixtures; records each request.
 struct Recorded {
@@ -98,6 +104,31 @@ impl Transport for Recorded {
             url.query().unwrap_or_default()
         ));
         let json = "application/json";
+        if host == "en.wikipedia.org"
+            && (self.mode.summary_too_large || self.mode.summary_busy || self.mode.summary_broken)
+        {
+            if url.path().starts_with("/api/rest_v1/page/summary/") {
+                anyhow::ensure!(
+                    !self.mode.summary_broken,
+                    "connection closed before message completed"
+                );
+                if self.mode.summary_busy {
+                    return Ok(common::fetched(
+                        url.clone(),
+                        503,
+                        json.into(),
+                        b"{}".to_vec(),
+                    ));
+                }
+                return Err(pinakes_core::resolver::egress::BodyTooLarge { cap: 1 << 20 }.into());
+            }
+            return Ok(common::fetched(
+                url.clone(),
+                200,
+                "text/html".into(),
+                b"<title>24 Hours of Daytona - Wikipedia</title>".to_vec(),
+            ));
+        }
         let (status, body) = match (host.as_str(), url.path()) {
             ("en.wikipedia.org", "/api/rest_v1/page/summary/24%5FHours%5Fof%5FDaytona") => {
                 let mut v: Value =
@@ -142,6 +173,19 @@ impl Transport for Recorded {
 
 /// The race's card through the web resolver, and the transport that served it.
 async fn card(mode: Mode, timeout_ms: u64) -> (ResourceMeta, Arc<Recorded>) {
+    let (doc, t) = read(mode, timeout_ms).await;
+    (doc.unwrap(), t)
+}
+/// The race's read through the web resolver, and the transport that served it.
+async fn read(mode: Mode, timeout_ms: u64) -> (anyhow::Result<ResourceMeta>, Arc<Recorded>) {
+    read_with(mode, timeout_ms, false).await
+}
+/// [`read`], as the queue reads an article with a stored card when `stored`.
+async fn read_with(
+    mode: Mode,
+    timeout_ms: u64,
+    stored: bool,
+) -> (anyhow::Result<ResourceMeta>, Arc<Recorded>) {
     let t = Recorded::new(mode);
     let web = WebResolver {
         oembed_policy: Default::default(),
@@ -157,7 +201,13 @@ async fn card(mode: Mode, timeout_ms: u64) -> (ResourceMeta, Arc<Recorded>) {
         },
         events: None,
     };
-    (web.resolve(RACE).await.unwrap(), t)
+    let read = web.resolve(RACE);
+    let read = if stored {
+        pinakes_core::sources::with_stored(pinakes_core::sources::Stored::card(RACE), read).await
+    } else {
+        read.await
+    };
+    (read, t)
 }
 fn attribute<'a>(doc: &'a ResourceMeta, name: &str) -> Option<&'a str> {
     doc.attributes.get(name).map(String::as_str)
@@ -255,4 +305,56 @@ async fn a_silent_wikidata_holds_the_card_no_longer_than_its_budget() {
     assert!(started.elapsed() < Duration::from_secs(5));
     assert_eq!(doc.type_name, "Article");
     assert!(doc.refresh_by.is_some() && doc.unread_item);
+}
+
+/// Where the article has a stored card, a summary read that failed (an answer past its size
+/// cap, a connection closed mid-answer) or a busy summary (a 503) fails the card's read, so that
+/// card stays: the article's page is not read for a plainer card instead. An article without a
+/// stored card is read from its page.
+#[tokio::test]
+async fn a_failed_summary_read_keeps_the_stored_card() {
+    for (mode, class) in [
+        (
+            Mode {
+                summary_too_large: true,
+                ..Default::default()
+            },
+            "too_large",
+        ),
+        (
+            Mode {
+                summary_busy: true,
+                ..Default::default()
+            },
+            "upstream",
+        ),
+        (
+            Mode {
+                summary_broken: true,
+                ..Default::default()
+            },
+            "parse",
+        ),
+    ] {
+        let (read, t) = read_with(mode, 8000, true).await;
+        let error = read.unwrap_err();
+        assert_eq!(
+            pinakes_core::resolver::error_class(&error),
+            class,
+            "{error:#}"
+        );
+        assert_eq!(t.to("en.wikipedia.org", ""), 1, "only the summary is asked");
+        let (read, t) = read_with(mode, 8000, false).await;
+        let doc = read.unwrap();
+        assert!(
+            doc.name.as_deref().is_some_and(|n| n.contains("Daytona")),
+            "{class}: {:?}",
+            doc.name
+        );
+        assert_eq!(
+            t.to("en.wikipedia.org", ""),
+            2,
+            "the summary, then the page"
+        );
+    }
 }

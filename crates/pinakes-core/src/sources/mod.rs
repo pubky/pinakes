@@ -25,7 +25,10 @@ use crate::{
 use anyhow::Result;
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
 pub mod app_store;
 pub mod apple_maps;
@@ -230,6 +233,11 @@ pub trait Source: Send + Sync {
     /// earlier read learnt that the link alone does not say. Each is one of `facts`.
     fn reads_back(&self) -> &'static [&'static str] {
         &[]
+    }
+    /// Whether a read of the link asks whether it has a stored card (`Context::has_card`): a
+    /// source whose read fails, rather than giving a poorer card, only where a card would be lost.
+    fn asks_for_card(&self) -> bool {
+        false
     }
     /// The service's published limits per host, as `(host, requests_per_second)`; a windowed
     /// limit is given as its average rate (60 per minute → 1.0). The rate lowers the host's
@@ -535,51 +543,90 @@ tokio::task_local! {
     static DEADLINE: tokio::time::Instant;
 }
 tokio::task_local! {
-    /// The facts the jobs' sources read back of their stored cards (`Source::reads_back`), by link.
-    static STORED: BTreeMap<String, BTreeMap<String, String>>;
+    /// What the jobs' reads see of their stored cards (`stored`).
+    static STORED: Stored;
 }
-/// What the sources of `jobs` read back of their stored cards in `pool` (`Source::reads_back`),
-/// by link, for `with_stored`. It asks the database only when such a source reads one of them.
-pub async fn stored(
-    pool: &sqlx::PgPool,
-    jobs: &[crate::queue::Job],
-) -> Result<BTreeMap<String, BTreeMap<String, String>>> {
-    let wanted: BTreeMap<&str, (&str, &'static [&'static str])> = jobs
+/// What the reads of the queue's jobs see of their stored cards (`stored`, `with_stored`).
+#[derive(Default)]
+pub struct Stored {
+    /// The facts their sources read back (`Source::reads_back`), by link.
+    facts: BTreeMap<String, BTreeMap<String, String>>,
+    /// The links with a stored card, of the reads that ask (`Source::asks_for_card`, a
+    /// Wikipedia article's).
+    cards: BTreeSet<String>,
+}
+impl From<BTreeMap<String, BTreeMap<String, String>>> for Stored {
+    fn from(facts: BTreeMap<String, BTreeMap<String, String>>) -> Self {
+        Self {
+            facts,
+            cards: BTreeSet::new(),
+        }
+    }
+}
+impl Stored {
+    /// A stored card of `uri` alone, as a read sees it (for tests and tools).
+    pub fn card(uri: &str) -> Self {
+        Self {
+            facts: BTreeMap::new(),
+            cards: BTreeSet::from([uri.to_owned()]),
+        }
+    }
+}
+/// Whether a read of `uri` asks whether it has a stored card: its source's
+/// (`Source::asks_for_card`), and a Wikipedia article's, whose summary has a poorer fallback.
+fn asks_for_card(uri: &str) -> bool {
+    reading(uri).is_some_and(|s| s.asks_for_card()) || crate::wikipedia::parse(uri).is_some()
+}
+/// What the reads of `jobs` see of their stored cards in `pool`: the facts their sources read
+/// back (`Source::reads_back`), and whether a link that asks has a stored card, for
+/// `with_stored`. It asks the database only when one of them reads or asks.
+pub async fn stored(pool: &sqlx::PgPool, jobs: &[crate::queue::Job]) -> Result<Stored> {
+    let wanted: BTreeMap<&str, (&str, &'static [&'static str], bool)> = jobs
         .iter()
         .filter_map(|j| {
-            let facts = reading(&j.uri)?.reads_back();
-            (!facts.is_empty()).then_some((j.id.as_str(), (j.uri.as_str(), facts)))
+            let facts = reading(&j.uri).map_or(&[][..], |s| s.reads_back());
+            let card = asks_for_card(&j.uri);
+            (!facts.is_empty() || card).then_some((j.id.as_str(), (j.uri.as_str(), facts, card)))
         })
         .collect();
-    let mut stored = BTreeMap::new();
+    let mut stored = Stored::default();
     if wanted.is_empty() {
         return Ok(stored);
     }
     let ids: Vec<&str> = wanted.keys().copied().collect();
-    let rows: Vec<(String, Option<serde_json::Value>)> =
-        sqlx::query_as("SELECT id, doc->'attributes' FROM resource WHERE id=ANY($1)")
-            .bind(&ids)
-            .fetch_all(pool)
-            .await?;
-    for (id, attributes) in rows {
-        let (Some((uri, facts)), Some(attributes)) = (wanted.get(id.as_str()), attributes) else {
+    let rows: Vec<(String, Option<serde_json::Value>, bool)> = sqlx::query_as(
+        "SELECT id, doc->'attributes', resolved_at IS NOT NULL FROM resource WHERE id=ANY($1)",
+    )
+    .bind(&ids)
+    .fetch_all(pool)
+    .await?;
+    for (id, attributes, read) in rows {
+        let Some((uri, facts, card)) = wanted.get(id.as_str()) else {
+            continue;
+        };
+        if *card && read {
+            stored.cards.insert((*uri).to_owned());
+        }
+        let Some(attributes) = attributes.filter(|_| !facts.is_empty()) else {
             continue;
         };
         let kept: BTreeMap<String, String> = facts
             .iter()
             .filter_map(|f| Some(((*f).to_owned(), attributes.get(*f)?.as_str()?.to_owned())))
             .collect();
-        stored.insert((*uri).to_owned(), kept);
+        stored.facts.insert((*uri).to_owned(), kept);
     }
     Ok(stored)
 }
 /// Run `read` with `stored` (from `stored()`) as what its sources' contexts see
-/// (`Context::stored`).
-pub async fn with_stored<F: std::future::Future>(
-    stored: BTreeMap<String, BTreeMap<String, String>>,
-    read: F,
-) -> F::Output {
-    STORED.scope(stored, read).await
+/// (`Context::stored`, `Context::has_card`).
+pub async fn with_stored<F: std::future::Future>(stored: impl Into<Stored>, read: F) -> F::Output {
+    STORED.scope(stored.into(), read).await
+}
+/// Whether `uri` has a stored card, when its read asks (`Source::asks_for_card`, a Wikipedia
+/// article) and the queue's job of `uri` runs this read: a read that fails then keeps it.
+pub fn has_card(uri: &str) -> bool {
+    STORED.try_with(|s| s.cards.contains(uri)).unwrap_or(false)
 }
 /// Run `hook` with `deadline` as the deadline its context reports (`Context::deadline`).
 pub async fn within<F: std::future::Future>(deadline: tokio::time::Instant, hook: F) -> F::Output {
@@ -602,9 +649,13 @@ impl Context<'_> {
     /// (`Source::reads_back`) and the queue's job of `uri` runs this read.
     pub fn stored(&self, uri: &str, name: &str) -> Option<String> {
         STORED
-            .try_with(|s| s.get(uri).and_then(|facts| facts.get(name)).cloned())
+            .try_with(|s| s.facts.get(uri).and_then(|facts| facts.get(name)).cloned())
             .ok()
             .flatten()
+    }
+    /// Whether `uri` has a stored card ([`has_card`]).
+    pub fn has_card(&self, uri: &str) -> bool {
+        has_card(uri)
     }
     /// A GET (or, with `options.json_body`, a POST) through the egress policy. A rate limit
     /// (429), a request timeout (408) and a server error become `RetryLater` (`retry`, classes
@@ -1561,6 +1612,65 @@ pub(crate) mod fixture {
             serde_json::from_slice(&read(source, "provenance.json")).unwrap();
         provenance[name]["link"].as_str().unwrap().to_owned()
     }
+    /// `egress` whose name lookup of `host` fails (every other host resolves): a DNS failure
+    /// of one service.
+    pub fn egress_without_name(
+        host: &'static str,
+        routes: Vec<(&str, u16, &'static str, Vec<u8>)>,
+    ) -> (crate::resolver::egress::Egress, std::sync::Arc<Recorded>) {
+        let (_, recorded) = egress(routes);
+        let egress = crate::resolver::egress::Egress::with_backends(
+            Default::default(),
+            std::sync::Arc::new(NoName(host)),
+            recorded.clone(),
+        );
+        (egress, recorded)
+    }
+    /// `egress` whose reads of `host` fail after the name lookup without an answer it could read
+    /// (a connection closed mid-answer: class `parse`); every other host answers as recorded.
+    pub fn egress_broken(
+        host: &'static str,
+        routes: Vec<(&str, u16, &'static str, Vec<u8>)>,
+    ) -> (crate::resolver::egress::Egress, std::sync::Arc<Recorded>) {
+        let (_, recorded) = egress(routes);
+        let egress = crate::resolver::egress::Egress::with_backends(
+            Default::default(),
+            std::sync::Arc::new(PublicDns),
+            std::sync::Arc::new(Broken(host, recorded.clone())),
+        );
+        (egress, recorded)
+    }
+    struct Broken(&'static str, std::sync::Arc<Recorded>);
+    #[async_trait::async_trait]
+    impl crate::resolver::egress::Transport for Broken {
+        async fn get(
+            &self,
+            url: &url::Url,
+            addresses: &[std::net::SocketAddr],
+        ) -> anyhow::Result<crate::resolver::egress::Fetched> {
+            self.get_with(url, addresses, &Default::default()).await
+        }
+        async fn get_with(
+            &self,
+            url: &url::Url,
+            addresses: &[std::net::SocketAddr],
+            options: &crate::resolver::egress::FetchOptions,
+        ) -> anyhow::Result<crate::resolver::egress::Fetched> {
+            anyhow::ensure!(
+                url.host_str() != Some(self.0),
+                "connection closed before message completed"
+            );
+            crate::resolver::egress::Transport::get_with(&*self.1, url, addresses, options).await
+        }
+    }
+    struct NoName(&'static str);
+    #[async_trait::async_trait]
+    impl crate::resolver::egress::Dns for NoName {
+        async fn lookup(&self, host: &str, port: u16) -> anyhow::Result<Vec<std::net::SocketAddr>> {
+            anyhow::ensure!(host != self.0, "{host}: no such name");
+            PublicDns.lookup(host, port).await
+        }
+    }
     pub struct PublicDns;
     #[async_trait::async_trait]
     impl crate::resolver::egress::Dns for PublicDns {
@@ -1576,6 +1686,44 @@ pub(crate) mod fixture {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The queue's read of a link whose source asks (`Source::asks_for_card`), or of a Wikipedia
+    /// article, sees whether the link has a stored card: a row read before has one, a new row
+    /// none. A link whose read does not ask is not looked up.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_read_sees_whether_its_link_has_a_stored_card(pool: sqlx::PgPool) {
+        let read = "https://stored.example/a/b/src/branch/main";
+        let new = "https://stored.example/c/d/src/branch/main";
+        let article = "https://en.wikipedia.org/wiki/24_Hours_of_Daytona";
+        let other = "https://example.org/";
+        assert!(reading(read).is_some_and(|s| s.asks_for_card()));
+        let mut jobs = vec![];
+        for uri in [read, new, article, other] {
+            let id = crate::store::ensure_resource(&pool, uri).await.unwrap();
+            jobs.push(crate::queue::Job {
+                id,
+                uri: uri.into(),
+                attempts: 0,
+                generation: 0,
+            });
+        }
+        sqlx::query("UPDATE resource SET resolved_at=now() WHERE uri=ANY($1)")
+            .bind(&[read, article, other][..])
+            .execute(&pool)
+            .await
+            .unwrap();
+        let stored = stored(&pool, &jobs).await.unwrap();
+        assert_eq!(
+            stored.cards,
+            BTreeSet::from([read.to_owned(), article.to_owned()])
+        );
+        with_stored(stored, async {
+            assert!(has_card(read) && has_card(article));
+            assert!(!has_card(new) && !has_card(other));
+        })
+        .await;
+        assert!(!has_card(read), "outside a queue's read");
+    }
     use std::path::Path;
 
     fn repo(path: &str) -> String {

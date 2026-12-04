@@ -440,8 +440,9 @@ async fn off_origin(pool: &PgPool, job: &Job, cfg: &QueueConfig) -> Result<()> {
 }
 /// The classes of a service's own answer that it cannot serve now: a 5xx, a 408 or a 429
 /// (`sources::retry`, `event::adapters::service::upstream_status`, the egress's 429, a card
-/// reader's or Nominatim's). The daemon's own waits (`OWN_WAITS`) are not among them.
-const UPSTREAM_WAITS: [&str; 3] = ["upstream", "http_4xx", "http_5xx"];
+/// reader's or Nominatim's), and a host's name egress could not resolve (`dns`,
+/// `resolver::unresolved`). The daemon's own waits (`OWN_WAITS`) are not among them.
+const UPSTREAM_WAITS: [&str; 4] = ["upstream", "http_4xx", "http_5xx", "dns"];
 /// The classes of a service refusing to serve a link it still has (`denied`): its denial streak
 /// grows, and a link denied for three days turns `unreachable`. Any other stored class starts the
 /// streak over (the schema's `reset_denial_streak` trigger names the same classes; a test holds
@@ -798,262 +799,317 @@ async fn finish_job(
     } else {
         cfg
     };
-    let result = async {
-        let mut doc = result?;
-        if doc.status == Status::Error {
-            // Recorded by the answer's status, not as a parser failure.
-            let class = match doc.http_status {
-                Some(status) if status < 500 => "http_4xx",
-                _ => "http_5xx",
-            };
-            let error = anyhow::Error::new(crate::resolver::ErrorClass(class));
-            return Err(match doc.http_status {
-                Some(status) => error.context(crate::resolver::Upstream(status)),
-                None => error.context("upstream returned a transient HTTP error"),
-            });
-        }
-        let invalid_identifier =
-            doc.status == Status::Missing && crate::resolver::cards::invalid_identifier(&job.uri);
-        if resolver.name() != "osm" && !invalid_identifier {
-            doc.ttl_secs = if doc.status == Status::Missing {
-                cfg.missing_ttl_secs
+    if let Err(error) = match result {
+        Ok(doc) => save_read(pool, resolver, cfg, refresh, job, doc).await,
+        Err(error) => Err(error),
+    } {
+        record_failure(pool, resolver, cfg, job, error).await?;
+    }
+    Ok(())
+}
+/// A read's card saved (`changes::save`), with its next read scheduled ([`schedule`]) and the
+/// steps after the save run. A card whose answer was a transient HTTP error is that error.
+async fn save_read(
+    pool: &PgPool,
+    resolver: &dyn Resolver,
+    cfg: &QueueConfig,
+    refresh: &crate::config::RefreshConfig,
+    job: &Job,
+    mut doc: crate::model::ResourceMeta,
+) -> Result<()> {
+    if doc.status == Status::Error {
+        // Recorded by the answer's status, not as a parser failure.
+        let class = match doc.http_status {
+            Some(status) if status < 500 => "http_4xx",
+            _ => "http_5xx",
+        };
+        let error = anyhow::Error::new(crate::resolver::ErrorClass(class));
+        return Err(match doc.http_status {
+            Some(status) => error.context(crate::resolver::Upstream(status)),
+            None => error.context("upstream returned a transient HTTP error"),
+        });
+    }
+    let invalid_identifier =
+        doc.status == Status::Missing && crate::resolver::cards::invalid_identifier(&job.uri);
+    schedule(
+        pool,
+        resolver,
+        cfg,
+        refresh,
+        job,
+        &mut doc,
+        invalid_identifier,
+    )
+    .await?;
+    let attrs = match resolver.name() {
+        "web" | "official" => crate::sources::attributes(),
+        // These routes fall back to the web fetch, whose page hooks may name a source.
+        "event" | "event_platform" | "media" | "isbn" | "doi" | "nostr" | "activitypub" => {
+            if crate::sources::by_name(&doc.source).is_some() {
+                crate::sources::attributes()
             } else {
-                resolver.refresh_after(&doc).as_secs()
-            };
-        }
-        if doc.status == Status::Missing {
-            let dates: (
-                Option<chrono::DateTime<chrono::Utc>>,
-                Option<chrono::DateTime<chrono::Utc>>,
-            ) = sqlx::query_as("SELECT start_at,end_at FROM resource WHERE id=$1")
-                .bind(&job.id)
-                .fetch_one(pool)
-                .await?;
-            doc.start = doc.start.or(dates.0);
-            doc.end = doc.end.or(dates.1);
-        }
-        if matches!(
-            resolver.name(),
-            "web"
-                | "event"
-                | "event_platform"
-                | "pubky"
-                | "geo"
-                | "osm"
-                | "media"
-                | "isbn"
-                | "doi"
-                | "nostr"
-                | "activitypub"
-                | "official"
-        ) && (resolver.name() != "official" || doc.status == Status::Ok)
-        {
-            // On the official route only a card read whole is scheduled by its dates (and final
-            // once they passed): a missing answer keeps the `missing_ttl_secs` re-read.
-            let now = chrono::Utc::now();
-            let mut manifest = resolver.manifest_for(&job.uri);
-            if resolver.name() == "osm" {
-                manifest.cadence_floor = doc.ttl_secs;
+                crate::resolver::web::ATTRIBUTES
             }
-            if doc.status != Status::Missing
-                || doc.end.or(doc.start).is_some_and(|end| {
-                    end.checked_add_signed(chrono::Duration::hours(24))
-                        .is_some_and(|at| now >= at)
-                })
-            {
-                let next = if let Some(container) = &doc.container {
-                    if container.cursor.is_some() {
-                        manifest.mode = crate::adapter::Mode::Cursor;
-                    } else {
-                        manifest.mode = crate::adapter::Mode::Container;
-                    }
-                    crate::scheduler::container_next(
-                        &manifest,
-                        container
-                            .occurrences
-                            .iter()
-                            .map(|o| (o.doc.start, o.doc.end)),
-                        container.feed_ttl,
-                        now,
-                        refresh,
+        }
+        "pubky" => crate::resolver::pubky_apps::attributes(),
+        "geo" => crate::resolver::geo::ATTRIBUTES,
+        "osm" => crate::resolver::osm::ATTRIBUTES,
+        _ => &[],
+    };
+    doc.validate(attrs)?;
+    crate::changes::save(pool, &job.id, job.generation, &doc, cfg).await?;
+    // The save is done. What follows it (the alias its page names, an episode's pages) are
+    // transactions of their own: when one fails, what the save wrote stays and the job is
+    // no failure.
+    let after = std::panic::AssertUnwindSafe(after_save(pool, cfg, job, &doc))
+        .catch_unwind()
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("the steps after the save panicked")));
+    if let Err(error) = after {
+        crate::telemetry::after_save_failure(resolver.name());
+        tracing::warn!(resource_id=%job.id,host=%crate::resolver::log_host(&job.uri),kind=crate::resolver::error_class(&error),resolver=resolver.name(),"a step after the save failed (an alias, an episode's pages)");
+        // An accepted card's step has its inputs (the page's canonical, an episode's page)
+        // only in a full read: the link is read again, without its validators, no later
+        // than `max_backoff_secs` from now and no earlier than it was due anyway. Once an
+        // hour at most, so a step that fails every time costs one fetch an hour; no attempt
+        // is charged. When this cannot be written either, the step waits for the card's
+        // own next full read. A refused read's card (`blocked`) keeps its refusals' wait.
+        if doc.status == Status::Ok && doc.attributes.get("blocked").is_none_or(|b| b != "true") {
+            let again = async {
+                sqlx::query("UPDATE event_fetch SET validators='{}' WHERE resource_id=$1 AND validators<>'{}' AND EXISTS(SELECT 1 FROM resource WHERE id=$1 AND generation=$2)")
+                    .bind(&job.id).bind(job.generation).execute(pool).await?;
+                sqlx::query("UPDATE resource SET final=false,refresh_at=least(refresh_at,now()+$3*interval '1 second'),next_attempt_at=least(next_attempt_at,now()+$3*interval '1 second') WHERE id=$1 AND generation=$2")
+                    .bind(&job.id).bind(job.generation).bind(cfg.max_backoff_secs as f64).execute(pool).await?;
+                anyhow::Ok(())
+            };
+            if let Err(error) = again.await {
+                tracing::warn!(resource_id=%job.id,error=%crate::resolver::log_error(&error),"the full re-read after a failed step was not scheduled");
+            }
+        }
+    }
+    Ok(())
+}
+/// When a read card is read next: its route's lifetime, or a missing answer's, then its dates
+/// (`scheduler`), what it names (`refresh_by`), a social card's own cadence, and the backoff of
+/// an undated card that answers the same.
+async fn schedule(
+    pool: &PgPool,
+    resolver: &dyn Resolver,
+    cfg: &QueueConfig,
+    refresh: &crate::config::RefreshConfig,
+    job: &Job,
+    doc: &mut crate::model::ResourceMeta,
+    invalid_identifier: bool,
+) -> Result<()> {
+    if resolver.name() != "osm" && !invalid_identifier {
+        doc.ttl_secs = if doc.status == Status::Missing {
+            cfg.missing_ttl_secs
+        } else {
+            resolver.refresh_after(doc).as_secs()
+        };
+    }
+    if doc.status == Status::Missing {
+        let dates: (
+            Option<chrono::DateTime<chrono::Utc>>,
+            Option<chrono::DateTime<chrono::Utc>>,
+        ) = sqlx::query_as("SELECT start_at,end_at FROM resource WHERE id=$1")
+            .bind(&job.id)
+            .fetch_one(pool)
+            .await?;
+        doc.start = doc.start.or(dates.0);
+        doc.end = doc.end.or(dates.1);
+    }
+    if matches!(
+        resolver.name(),
+        "web"
+            | "event"
+            | "event_platform"
+            | "pubky"
+            | "geo"
+            | "osm"
+            | "media"
+            | "isbn"
+            | "doi"
+            | "nostr"
+            | "activitypub"
+            | "official"
+    ) && (resolver.name() != "official" || doc.status == Status::Ok)
+    {
+        // On the official route only a card read whole is scheduled by its dates (and final
+        // once they passed): a missing answer keeps the `missing_ttl_secs` re-read.
+        let now = chrono::Utc::now();
+        let mut manifest = resolver.manifest_for(&job.uri);
+        if resolver.name() == "osm" {
+            manifest.cadence_floor = doc.ttl_secs;
+        }
+        if doc.status != Status::Missing
+            || doc.end.or(doc.start).is_some_and(|end| {
+                end.checked_add_signed(chrono::Duration::hours(24))
+                    .is_some_and(|at| now >= at)
+            })
+        {
+            let next = if let Some(container) = &doc.container {
+                if container.cursor.is_some() {
+                    manifest.mode = crate::adapter::Mode::Cursor;
+                } else {
+                    manifest.mode = crate::adapter::Mode::Container;
+                }
+                crate::scheduler::container_next(
+                    &manifest,
+                    container
+                        .occurrences
+                        .iter()
+                        .map(|o| (o.doc.start, o.doc.end)),
+                    container.feed_ttl,
+                    now,
+                    refresh,
+                )
+            } else {
+                if manifest.mode == crate::adapter::Mode::None
+                    && resolver.name() == "event_platform"
+                {
+                    now.checked_add_signed(
+                        chrono::Duration::try_seconds(
+                            manifest.cadence_floor.min(i64::MAX as u64) as i64
+                        )
+                        .unwrap_or(chrono::Duration::MAX),
                     )
                 } else {
-                    if manifest.mode == crate::adapter::Mode::None
-                        && resolver.name() == "event_platform"
-                    {
-                        now.checked_add_signed(
-                            chrono::Duration::try_seconds(
-                                manifest.cadence_floor.min(i64::MAX as u64) as i64,
-                            )
-                            .unwrap_or(chrono::Duration::MAX),
-                        )
-                    } else {
-                        crate::scheduler::next(&manifest, &doc, now, refresh)
-                    }
-                };
-                // An official card keeps its route's lifetime until its date makes it final.
-                if resolver.name() != "official" || next.is_none() {
-                    doc.ttl_secs = next.map_or(0, |at| (at - now).num_seconds().max(0) as u64);
+                    crate::scheduler::next(&manifest, doc, now, refresh)
                 }
-            } else if resolver.name() != "osm" {
-                doc.ttl_secs = doc.ttl_secs.max(3600);
+            };
+            // An official card keeps its route's lifetime until its date makes it final.
+            if resolver.name() != "official" || next.is_none() {
+                doc.ttl_secs = next.map_or(0, |at| (at - now).num_seconds().max(0) as u64);
             }
+        } else if resolver.name() != "osm" {
+            doc.ttl_secs = doc.ttl_secs.max(3600);
         }
-        doc.ttl_secs = refresh_by(doc.ttl_secs, doc.refresh_by, chrono::Utc::now());
-        if invalid_identifier {
-            doc.ttl_secs = 0;
-        }
-        if crate::resolver::cards::social(&doc) {
-            doc.ttl_secs = doc
-                .ttl_secs
-                .min(crate::resolver::cards::social_refresh_secs(&doc));
-        }
-        // An undated card read from its link waits longer each time it answers the same, and a
-        // link found gone waits longest (`scheduler::Backoff`, applied by the save): not an
-        // event (dated or not), a calendar or feed, social content or a Nostr or ActivityPub
-        // profile, a Pubky object (its author edits or deletes it), an OSM object, a point, or a
-        // card that names when it changes.
-        if matches!(
-            resolver.name(),
-            "web" | "media" | "isbn" | "doi" | "nostr" | "activitypub" | "official"
-        ) && matches!(doc.status, Status::Ok | Status::Missing)
-            // An event whose date is not known yet may announce one.
-            && !doc.type_path.iter().any(|t| t == "Event")
-            && doc.container.is_none()
-            && doc.start.is_none()
-            && doc.end.is_none()
-            && doc.refresh_by.is_none()
-            && !invalid_identifier
-            && !crate::resolver::cards::social(&doc)
-            && !crate::resolver::cards::social_profile(resolver.name(), &doc)
-            // A podcast show's new episodes are no change to its card: it keeps its schedule.
-            && doc.episodes.is_none()
-            && !doc.type_path.iter().any(|t| t == "PodcastSeries")
-            && doc.ttl_secs > 0
-        {
-            doc.backoff = Some(crate::scheduler::Backoff {
-                base: doc.ttl_secs,
-                max: refresh.max_secs,
-            });
-        }
-        let attrs = match resolver.name() {
-            "web" | "official" => crate::sources::attributes(),
-            // These routes fall back to the web fetch, whose page hooks may name a source.
-            "event" | "event_platform" | "media" | "isbn" | "doi" | "nostr" | "activitypub" => {
-                if crate::sources::by_name(&doc.source).is_some() {
-                    crate::sources::attributes()
-                } else {
-                    crate::resolver::web::ATTRIBUTES
-                }
-            }
-            "pubky" => crate::resolver::pubky_apps::attributes(),
-            "geo" => crate::resolver::geo::ATTRIBUTES,
-            "osm" => crate::resolver::osm::ATTRIBUTES,
-            _ => &[],
-        };
-        doc.validate(attrs)?;
-        crate::changes::save(pool, &job.id, job.generation, &doc, cfg).await?;
-        // The save is done. What follows it (the alias its page names, an episode's pages) are
-        // transactions of their own: when one fails, what the save wrote stays and the job is
-        // no failure.
-        let after = std::panic::AssertUnwindSafe(after_save(pool, cfg, job, &doc))
-            .catch_unwind()
-            .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("the steps after the save panicked")));
-        if let Err(error) = after {
-            crate::telemetry::after_save_failure(resolver.name());
-            tracing::warn!(resource_id=%job.id,host=%crate::resolver::log_host(&job.uri),kind=crate::resolver::error_class(&error),resolver=resolver.name(),"a step after the save failed (an alias, an episode's pages)");
-            // An accepted card's step has its inputs (the page's canonical, an episode's page)
-            // only in a full read: the link is read again, without its validators, no later
-            // than `max_backoff_secs` from now and no earlier than it was due anyway. Once an
-            // hour at most, so a step that fails every time costs one fetch an hour; no attempt
-            // is charged. When this cannot be written either, the step waits for the card's
-            // own next full read. A refused read's card (`blocked`) keeps its refusals' wait.
-            if doc.status == Status::Ok
-                && doc.attributes.get("blocked").is_none_or(|b| b != "true")
-            {
-                let again = async {
-                    sqlx::query("UPDATE event_fetch SET validators='{}' WHERE resource_id=$1 AND validators<>'{}' AND EXISTS(SELECT 1 FROM resource WHERE id=$1 AND generation=$2)")
-                        .bind(&job.id).bind(job.generation).execute(pool).await?;
-                    sqlx::query("UPDATE resource SET final=false,refresh_at=least(refresh_at,now()+$3*interval '1 second'),next_attempt_at=least(next_attempt_at,now()+$3*interval '1 second') WHERE id=$1 AND generation=$2")
-                        .bind(&job.id).bind(job.generation).bind(cfg.max_backoff_secs as f64).execute(pool).await?;
-                    anyhow::Ok(())
-                };
-                if let Err(error) = again.await {
-                    tracing::warn!(resource_id=%job.id,error=%crate::resolver::log_error(&error),"the full re-read after a failed step was not scheduled");
-                }
-            }
-        }
-        Ok(())
     }
-    .await;
-    if let Err(error) = result {
-        // The host, the stored error kind and the upstream status, so a failure can be found by
-        // site or by kind; never the error's text, which may hold what an upstream answered.
-        // Egress's own wait (the host's budget, a cached failure replayed) is no failure of the
-        // link: with a slow host budget every waiting link meets it, so it is logged at debug.
-        if error
-            .downcast_ref::<crate::resolver::RetryLater>()
-            .is_some_and(|r| OWN_WAITS.contains(&r.class))
-        {
-            tracing::debug!(resource_id=%job.id,host=%crate::resolver::log_host(&job.uri),kind=crate::resolver::error_class(&error),resolver=resolver.name(),"resolution waits for its host");
+    doc.ttl_secs = refresh_by(doc.ttl_secs, doc.refresh_by, chrono::Utc::now());
+    if invalid_identifier {
+        doc.ttl_secs = 0;
+    }
+    if crate::resolver::cards::social(doc) {
+        doc.ttl_secs = doc
+            .ttl_secs
+            .min(crate::resolver::cards::social_refresh_secs(doc));
+    }
+    // An undated card read from its link waits longer each time it answers the same, and a
+    // link found gone waits longest (`scheduler::Backoff`, applied by the save): not an
+    // event (dated or not), a calendar or feed, social content or a Nostr or ActivityPub
+    // profile, a Pubky object (its author edits or deletes it), an OSM object, a point, or a
+    // card that names when it changes.
+    if matches!(
+        resolver.name(),
+        "web" | "media" | "isbn" | "doi" | "nostr" | "activitypub" | "official"
+    ) && matches!(doc.status, Status::Ok | Status::Missing)
+        // An event whose date is not known yet may announce one.
+        && !doc.type_path.iter().any(|t| t == "Event")
+        && doc.container.is_none()
+        && doc.start.is_none()
+        && doc.end.is_none()
+        && doc.refresh_by.is_none()
+        && !invalid_identifier
+        && !crate::resolver::cards::social(doc)
+        && !crate::resolver::cards::social_profile(resolver.name(), doc)
+        // A podcast show's new episodes are no change to its card: it keeps its schedule.
+        && doc.episodes.is_none()
+        && !doc.type_path.iter().any(|t| t == "PodcastSeries")
+        && doc.ttl_secs > 0
+    {
+        doc.backoff = Some(crate::scheduler::Backoff {
+            base: doc.ttl_secs,
+            max: refresh.max_secs,
+        });
+    }
+    Ok(())
+}
+/// A read that failed: logged by host, class and status, and recorded by its class (a wall, a
+/// wait, a connection or name lookup that got no answer, a timeout, a parse past its limits, an
+/// OSM-host refusal, any other failure).
+async fn record_failure(
+    pool: &PgPool,
+    resolver: &dyn Resolver,
+    cfg: &QueueConfig,
+    job: &Job,
+    error: anyhow::Error,
+) -> Result<()> {
+    // The host, the stored error kind and the upstream status, so a failure can be found by
+    // site or by kind; never the error's text, which may hold what an upstream answered.
+    // Egress's own wait (the host's budget, a cached failure replayed) is no failure of the
+    // link: with a slow host budget every waiting link meets it, so it is logged at debug.
+    if error
+        .downcast_ref::<crate::resolver::RetryLater>()
+        .is_some_and(|r| OWN_WAITS.contains(&r.class))
+    {
+        tracing::debug!(resource_id=%job.id,host=%crate::resolver::log_host(&job.uri),kind=crate::resolver::error_class(&error),resolver=resolver.name(),"resolution waits for its host");
+    } else {
+        tracing::warn!(resource_id=%job.id,host=%crate::resolver::log_host(&job.uri),kind=crate::resolver::error_class(&error),status=crate::resolver::status_of(&error).map(|s| s.to_string()).unwrap_or_default(),resolver=resolver.name(),"resolution failed");
+    }
+    if error.is::<crate::resolver::interstitial::Blocked>() {
+        // A challenge page: unreachable, with the normal failure backoff and dead letter.
+        // The last accepted document stays; a wall never confirms disappearance.
+        failed_as(pool, job, cfg, "wall", Status::Unreachable).await?;
+    } else if let Some(retry) = error.downcast_ref::<crate::resolver::RetryLater>() {
+        if retry.class == "timeout" {
+            timed_out(pool, job, cfg, retry.seconds).await?;
+        } else if DENIAL_CLASSES.contains(&retry.class) {
+            denied(pool, job, cfg, retry).await?;
+        } else if retry.class == "off_origin" {
+            off_origin(pool, job, cfg).await?;
+        } else if retry.class == "wall" {
+            refused(pool, job).await?;
+        } else if UPSTREAM_WAITS.contains(&retry.class) {
+            upstream_wait(pool, job, cfg, retry).await?;
         } else {
-            tracing::warn!(resource_id=%job.id,host=%crate::resolver::log_host(&job.uri),kind=crate::resolver::error_class(&error),status=crate::resolver::status_of(&error).map(|s| s.to_string()).unwrap_or_default(),resolver=resolver.name(),"resolution failed");
+            // The daemon's own waits (`OWN_WAITS`) say nothing new about the link and charge
+            // nothing: a refused-connection, upstream-wait or refusal (`wall`) streak stays,
+            // so its backoff keeps growing.
+            let own = OWN_WAITS.contains(&retry.class);
+            sqlx::query("UPDATE resource SET timeout_streak=CASE WHEN $5 AND (last_error IN ('connect','wall') OR last_error=ANY($6)) THEN timeout_streak ELSE 0 END,lease_until=NULL,priority_at=NULL,next_attempt_at=now()+$3*interval '1 second',last_error=CASE WHEN $5 AND (last_error IN ('connect','wall') OR last_error=ANY($6)) THEN last_error ELSE $4 END WHERE id=$1 AND generation=$2")
+                .bind(&job.id).bind(job.generation).bind(retry.seconds.clamp(1,3600) as f64).bind(retry.class).bind(own).bind(&UPSTREAM_WAITS[..]).execute(pool).await?;
         }
-        if error.is::<crate::resolver::interstitial::Blocked>() {
-            // A challenge page: unreachable, with the normal failure backoff and dead letter.
-            // The last accepted document stays; a wall never confirms disappearance.
-            failed_as(pool, job, cfg, "wall", Status::Unreachable).await?;
-        } else if let Some(retry) = error.downcast_ref::<crate::resolver::RetryLater>() {
-            if retry.class == "timeout" {
-                timed_out(pool, job, cfg, retry.seconds).await?;
-            } else if DENIAL_CLASSES.contains(&retry.class) {
-                denied(pool, job, cfg, retry).await?;
-            } else if retry.class == "off_origin" {
-                off_origin(pool, job, cfg).await?;
-            } else if retry.class == "wall" {
-                refused(pool, job).await?;
-            } else if UPSTREAM_WAITS.contains(&retry.class) {
-                upstream_wait(pool, job, cfg, retry).await?;
-            } else {
-                // The daemon's own waits (`OWN_WAITS`) say nothing new about the link and charge
-                // nothing: a refused-connection, upstream-wait or refusal (`wall`) streak stays,
-                // so its backoff keeps growing.
-                let own = OWN_WAITS.contains(&retry.class);
-                sqlx::query("UPDATE resource SET timeout_streak=CASE WHEN $5 AND (last_error IN ('connect','wall') OR last_error=ANY($6)) THEN timeout_streak ELSE 0 END,lease_until=NULL,priority_at=NULL,next_attempt_at=now()+$3*interval '1 second',last_error=CASE WHEN $5 AND (last_error IN ('connect','wall') OR last_error=ANY($6)) THEN last_error ELSE $4 END WHERE id=$1 AND generation=$2")
-                    .bind(&job.id).bind(job.generation).bind(retry.seconds.clamp(1,3600) as f64).bind(retry.class).bind(own).bind(&UPSTREAM_WAITS[..]).execute(pool).await?;
-            }
-        } else if crate::resolver::unreached(&error) {
-            // A refused, reset or unreachable connection: retried with backoff, never dead-lettered.
-            unreached(pool, job, cfg).await?;
-        } else if crate::resolver::error_class(&error) == "timeout" {
-            timed_out(pool, job, cfg, 60).await?;
-        } else if crate::resolver::error_class(&error) == "too_complex" {
-            // The parse did not end within its limits, and would not next time: final, with no
-            // card (an earlier one is cleared), until a re-extraction revives it.
-            crate::changes::clear(pool, &job.id, job.generation, "too_complex").await?;
-        } else if crate::resolver::error_class(&error) == "policy"
-            && url::Url::parse(&job.uri)
-                .ok()
-                .and_then(|u| u.host_str().map(crate::resolver::osm::osm_host))
-                .unwrap_or(false)
+    } else if crate::resolver::unreached(&error) {
+        // A refused, reset or unreachable connection: retried with backoff, never dead-lettered.
+        unreached(pool, job, cfg).await?;
+    } else if crate::resolver::unresolved(&error) {
+        // A host's name that did not resolve (egress's lookup, class `dns`): no answer, but a
+        // name may be gone for good, so it waits as an upstream outage does (`upstream_wait`): a
+        // short outage leaves a stored card `ok` and its refreshes going, and a name that has
+        // not resolved for three days dead-letters.
+        let wait = crate::resolver::RetryLater {
+            class: "dns",
+            seconds: 0,
+        };
+        upstream_wait(pool, job, cfg, &wait).await?;
+    } else if crate::resolver::error_class(&error) == "timeout" {
+        timed_out(pool, job, cfg, 60).await?;
+    } else if crate::resolver::error_class(&error) == "too_complex" {
+        // The parse did not end within its limits, and would not next time: final, with no
+        // card (an earlier one is cleared), until a re-extraction revives it.
+        crate::changes::clear(pool, &job.id, job.generation, "too_complex").await?;
+    } else if crate::resolver::error_class(&error) == "policy"
+        && url::Url::parse(&job.uri)
+            .ok()
+            .and_then(|u| u.host_str().map(crate::resolver::osm::osm_host))
+            .unwrap_or(false)
+    {
+        // Web refuses every OSM-host page that is not an object or a location link before any
+        // fetch. The refusal is local and permanent: store it once as final, not toward
+        // dead-letter; a later routing change revives it through the reroute trigger.
+        sqlx::query("UPDATE resource SET status='error',attempts=attempts+1,timeout_streak=0,dead_letter=false,final=true,lease_until=NULL,priority_at=NULL,last_error='unsupported',next_attempt_at='infinity' WHERE id=$1 AND generation=$2")
+            .bind(&job.id).bind(job.generation).execute(pool).await?;
+    } else {
+        let mut cfg = cfg.clone();
+        if resolver.name() == "geo"
+            || error
+                .downcast_ref::<crate::resolver::ErrorClass>()
+                .is_some_and(|c| c.0 == "policy")
         {
-            // Web refuses every OSM-host page that is not an object or a location link before any
-            // fetch. The refusal is local and permanent: store it once as final, not toward
-            // dead-letter; a later routing change revives it through the reroute trigger.
-            sqlx::query("UPDATE resource SET status='error',attempts=attempts+1,timeout_streak=0,dead_letter=false,final=true,lease_until=NULL,priority_at=NULL,last_error='unsupported',next_attempt_at='infinity' WHERE id=$1 AND generation=$2")
-                .bind(&job.id).bind(job.generation).execute(pool).await?;
-        } else {
-            let mut cfg = cfg.clone();
-            if resolver.name() == "geo"
-                || error
-                    .downcast_ref::<crate::resolver::ErrorClass>()
-                    .is_some_and(|c| c.0 == "policy")
-            {
-                cfg.max_failures = 1;
-            }
-            failed(pool, job, &cfg, crate::resolver::error_class(&error)).await?;
+            cfg.max_failures = 1;
         }
+        failed(pool, job, &cfg, crate::resolver::error_class(&error)).await?;
     }
     Ok(())
 }

@@ -270,7 +270,8 @@ pub fn post_text(doc: &mut ResourceMeta, text: &str, by: Option<&str>) {
 /// `blockquote`, a heading, a list, a table cell, …) lines of its own; scripts and styles are
 /// left out, every other tag is dropped and its text kept. Text nodes are joined as written (a
 /// link split into spans reads whole), a line break in their source being a space as a browser
-/// shows it (but inside `<pre>`). Normalise it with [`lines`].
+/// shows it (but inside `<pre>`). Normalise it with [`lines`]. Linear in the fragment; in a parse
+/// job it stops once the job is over (`html::job_over`).
 pub fn html_lines(element: scraper::ElementRef<'_>) -> String {
     use scraper::Node;
     // Iterative: a fragment's depth is the input's to decide, never the stack's. A block opens
@@ -280,34 +281,35 @@ pub fn html_lines(element: scraper::ElementRef<'_>) -> String {
         /// Leaving a block: whether it is a paragraph (a blank line after it), whether a `pre`.
         Leave(bool, bool),
     }
-    // Ends the text's line (and, for a paragraph, adds a blank line) unless it already ends so:
-    // two blocks side by side are two lines, never a blank line between them.
-    fn end(out: &mut String, paragraph: bool) {
-        let have = out[out.trim_end().len()..].matches('\n').count();
-        for _ in have..usize::from(paragraph) + 1 {
-            out.push('\n');
-        }
-    }
-    let mut out = String::new();
+    let mut out = Lines::default();
     let mut pre = 0usize;
     let mut steps: Vec<Step<_>> = element.children().rev().map(Step::Enter).collect();
+    let mut taken = 0usize;
     while let Some(step) = steps.pop() {
+        // Work in a parse job besides parsing checks the job (`html::job_over`): a job that is
+        // over gives its error, not this text.
+        taken += 1;
+        if taken.is_multiple_of(1024) && crate::resolver::html::job_over() {
+            break;
+        }
         match step {
             Step::Leave(paragraph, was_pre) => {
                 pre -= usize::from(was_pre);
-                end(&mut out, paragraph);
+                out.end(paragraph);
             }
             Step::Enter(node) => match node.value() {
                 Node::Text(t) if pre > 0 => out.push_str(t),
-                Node::Text(t) => {
-                    out.extend(t.chars().map(|c| if c.is_whitespace() { ' ' } else { c }))
-                }
-                Node::Element(e) if e.name() == "br" => out.push('\n'),
+                Node::Text(t) => out.push_str(
+                    &t.chars()
+                        .map(|c| if c.is_whitespace() { ' ' } else { c })
+                        .collect::<String>(),
+                ),
+                Node::Element(e) if e.name() == "br" => out.push_str("\n"),
                 Node::Element(e) if !matches!(e.name(), "script" | "style") => {
                     // The elements that start and end a line, as every HTML-to-text reading has
                     // them (`html::block`; `br` above).
                     if crate::resolver::html::block(e.name()) {
-                        end(&mut out, false);
+                        out.end(false);
                         pre += usize::from(e.name() == "pre");
                         steps.push(Step::Leave(e.name() == "p", e.name() == "pre"));
                     }
@@ -317,7 +319,32 @@ pub fn html_lines(element: scraper::ElementRef<'_>) -> String {
             },
         }
     }
-    out
+    out.text
+}
+
+/// The text `html_lines` writes, with the count of line breaks in the whitespace it ends with,
+/// kept as it grows: ending a line reads none of the text, so a run of whitespace followed by
+/// many empty blocks stays linear.
+#[derive(Default)]
+struct Lines {
+    text: String,
+    breaks: usize,
+}
+impl Lines {
+    fn push_str(&mut self, s: &str) {
+        match s.rfind(|c: char| !c.is_whitespace()) {
+            Some(at) => self.breaks = s[at..].matches('\n').count(),
+            None => self.breaks += s.matches('\n').count(),
+        }
+        self.text.push_str(s);
+    }
+    /// Ends the text's line (and, for a paragraph, adds a blank line) unless it already ends so:
+    /// two blocks side by side are two lines, never a blank line between them.
+    fn end(&mut self, paragraph: bool) {
+        for _ in self.breaks..usize::from(paragraph) + 1 {
+            self.push_str("\n");
+        }
+    }
 }
 
 /// The name and the handle an Open Graph title carries: `Name (@handle) on X`,

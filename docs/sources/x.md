@@ -47,12 +47,19 @@ First one request to X's syndication endpoint, as react-tweet asks it: the post'
 react-tweet's `features` list and its `token` (`((id / 1e15) * π)` written in base 36, without
 its zeros and point). An answer naming the post (`__typename` `Tweet`, the same ID) is the card.
 
-Any other answer (a 404, an empty object, a `TweetTombstone`, a refusal, an answer that is not
-JSON or names another post) sends the read to X's oEmbed endpoint. `url` is the post's root, or
-`https://x.com/i/web/status/{id}` for a link without an author. A 400 or 404 is `missing`. An
-answer for another post, an answer that is not a JSON object and any other status are errors, and
-the read is retried. A 429 or a server error from the syndication endpoint waits as below, so a
-card read before stays.
+Any other answer (a 404, an empty object, a `TweetTombstone`, a refusal, an access wall, an answer
+that is not JSON, whose content type the fetch refuses or that names another post) sends the read to
+X's oEmbed endpoint. `url` is the post's root, or `https://x.com/i/web/status/{id}` for a link
+without an author. A 400 or 404 is `missing`. An answer for another post, an answer that is not a
+JSON object and any other status are errors, and the read is retried. A 429 or a server error from
+the syndication endpoint waits as below. A read of it that fails is never "no such post": oEmbed is
+not asked, and a card read before stays ([failures](../operations.md#failures-and-retries)). A
+failed connection is retried with backoff and never dead-letters. A failed name lookup waits as a
+service outage does: the card stays `ok`, and the link dead-letters only after three days of them. A
+timeout is charged once more than `limits.timeout_grace` come in a row, and the link dead-letters
+after `limits.max_failures` charged ones. A TLS or protocol failure, a body cut short and an answer
+over the size cap (which repeats on every read) are errors: the card stays stored, marked `error`,
+and the link dead-letters after `limits.max_failures`.
 
 ### Profiles
 
