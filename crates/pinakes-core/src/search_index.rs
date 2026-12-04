@@ -4685,7 +4685,10 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let dir = scratch.path().join("index");
         let first = SearchIndex::on_disk(&dir);
-        first.open_or_build(&pool, &dir).await.unwrap();
+        first
+            .open_or_build(&pool, &dir)
+            .await
+            .unwrap_or_else(|u| panic!("{:#}", u.error));
         let open = first.current().unwrap();
         // The copy: its boundary is past this cluster's transactions, and it holds a document
         // this database never had.
@@ -4719,7 +4722,10 @@ mod tests {
         drop(open);
         drop(first);
         let again = SearchIndex::on_disk(&dir);
-        again.open_or_build(&pool, &dir).await.unwrap();
+        again
+            .open_or_build(&pool, &dir)
+            .await
+            .unwrap_or_else(|u| panic!("{:#}", u.error));
         let open = again.current().unwrap();
         let searcher = open.reader.searcher();
         let held = |id: &str| {
