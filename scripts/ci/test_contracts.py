@@ -534,14 +534,15 @@ class SupplyChain(unittest.TestCase):
             self.assertIn(update['schedule']['interval'], ['daily', 'weekly'])
 
     def test_exact_requirements_say_why(self):
-        # Cargo.lock pins every build; an `=` requirement also stops updates, so it needs a reason.
+        # Cargo.lock pins every build; an `=` requirement or a git `rev` or `tag` also stops
+        # updates, so it needs a reason.
         manifests = ['Cargo.toml'] + [f'{m}/Cargo.toml' for m in tomllib.loads(
             (ROOT / 'Cargo.toml').read_text())['workspace']['members']]
         exact = []
         for path in manifests:
             lines = (ROOT / path).read_text().splitlines()
             for i, line in enumerate(lines):
-                if re.match(r'^[\w-]+\s*=\s*(\{[^}]*version\s*=\s*)?"=', line):
+                if re.match(r'^[\w-]+\s*=\s*((\{[^}]*version\s*=\s*)?"=|\{[^}]*\b(rev|tag)\s*=)', line):
                     comment = []
                     for above in reversed(lines[:i]):
                         if not above.startswith('#'):
@@ -622,6 +623,7 @@ class SupplyChain(unittest.TestCase):
             shared = package('shared', [('LICENSE-APACHE', apache), ('NOTICE', 'notice text')], licence='MPL-2.0')
             bare = package('bare')
             either = package('either', licence='MIT/Apache-2.0')
+            packages[-1]['source'] = f'git+https://example.org/either.git?rev={"ab" * 4}#{"ab" * 20}'
             grouped = package('grouped', licence='(MIT OR Apache-2.0) AND BSD-3-Clause')
             dev = package('dev-only', [('LICENSE', 'dev text')])
             build = package('build-only', [('LICENSE', 'build text')])
@@ -645,6 +647,9 @@ class SupplyChain(unittest.TestCase):
             # The standard library, linked into every Rust binary, is named with its licence.
             self.assertIn('Rust standard library (std, core, alloc and\nthe crates they bundle), licensed MIT OR Apache-2.0', text)
             listed = re.findall(r'(?m)^(\S+) 1\.0\.0$', text)
+            # A git dependency is named by its repository and the commit Cargo.lock pins.
+            self.assertIn('either 1.0.0\n  Licence: MIT/Apache-2.0\n  Source: https://example.org/either.git at '
+                          f'commit {"ab" * 20}\n', text)
             self.assertEqual(listed, ['bare', 'either', 'grouped', 'linked', 'shared'])
             self.assertIn('shared 1.0.0\n  Licence: MPL-2.0\n  Source: https://crates.io/crates/shared/1.0.0\n', text)
             # A crate without a licence file gets the canonical text of each licence it names.

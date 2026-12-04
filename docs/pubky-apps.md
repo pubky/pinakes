@@ -247,9 +247,9 @@ To read a post, the resolver:
 
 1. lists the post's folder newest first, one entry (`…/{id}/?reverse=true&limit=1`);
 2. fetches that version file;
-3. checks it with pubky-social-specs' `PostEnvelope<K>` (`=1.0.0-rc.1`), with the post's ID
-   from the path. A kind is 1 to 32 characters of `a`–`z`, `0`–`9`, `_` and `-`; the kind's
-   content is the profile's to read;
+3. checks it with pubky-social-specs' `PostEnvelope<K>` (1.0.0, pinned to its git commit until
+   the release is on crates.io), with the post's ID from the path. A kind is 1 to 32 characters
+   of `a`–`z`, `0`–`9`, `_` and `-`; the kind's content is the profile's to read;
 4. reads it by its namespace and kind (`resolver/pubky_apps/posts.rs`).
 
 An empty folder, or a listing whose first entry is not a version file in that folder, makes the

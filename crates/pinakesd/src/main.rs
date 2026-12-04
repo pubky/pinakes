@@ -16,7 +16,7 @@ fn main() -> Result<()> {
     if let Command::ParseWorker(secs) = command {
         std::process::exit(pinakes_core::resolver::html::worker_main(secs));
     }
-    // Every TLS connection's rustls provider (the build links two, so rustls picks none).
+    // Every TLS connection's rustls provider (with two linked, rustls picks none).
     pinakes_core::resolver::egress::install_crypto_provider();
     let runtime = tokio::runtime::Runtime::new()?;
     let result = runtime.block_on(serve(config, command));
