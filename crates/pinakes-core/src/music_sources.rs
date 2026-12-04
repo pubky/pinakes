@@ -836,21 +836,19 @@ pub const GENRE_CREDIT_FACT: &str = "genre_credit";
 /// entity's own MusicBrainz page shows it: MusicBrainz's top genres ([`musicbrainz_genres`]), else
 /// the music genres of the entity's own Wikidata item (`music_enrichment::own_item_of`,
 /// `music_enrichment::item_genres`), named, ordered and capped by [`genres`] and
-/// [`genre_fact`]; with MusicBrainz's genres, [`GENRE_CREDIT_FACT`] too. An error when Wikidata
-/// did not answer, with its wait (`RetryLater`) when it named one.
+/// [`genre_fact`]; with MusicBrainz's genres, [`GENRE_CREDIT_FACT`] too. The item is read only
+/// with `[web] music_enrichment` on, as for a MusicBrainz page's card. When Wikidata did not
+/// answer: the step that failed and the error, with its wait (`RetryLater`) when it named one.
 pub(crate) async fn genre_facts(
     cx: &Context,
     entity: &musicbrainz::Entity,
-) -> Result<Vec<crate::also_on::Fact>> {
+) -> std::result::Result<Vec<crate::also_on::Fact>, (&'static str, anyhow::Error)> {
     use crate::music_enrichment::{own_item_of, read_item_genres, EntityItem};
     let musicbrainz = musicbrainz_genres(entity);
-    let wikidata = if musicbrainz.is_empty() {
-        match own_item_of(&cx.egress, entity).await {
-            Ok(EntityItem::Item(qid)) => read_item_genres(&cx.egress, &qid)
-                .await
-                .map_err(|(_, error)| error)?,
-            Ok(EntityItem::None | EntityItem::Unclear) => vec![],
-            Err((_, error)) => return Err(error),
+    let wikidata = if musicbrainz.is_empty() && cx.config.web.music_enrichment {
+        match own_item_of(&cx.egress, entity).await? {
+            EntityItem::Item(qid) => read_item_genres(&cx.egress, &qid).await?,
+            EntityItem::None | EntityItem::Unclear => vec![],
         }
     } else {
         vec![]

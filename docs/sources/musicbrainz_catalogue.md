@@ -16,7 +16,7 @@ MusicBrainz relates to an item gets its card from the catalogue without a fetch.
 | Card types | `Person` or `MusicGroup` (artists), `MusicAlbum` (release groups), `MusicRecording` (recordings) |
 | Keys | `mb:artist:…`, `mb:release-group:…`, `mb:recording:…`, `isrc:…`, `wikidata:Q…`, `url:…` |
 | Credit | `from: "musicbrainz"`; the card's link is its musicbrainz.org page. Its `labels` carry a `musicbrainz` credit ([Credits](../api.md#credits)) |
-| Licence | Core data CC0: nothing to show. Genres are MusicBrainz's supplementary data, CC BY-NC-SA 3.0: Pinakes shows them as the cards' `labels` and a MusicBrainz page's `genre` fact, each credited to `musicbrainz` in the card's `credits` with the entity's musicbrainz.org page |
+| Licence | Core data CC0: nothing to show. Genres and ratings are MusicBrainz's supplementary data, CC BY-NC-SA 3.0: Pinakes shows genres as the cards' `labels` and a MusicBrainz page's `genre` fact, and ratings as a MusicBrainz page's `rating` and `rating_count` facts, each credited to `musicbrainz` in the card's `credits` with the entity's musicbrainz.org page |
 | Switch | `[catalogues.musicbrainz] enabled`, on by default; `limit` for a small instance |
 
 ## What it reads

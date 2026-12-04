@@ -166,10 +166,11 @@ follow:
   release group; for an entity MusicBrainz lists no genre, its own Wikidata item (found as
   enrichment finds it: its `wikidata` relation read back, else a search by its MBID, and for an
   artist its Discogs pages' searches), its genres' items (ten to a request, one at a time when ten
-  are over the cap) and their labels, all within `limits.music_enrichment_timeout_ms`. A busy
-  MusicBrainz or Wikidata, or a read past that time, leaves the genres (and their earlier rows)
-  out of the run, while its keys and links stand, and brings the run back after the service's
-  wait;
+  are over the cap) and their labels, all within `limits.music_enrichment_timeout_ms`, and the
+  item only with `[web] music_enrichment` on. A busy MusicBrainz or Wikidata, or a read past that
+  time, is logged and counted (`pinakes_also_on_service_errors_total`), keeps the `genre` and
+  `genre_credit` the source recorded before while the run's keys and links replace theirs, and
+  brings the run back after the service's wait;
 - a recording's ISRCs: one ISRC lookup each, to see whether the ISRC names this recording alone;
 - a music video: one read of the video's recording relations, then the song's reads in place of
   the video's.

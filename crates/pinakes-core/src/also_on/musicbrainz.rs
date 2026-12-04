@@ -189,30 +189,56 @@ impl MusicBrainzSource {
         }
         // The card's genres, as the entity's own MusicBrainz page shows them (an album's: its
         // release group's), within the enrichment's time (`limits.music_enrichment_timeout_ms`).
-        // A MusicBrainz or Wikidata read that fails for now, or runs out of time, leaves the genres
-        // out of this run (their earlier rows go with it; the keys and links stand, as found) and
-        // brings the run back after its wait. Boxed: their state machines stay off the lookup's
-        // stack.
+        // A MusicBrainz or Wikidata read that fails for now, or runs out of time, is logged and
+        // counted as the page's enrichment logs it; the genres this source recorded before stay
+        // (`Found::keep_facts`) while the keys and links found replace theirs, and the run comes
+        // back after the service's wait. Boxed: their state machines stay off the lookup's stack.
         if !found.keys.is_empty() {
+            let mbid = ids.first().cloned().unwrap_or_default();
             let budget =
                 std::time::Duration::from_millis(cx.config.web.music_enrichment_timeout_ms);
             let genres = tokio::time::timeout(
                 budget,
                 Box::pin(async {
-                    match genre_entity(cx, base, kind, &ids).await? {
-                        Some(entity) => genre_facts(cx, &entity).await,
+                    match genre_entity(cx, base, kind, &ids)
+                        .await
+                        .map_err(|error| ("musicbrainz", "musicbrainz_genres", error))?
+                    {
+                        Some(entity) => genre_facts(cx, &entity)
+                            .await
+                            .map_err(|(step, error)| ("wikidata", step, error)),
                         None => Ok(vec![]),
                     }
                 }),
             )
-            .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("the genres' reads ran out of time")));
-            match genres {
-                Ok(facts) => found.facts.extend(facts),
-                Err(error) => {
-                    let wait = crate::also_on::media::retry_wait(&error);
-                    found.retry_after = Some(std::time::Duration::from_secs(wait));
+            .await;
+            let failed = match genres {
+                Ok(Ok(facts)) => {
+                    found.facts.extend(facts);
+                    None
                 }
+                Ok(Err((service, step, error))) => {
+                    crate::music_enrichment::unread(&mbid, step, &error);
+                    crate::telemetry::also_on_service_error(
+                        service,
+                        crate::resolver::error_class(&error),
+                    );
+                    Some(crate::also_on::media::retry_wait(&error))
+                }
+                Err(_) => {
+                    crate::music_enrichment::timed_out(&mbid, "genres");
+                    crate::telemetry::also_on_service_error("wikidata", "timeout");
+                    Some(crate::also_on::media::retry_wait(&anyhow::anyhow!(
+                        "timed out"
+                    )))
+                }
+            };
+            if let Some(wait) = failed {
+                found.retry_after = Some(std::time::Duration::from_secs(wait));
+                found.keep_facts = vec![
+                    "genre".into(),
+                    crate::music_sources::GENRE_CREDIT_FACT.into(),
+                ];
             }
         }
         // A Discogs master is a release group, whose MusicBrainz entry names no service pages

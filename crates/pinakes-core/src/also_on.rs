@@ -207,8 +207,9 @@ pub struct Found {
     /// the run found stands, and the worker brings the run back after its backoff, as for a
     /// failed run (five minutes, doubling to an hour), or after this wait (the one the service
     /// named) when longer; after [`PARTIAL_RETRIES`] such runs in a row, after [`CAPPED_RETRY`].
-    /// The source sets `keep_stored` too ([`Keep::All`]), so nothing it gave before is deleted
-    /// meanwhile.
+    /// The source keeps what its missing part gave before meanwhile: everything (`keep_stored`,
+    /// [`Keep::All`]), or, when that part gives facts alone, those facts by name
+    /// ([`Self::keep_facts`]), while the rest of the answer replaces the rest.
     pub retry_after: Option<Duration>,
     /// Where links of the resource's group sit among its releases (`link_release`).
     pub editions: Vec<Edition>,
@@ -218,6 +219,9 @@ pub struct Found {
     /// Whether the rows the source recorded before and did not find again are deleted
     /// ([`Keep`]): only when every service the source asked answered.
     pub keep_stored: Keep,
+    /// Facts, by name, whose rows the source recorded before stay when this run does not give
+    /// them (a part of the answer that went unread; [`Self::retry_after`]), with their own expiry.
+    pub keep_facts: Vec<String>,
 }
 /// What a run does with the rows its source recorded before and did not find again. A row that
 /// stays keeps its own expiry, so one that no service gives any more leaves when it expires (at
@@ -1031,6 +1035,7 @@ pub async fn record(
 ) -> Result<()> {
     anyhow::ensure!(token(source), "invalid source id {source}");
     let mut keep_stored = found.keep_stored;
+    let keep_facts = found.keep_facts.clone();
     let (mut keys, mut links, mut facts, mut placed) = checked(resource_id, found, cfg);
     let expires = Utc::now()
         + chrono::Duration::from_std(ttl.saturating_mul(2)).unwrap_or(chrono::Duration::days(60));
@@ -1137,8 +1142,8 @@ pub async fn record(
         .map(|f| serde_json::json!({"name": f.name, "value": f.value}))
         .collect();
     if keep_stored == Keep::Nothing {
-        sqlx::query("DELETE FROM resource_fact WHERE resource_id=$1 AND source=$2 AND NOT (name,value) IN (SELECT v->>'name',v->>'value' FROM jsonb_array_elements($3) v)")
-            .bind(resource_id).bind(source).bind(Value::from(fact_rows.clone())).execute(&mut *tx).await?;
+        sqlx::query("DELETE FROM resource_fact WHERE resource_id=$1 AND source=$2 AND NOT (name,value) IN (SELECT v->>'name',v->>'value' FROM jsonb_array_elements($3) v) AND NOT name=ANY($4)")
+            .bind(resource_id).bind(source).bind(Value::from(fact_rows.clone())).bind(&keep_facts).execute(&mut *tx).await?;
     }
     // A recording's artist or length taken over from a switched-off source (below) counts for
     // the same-recording hint again: the recording is read again, as the fact's trigger marks it

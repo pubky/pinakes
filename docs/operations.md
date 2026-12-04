@@ -209,7 +209,7 @@ resolver limits apply to pubky and to each card route.
 | `resolver_requests_per_second` | `2.0` | 0.001–100 | Jobs per second per pubky or card resolver. |
 | `resolver_ttl_secs` | `86400` | 3600–31536000 | Refresh time of an official card (seconds), and how long the web and card resolvers ask their discovery answers to be kept. Other cards refresh by [tier](#refresh-tiers). |
 | `pkarr_relay_timeout_ms` | `4000` | 100–7000 | How long one PKARR relay may take to answer (milliseconds), from when its request is sent ([Pubky](#pubky)). |
-| `music_enrichment_timeout_ms` | `8000` | 100–13000 | How long a MusicBrainz card's enrichment, or a Wikipedia article card's read of its Wikidata item, may take, within the card's own read (milliseconds). Past it, a MusicBrainz card keeps its stored image and description, and an article's card the type, point and facts its stored card took from the item. |
+| `music_enrichment_timeout_ms` | `8000` | 100–13000 | How long a MusicBrainz card's enrichment, or a Wikipedia article card's read of its Wikidata item, may take, within the card's own read (milliseconds); also how long the [`musicbrainz` source](sources/musicbrainz.md#facts) may take to read a music link's genres. Past it, a MusicBrainz card keeps its stored image and description, an article's card the type, point and facts its stored card took from the item, and a music link the `genre` the source recorded before. |
 | `music_enrichment_retry_secs` | `3600` | 60–604800 | The earliest a MusicBrainz card whose enrichment, a Wikidata item's card whose Commons image, or a Wikipedia article's card whose Wikidata item failed for a while is read again (seconds). It waits at least twice as long as since its last reading, up to its own refresh time. |
 | `music_image_width` | `640` | 20–4096 | Width of the Commons thumbnail an enriched card or a Wikidata item's card asks for (pixels). Commons serves the next of its standard sizes (960 for 640). |
 | `podcast_items` | `2000` | 1–10000 | Podcast feed items read for a show's or an episode's card. A show's episode list looks at a feed's first 2000 items at most (fewer on a feed's own card when this is lower) and keeps the newest 1000. |
@@ -1497,7 +1497,7 @@ links are spelled, typed or named, run `reextract all`.
 | Outcome | What happens |
 | --- | --- |
 | A source fails or panics | Its earlier rows stay, the others' results stand, and the run is retried after `limits.also_on_retry_secs`, doubling to an hour, or after the wait a service named when longer. |
-| A secondary service of a source fails | What the link and the other services gave is recorded and nothing the source recorded before is deleted. The run comes back with the same backoff. `pinakes_also_on_service_errors_total{service,class}` counts it. |
+| A secondary service of a source fails | What the link and the other services gave is recorded and nothing the source recorded before is deleted; when the failed part gives facts alone (a music link's genres, from the `musicbrainz` source), only those facts recorded before stay and the run's keys and links replace the rest. The run comes back with the same backoff. `pinakes_also_on_service_errors_total{service,class}` counts it. |
 | Six such runs in a row | The run comes back once a day, or at the sources' lifetime when shorter. |
 | A service refuses the operator's credentials | Nothing is deleted, and no run comes back early. The refusal is held for `limits.also_on_refusal_hold_secs`. |
 | Every service answers | The rows are replaced and the streak starts over. |

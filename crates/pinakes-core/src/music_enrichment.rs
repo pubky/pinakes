@@ -521,7 +521,7 @@ async fn within<F: std::future::Future>(
         None => Some(work.await),
     }
 }
-fn timed_out(mbid: &str, step: &'static str) {
+pub(crate) fn timed_out(mbid: &str, step: &'static str) {
     tracing::info!(mbid, step, "music enrichment timed out");
 }
 
@@ -802,7 +802,7 @@ pub(crate) async fn read_item_genres(
 }
 
 /// Logs a transient failure by its class, with the entity and the step; never a URL.
-fn unread(mbid: &str, step: &'static str, error: &anyhow::Error) {
+pub(crate) fn unread(mbid: &str, step: &'static str, error: &anyhow::Error) {
     tracing::info!(
         mbid,
         step,

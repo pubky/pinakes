@@ -661,8 +661,8 @@ value without its credit. The same credits are on every card of the resource: a 
 or group card, a resource read and the MCP tools' cards. A fact's credit is only where facts
 show: on the resource read and the MCP `card` tool. A stored credit this build does not read (a
 field or provider a later build writes, kept after going back to an older build) is left out
-of the card, which reads and serves as before; the value it was for shows without it until the
-card is read again.
+of the card, which reads and serves as before; the value it was for shows without it until a
+build that knows the credit reads the card again.
 
 #### Commons licences
 
