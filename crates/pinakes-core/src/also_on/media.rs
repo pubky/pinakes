@@ -598,18 +598,12 @@ pub fn unfill(hints: &TypeHints, doc: &mut crate::model::ResourceMeta) -> bool {
                     .find(|c| c.field == field && c.provider == provider)
                     .cloned()
             };
-            let value = |d: &crate::model::ResourceMeta| match field {
-                CreditField::Image => d.image.clone(),
-                CreditField::Description => d.description.clone(),
-            };
+            let value = |d: &crate::model::ResourceMeta| d.credited_value(field);
             let Some(written) = credit(doc) else {
                 continue;
             };
             if (Some(written), value(doc)) != (credit(&now), value(&now)) {
-                match field {
-                    CreditField::Image => doc.image = None,
-                    CreditField::Description => doc.description = None,
-                }
+                doc.clear(field);
                 doc.credits
                     .retain(|c| !(c.field == field && c.provider == provider));
             }
@@ -633,11 +627,14 @@ fn strip_unowned(doc: &mut crate::model::ResourceMeta) {
         .filter_map(|s| s.terms()?.fills_as)
         .collect();
     let gone = |p: crate::model::CreditProvider| p.from_facts() && !owned.contains(&p);
-    for credit in doc.credits.iter().filter(|c| gone(c.provider)) {
-        match credit.field {
-            crate::model::CreditField::Image => doc.image = None,
-            crate::model::CreditField::Description => doc.description = None,
-        }
+    let fields: Vec<crate::model::CreditField> = doc
+        .credits
+        .iter()
+        .filter(|c| gone(c.provider))
+        .map(|c| c.field)
+        .collect();
+    for field in fields {
+        doc.clear(field);
     }
     doc.credits.retain(|c| !gone(c.provider));
 }

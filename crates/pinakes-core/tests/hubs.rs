@@ -534,6 +534,9 @@ impl Transport for Recorded {
             "/ws/2/release/70477949-9da4-4fb3-ba60-268ff6f3a62c" => {
                 (200, fixture("mb-release-70477949.json"))
             }
+            // Any other release group's read (what an album link's genres are read from,
+            // `music_sources::genre_facts`): not recorded here, as these tests are about keys.
+            path if path.starts_with("/ws/2/release-group/") => (404, b"{}".to_vec()),
             "/lookup" if query("upc") == "0634904078164" => (200, fixture("itunes-upc.json")),
             "/lookup" if query("id") == "1097861770" => (200, fixture("itunes-song-1097861770.json")),
             "/lookup" if query("upc") == "0602557656527" => {
@@ -1464,12 +1467,18 @@ async fn editions_of_one_release_group_take_the_group(pool: sqlx::PgPool) {
         ["upc 0196874054246"]
     );
     let seen = t.seen.lock().unwrap().clone();
-    // The lookups (`editions` then browses the release group's releases).
+    // The lookups and the release group's read for the album's genres (`editions` then browses
+    // the release group's releases).
     let mb: Vec<_> = seen
         .iter()
         .filter(|s| s.contains("/ws/2/") && !s.contains("/ws/2/release?"))
         .collect();
-    assert_eq!(mb.len(), 3, "{seen:?}");
+    assert_eq!(mb.len(), 4, "{seen:?}");
+    assert!(
+        mb.iter()
+            .any(|s| s.contains("/ws/2/release-group/86b6aeeb-f305-45f6-a9c0-76bd6235227e")),
+        "{seen:?}"
+    );
     assert!(
         mb.iter().all(|s| s.starts_with("mb-mirror.example/ws/2/")),
         "{seen:?}"

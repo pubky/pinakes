@@ -292,11 +292,8 @@ fn ids(subject: &Subject) -> Result<(Option<String>, Option<String>), ()> {
 }
 /// Whether a card holds a value of its own in `field`: one TMDB did not give.
 fn own(doc: &ResourceMeta, field: CreditField) -> bool {
-    let value = match field {
-        CreditField::Image => doc.image.as_deref(),
-        CreditField::Description => doc.description.as_deref(),
-    };
-    value.is_some_and(|v| !v.trim().is_empty())
+    doc.credited_value(field)
+        .is_some_and(|v| !v.trim().is_empty())
         && !doc
             .credits
             .iter()
@@ -433,15 +430,14 @@ impl Source for Tmdb {
     }
     fn fill_card(&self, facts: &[Fact], doc: &mut ResourceMeta) -> bool {
         // What TMDB gave before goes first.
-        for credit in doc
+        let fields: Vec<CreditField> = doc
             .credits
             .iter()
             .filter(|c| c.provider == CreditProvider::Tmdb)
-        {
-            match credit.field {
-                CreditField::Image => doc.image = None,
-                CreditField::Description => doc.description = None,
-            }
+            .map(|c| c.field)
+            .collect();
+        for field in fields {
+            doc.clear(field);
         }
         doc.credits.retain(|c| c.provider != CreditProvider::Tmdb);
         let Some((title, cut)) = from_facts(facts) else {

@@ -19,7 +19,11 @@ keys and its music-service pages as [also on](../api.md#also-on) links, the same
 
 The card of a MusicBrainz page (its title, type, artist credit and the facts MusicBrainz states
 about the entity) comes from the web route, not from this source. See
-[also on](../api.md#also-on).
+[also on](../api.md#also-on). Its `genre`, `rating` and `rating_count` facts are MusicBrainz's
+supplementary data (CC BY-NC-SA 3.0; its core data is CC0): the card credits them to
+`musicbrainz` where it shows them ([Credits](../api.md#credits)). An entity MusicBrainz gives no
+genre takes its Wikidata item's, with no credit
+([MusicBrainz enrichment](../api.md#musicbrainz-enrichment)).
 
 ## What it does
 

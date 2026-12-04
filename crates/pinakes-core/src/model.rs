@@ -15,8 +15,8 @@ pub const ATTRIBUTE_CAP: usize = 32;
 pub const ATTRIBUTE_VALUE_CAP: usize = 256;
 /// The longest description a document keeps (bytes).
 pub const DESCRIPTION_CAP: usize = 2048;
-/// The most credits a document keeps: one per enriched field.
-pub const CREDITS_CAP: usize = 4;
+/// The most credits a card holds: one per credited field ([`CreditField`]).
+pub const CREDITS_CAP: usize = 5;
 /// The most entries a document's `related` list keeps.
 pub const RELATED_CAP: usize = 32;
 
@@ -200,12 +200,26 @@ fn signed(name: &str) -> bool {
         || name.contains("token")
         || name.contains("signature")
 }
-/// The card field a credit is for.
+/// The card field a credit is for: the card's `image`, `description` or `labels`, or one of
+/// its `facts` (`genre`; `rating`, which covers `rating_count` too).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum CreditField {
     Image,
     Description,
+    Labels,
+    Genre,
+    Rating,
+}
+impl CreditField {
+    /// Every credited field, in the order a card lists its credits.
+    pub const ALL: [Self; 5] = [
+        Self::Image,
+        Self::Description,
+        Self::Labels,
+        Self::Genre,
+        Self::Rating,
+    ];
 }
 /// The service an enriched value came from.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
@@ -223,6 +237,10 @@ pub enum CreditProvider {
     /// exact IDs. A client that shows it shows TMDB's logo and notice (`/v1/info`
     /// `attributions`).
     Tmdb,
+    /// An entity's genres or rating on MusicBrainz (its supplementary data): a MusicBrainz
+    /// page's `genre` and `rating` facts, and a MusicBrainz catalogue card's `labels`.
+    #[serde(rename = "musicbrainz")]
+    MusicBrainz,
 }
 impl CreditProvider {
     /// Whether its values carry no licence: a cover from the Cover Art Archive (cover art is its
@@ -245,6 +263,7 @@ impl CreditProvider {
             Self::Wikidata => "wikidata",
             Self::CoverArtArchive => "cover_art_archive",
             Self::Tmdb => "tmdb",
+            Self::MusicBrainz => "musicbrainz",
         }
     }
     /// What a client showing the provider's values shows (`/v1/info` `attributions`): TMDB's notice, verbatim, its logo and its site.
@@ -285,7 +304,8 @@ pub struct Attribution {
     pub url: &'static str,
 }
 /// Where one of the card's `image` or `description` came from when Pinakes added it from another
-/// source than the link itself, and the licence it is used under (docs/api.md, Credits). Show it
+/// source than the link itself, or MusicBrainz's genres or rating it shows (its `labels`, a
+/// `genre` or `rating` fact), and the licence it is used under (docs/api.md, Credits). Show it
 /// with the value: the author, the licence (linked to `license_url`) and the source page.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize, ToSchema)]
 pub struct Credit {
@@ -293,15 +313,16 @@ pub struct Credit {
     pub field: CreditField,
     pub provider: CreditProvider,
     /// The page the value came from: the Wikipedia article, the file's page on Commons, the
-    /// item's page on Wikidata, the cover art page of the release on MusicBrainz, or the title's
-    /// page on TMDB. An `https:` URL of at most 1,024 bytes.
+    /// item's page on Wikidata, the cover art page of the release on MusicBrainz, the title's
+    /// page on TMDB, or the entity's page on MusicBrainz. An `https:` URL of at most 1,024 bytes.
     pub source_url: String,
     /// Who made it, plain text of at most 256 bytes: "Wikipedia contributors" for an article, the
-    /// file's author for an image. Null for a public-domain or CC0 file that names none, for a
+    /// file's author for an image, "MusicBrainz contributors" for MusicBrainz's genres and
+    /// ratings. Null for a public-domain or CC0 file that names none, for a
     /// Wikidata description (CC0), for a cover from the Cover Art Archive and for TMDB's values.
     pub author: Option<String>,
-    /// An SPDX licence ID (`CC-BY-SA-4.0`, `CC-BY-2.0`, `CC0-1.0`, `GPL-3.0-only`,
-    /// `LGPL-2.1-or-later`), `public-domain`, or `Attribution` (Commons' licence of that name,
+    /// An SPDX licence ID (`CC-BY-SA-4.0`, `CC-BY-2.0`, `CC-BY-NC-SA-3.0`, `CC0-1.0`,
+    /// `GPL-3.0-only`, `LGPL-2.1-or-later`), `public-domain`, or `Attribution` (Commons' licence of that name,
     /// which has no SPDX ID). Null for a cover from the Cover Art Archive and for TMDB's poster
     /// or overview, which carry no licence: cover art is its label's, shown as a service shows an
     /// album's cover, and TMDB's values carry none either (`license_url` is null too).
@@ -360,7 +381,30 @@ fn known_credits<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<Credit>, 
 fn license_from_null<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(Option::<String>::deserialize(d)?.unwrap_or_default())
 }
+/// The licence of MusicBrainz's supplementary data (genres, ratings): its SPDX ID and text.
+pub const MUSICBRAINZ_SUPPLEMENTARY_LICENSE: (&str, &str) = (
+    "CC-BY-NC-SA-3.0",
+    "https://creativecommons.org/licenses/by-nc-sa/3.0/",
+);
 impl Credit {
+    /// The credit of an entity's genres or rating on MusicBrainz in `field` (`genre`, `rating`,
+    /// or a catalogue card's `labels`): MusicBrainz's contributors, under the licence of its
+    /// supplementary data, from the entity's page (`page`).
+    pub fn musicbrainz(field: CreditField, page: &str) -> Self {
+        let (license, license_url) = MUSICBRAINZ_SUPPLEMENTARY_LICENSE;
+        Self {
+            field,
+            provider: CreditProvider::MusicBrainz,
+            source_url: page.to_owned(),
+            author: Some("MusicBrainz contributors".to_owned()),
+            license: license.to_owned(),
+            license_url: Some(license_url.to_owned()),
+            lang: None,
+            excerpted: false,
+            modified: false,
+            subject: None,
+        }
+    }
     /// The credit within its bounds: every URL `https:` and at most 1,024 bytes, the author at
     /// most 256 bytes (cut at a character), the licence ID and language at most 64. `None` when
     /// a URL or ID is out of bounds, when a value of a provider without licences
@@ -838,17 +882,53 @@ impl ResourceMeta {
         serde_json::to_vec(self).is_ok_and(|v| v.len() <= DOCUMENT_CAP)
             && serde_json::to_string_pretty(self).is_ok_and(|v| v.len() <= DOCUMENT_CAP)
     }
-    /// Keeps the credits of the fields that hold a value, one per field, at most
-    /// [`CREDITS_CAP`].
+    /// The value of a credited field: the image, the description, the labels (joined with
+    /// "; "), or the `genre` or `rating` attribute.
+    pub fn credited_value(&self, field: CreditField) -> Option<String> {
+        match field {
+            CreditField::Image => self.image.clone(),
+            CreditField::Description => self.description.clone(),
+            CreditField::Labels => (!self.labels.is_empty()).then(|| self.labels.join("; ")),
+            CreditField::Genre => self.attributes.get("genre").cloned(),
+            CreditField::Rating => self.attributes.get("rating").cloned(),
+        }
+    }
+    /// Whether the document holds a value in a credited field ([`Self::credited_value`]); an
+    /// attribute or the labels only when not blank.
+    pub fn holds(&self, field: CreditField) -> bool {
+        match field {
+            CreditField::Image => self.image.is_some(),
+            CreditField::Description => self.description.is_some(),
+            _ => self
+                .credited_value(field)
+                .is_some_and(|v| !v.trim().is_empty()),
+        }
+    }
+    /// Takes a credited field's value out of the document (a rating with its vote count).
+    pub fn clear(&mut self, field: CreditField) {
+        match field {
+            CreditField::Image => self.image = None,
+            CreditField::Description => self.description = None,
+            CreditField::Labels => self.labels.clear(),
+            CreditField::Genre => {
+                self.attributes.remove("genre");
+            }
+            CreditField::Rating => {
+                self.attributes.remove("rating");
+                self.attributes.remove("rating_count");
+            }
+        }
+    }
+    /// Keeps the credits of the fields that hold a value ([`Self::holds`]), one per field, at
+    /// most [`CREDITS_CAP`].
     fn credited(&mut self) {
         let mut seen = vec![];
-        let (image, description) = (self.image.is_some(), self.description.is_some());
+        let held: Vec<CreditField> = CreditField::ALL
+            .into_iter()
+            .filter(|f| self.holds(*f))
+            .collect();
         self.credits.retain(|c| {
-            let present = match c.field {
-                CreditField::Image => image,
-                CreditField::Description => description,
-            };
-            present && !seen.contains(&c.field) && {
+            held.contains(&c.field) && !seen.contains(&c.field) && {
                 seen.push(c.field);
                 true
             }
@@ -880,6 +960,10 @@ impl ResourceMeta {
             took |= kept.keep_item(stored);
         }
         for field in std::mem::take(&mut kept.unread_enriched) {
+            if field == CreditField::Genre {
+                took |= kept.keep_filled_genre(stored);
+                continue;
+            }
             // A value an also-on source wrote from its facts (`also_on::Source::fill_card`) is
             // that source's: its facts keep it or not, never a reading that left the field unread.
             let Some(credit) = stored
@@ -892,6 +976,8 @@ impl ResourceMeta {
             let value = match field {
                 CreditField::Image => (&mut kept.image, &stored.image),
                 CreditField::Description => (&mut kept.description, &stored.description),
+                // Only an image or a description is enriched with a credit.
+                _ => continue,
             };
             let Some(stored_value) = value.1 else {
                 continue;
@@ -903,6 +989,8 @@ impl ResourceMeta {
         }
         kept.credits.sort_by_key(|c| c.field);
         while took && !kept.fits() && kept.shed() {}
+        // A shed fact (a rating) takes its credit along.
+        kept.credited();
         if kept.fits() || !took {
             *self = kept;
         } else {
@@ -914,6 +1002,24 @@ impl ResourceMeta {
             self.refresh_by = refresh_by;
             self.unread_enriched.clear();
             self.unread_item = false;
+        }
+    }
+    /// The `genre` fact a MusicBrainz page's stored card took from its entity's Wikidata item
+    /// (`music_enrichment`), for a reading that could not read the item: only where this reading
+    /// has no genre of its own (MusicBrainz's) and the stored genre was the item's (it has no
+    /// MusicBrainz credit), from a stored card of the same link. Whether it took it.
+    fn keep_filled_genre(&mut self, stored: &ResourceMeta) -> bool {
+        if self.holds(CreditField::Genre) || stored.source != self.source || stored.url != self.url
+        {
+            return false;
+        }
+        let musicbrainz = stored.credits.iter().any(|c| c.field == CreditField::Genre);
+        match stored.attributes.get("genre").filter(|_| !musicbrainz) {
+            Some(genre) => {
+                self.attributes.insert("genre".to_owned(), genre.clone());
+                true
+            }
+            None => false,
         }
     }
     /// What a Wikipedia article's stored card took from its Wikidata item and this reading,
@@ -1119,6 +1225,7 @@ mod tests {
             CreditProvider::Wikidata,
             CreditProvider::CoverArtArchive,
             CreditProvider::Tmdb,
+            CreditProvider::MusicBrainz,
         ] {
             assert_eq!(serde_json::to_value(p).unwrap(), p.name());
         }
@@ -1298,15 +1405,48 @@ mod tests {
         ))
         .unwrap();
         let mut later_field = serde_json::to_value(&known).unwrap();
-        later_field["field"] = "genre".into();
+        later_field["field"] = "lyrics".into();
         let mut later_provider = serde_json::to_value(&known).unwrap();
-        later_provider["provider"] = "musicbrainz".into();
+        later_provider["provider"] = "a_later_service".into();
         doc["credits"] = serde_json::json!([later_field, known, later_provider, {"field": 7}]);
         let read: ResourceMeta = serde_json::from_value(doc.clone()).unwrap();
         assert_eq!(read.credits, [known]);
         doc["credits"] = serde_json::Value::Null;
         let read: ResourceMeta = serde_json::from_value(doc).unwrap();
         assert!(read.credits.is_empty());
+    }
+    /// A genre filled from the entity's Wikidata item that a later reading could not read stays
+    /// from the stored card; a stored genre that was MusicBrainz's (credited to it) does not, and
+    /// a reading with a genre of its own keeps its own.
+    #[test]
+    fn an_unread_filled_genre_keeps_the_stored_one() {
+        let uri = "https://musicbrainz.org/artist/b5416a54-4941-4fcf-b2a0-7f98da6f9344";
+        let mut stored = ResourceMeta::new(uri, "musicbrainz", 60);
+        stored
+            .attributes
+            .insert("genre".into(), "rock; jazz".into());
+        let mut unread = ResourceMeta::new(uri, "musicbrainz", 60);
+        unread.unread_enriched = vec![CreditField::Genre];
+        let mut kept = unread.clone();
+        kept.keep_enriched(&stored);
+        assert_eq!(
+            kept.attributes.get("genre").map(String::as_str),
+            Some("rock; jazz")
+        );
+        let mut musicbrainz = stored.clone();
+        musicbrainz.credits = vec![Credit::musicbrainz(CreditField::Genre, uri)];
+        let mut kept = unread.clone();
+        kept.keep_enriched(&musicbrainz);
+        assert!(!kept.attributes.contains_key("genre"));
+        let mut own = unread.clone();
+        own.attributes.insert("genre".into(), "pop".into());
+        own.keep_enriched(&stored);
+        assert_eq!(own.attributes["genre"], "pop");
+        // Another link's stored card gives nothing.
+        let mut other = unread.clone();
+        other.url = "https://musicbrainz.org/artist/other".into();
+        other.keep_enriched(&stored);
+        assert!(!other.attributes.contains_key("genre"));
     }
     /// A credit is stored only with its field's value, once per field, within its bounds.
     #[test]
@@ -1560,10 +1700,7 @@ mod tests {
         assert!(serde_json::to_string_pretty(&past).unwrap().len() <= DOCUMENT_CAP);
         assert!(past.description.is_none() || past.image.is_none());
         for c in &past.credits {
-            match c.field {
-                CreditField::Image => assert!(past.image.is_some()),
-                CreditField::Description => assert!(past.description.is_some()),
-            }
+            assert!(past.holds(c.field), "{:?}", c.field);
         }
     }
     #[test]

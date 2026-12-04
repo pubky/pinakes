@@ -128,7 +128,7 @@
             "type": "integer"
           },
           "credits": {
-            "description": "Where `image` and `description` came from when Pinakes added them from another source\nthan the link itself (a MusicBrainz card's Wikipedia or Wikidata text, its Commons image,\nor an album's front cover from the Cover Art Archive; a Wikidata item's card's Commons\nimage; a film's or series' poster or overview from TMDB): one credit per such field, with\nits source page and, when it has them, its author and licence (a cover and TMDB's values\nhave neither: both are null), to show with the value (docs/api.md, Credits; a value\ncredited to `tmdb` also with TMDB's logo and notice, `/v1/info` `attributions`). At most\n4; `[]` when none. A field without a credit came from the link itself.",
+            "description": "Where `image` and `description` came from when Pinakes added them from another source\nthan the link itself (a MusicBrainz card's Wikipedia or Wikidata text, its Commons image,\nor an album's front cover from the Cover Art Archive; a Wikidata item's card's Commons\nimage; a film's or series' poster or overview from TMDB): one credit per such field, with\nits source page and, when it has them, its author and licence (a cover and TMDB's values\nhave neither: both are null), to show with the value (docs/api.md, Credits; a value\ncredited to `tmdb` also with TMDB's logo and notice, `/v1/info` `attributions`). Also\nMusicBrainz's credit of its genres and ratings where they show: a MusicBrainz catalogue\ncard's `labels`, and on a read a MusicBrainz page's `genre` and `rating` facts. At most\n5; `[]` when none. A field without a credit came from the link itself.",
             "items": {
               "$ref": "#/components/schemas/Credit"
             },
@@ -519,10 +519,10 @@
         "type": "object"
       },
       "Credit": {
-        "description": "Where one of the card's `image` or `description` came from when Pinakes added it from another\nsource than the link itself, and the licence it is used under (docs/api.md, Credits). Show it\nwith the value: the author, the licence (linked to `license_url`) and the source page.",
+        "description": "Where one of the card's `image` or `description` came from when Pinakes added it from another\nsource than the link itself, or MusicBrainz's genres or rating it shows (its `labels`, a\n`genre` or `rating` fact), and the licence it is used under (docs/api.md, Credits). Show it\nwith the value: the author, the licence (linked to `license_url`) and the source page.",
         "properties": {
           "author": {
-            "description": "Who made it, plain text of at most 256 bytes: \"Wikipedia contributors\" for an article, the\nfile's author for an image. Null for a public-domain or CC0 file that names none, for a\nWikidata description (CC0), for a cover from the Cover Art Archive and for TMDB's values.",
+            "description": "Who made it, plain text of at most 256 bytes: \"Wikipedia contributors\" for an article, the\nfile's author for an image, \"MusicBrainz contributors\" for MusicBrainz's genres and\nratings. Null for a public-domain or CC0 file that names none, for a\nWikidata description (CC0), for a cover from the Cover Art Archive and for TMDB's values.",
             "type": [
               "string",
               "null"
@@ -544,7 +544,7 @@
             ]
           },
           "license": {
-            "description": "An SPDX licence ID (`CC-BY-SA-4.0`, `CC-BY-2.0`, `CC0-1.0`, `GPL-3.0-only`,\n`LGPL-2.1-or-later`), `public-domain`, or `Attribution` (Commons' licence of that name,\nwhich has no SPDX ID). Null for a cover from the Cover Art Archive and for TMDB's poster\nor overview, which carry no licence: cover art is its label's, shown as a service shows an\nalbum's cover, and TMDB's values carry none either (`license_url` is null too).",
+            "description": "An SPDX licence ID (`CC-BY-SA-4.0`, `CC-BY-2.0`, `CC-BY-NC-SA-3.0`, `CC0-1.0`,\n`GPL-3.0-only`, `LGPL-2.1-or-later`), `public-domain`, or `Attribution` (Commons' licence of that name,\nwhich has no SPDX ID). Null for a cover from the Cover Art Archive and for TMDB's poster\nor overview, which carry no licence: cover art is its label's, shown as a service shows an\nalbum's cover, and TMDB's values carry none either (`license_url` is null too).",
             "type": [
               "string",
               "null"
@@ -565,7 +565,7 @@
             "$ref": "#/components/schemas/CreditProvider"
           },
           "source_url": {
-            "description": "The page the value came from: the Wikipedia article, the file's page on Commons, the\nitem's page on Wikidata, the cover art page of the release on MusicBrainz, or the title's\npage on TMDB. An `https:` URL of at most 1,024 bytes.",
+            "description": "The page the value came from: the Wikipedia article, the file's page on Commons, the\nitem's page on Wikidata, the cover art page of the release on MusicBrainz, the title's\npage on TMDB, or the entity's page on MusicBrainz. An `https:` URL of at most 1,024 bytes.",
             "type": "string"
           },
           "subject": {
@@ -586,10 +586,13 @@
         "type": "object"
       },
       "CreditField": {
-        "description": "The card field a credit is for.",
+        "description": "The card field a credit is for: the card's `image`, `description` or `labels`, or one of\nits `facts` (`genre`; `rating`, which covers `rating_count` too).",
         "enum": [
           "image",
-          "description"
+          "description",
+          "labels",
+          "genre",
+          "rating"
         ],
         "type": "string"
       },
@@ -600,7 +603,8 @@
           "wikimedia_commons",
           "wikidata",
           "cover_art_archive",
-          "tmdb"
+          "tmdb",
+          "musicbrainz"
         ],
         "type": "string"
       },

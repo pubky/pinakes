@@ -843,11 +843,20 @@ fn compact(base: &str, card: &Value) -> Value {
         }
         out.insert("description".into(), short.into());
     }
-    // The credits of the image and description shown; a shortened description is an excerpt.
+    // The credits of what it shows: the image, the description (a shortened one is an excerpt),
+    // the labels, and the facts a read shows beside them (MusicBrainz's genre and rating).
+    let shows = |field: &Value| match field.as_str() {
+        Some("image") => out.contains_key("image"),
+        Some("description") => out.contains_key("description"),
+        Some("labels") => out.contains_key("labels"),
+        Some(fact @ ("genre" | "rating")) => !card["facts"][fact].is_null(),
+        _ => false,
+    };
     let credits: Vec<Value> = card["credits"]
         .as_array()
         .into_iter()
         .flatten()
+        .filter(|c| shows(&c["field"]))
         .map(|c| {
             let mut c = c.clone();
             if shortened && c["field"] == "description" {
@@ -1195,6 +1204,34 @@ mod tests {
         credited["description"] = "short".into();
         let compact = super::compact("https://pinakes.example", &credited);
         assert_eq!(compact["credits"], json!([credit("description")]));
+    }
+
+    /// MusicBrainz's credits come along with what they credit: a catalogue card's labels' with
+    /// its labels, a fact's with the facts a read shows; a search row shows no facts and keeps
+    /// no fact's credit, and a card without labels no labels' credit.
+    #[test]
+    fn a_compact_card_keeps_the_credits_of_what_it_shows() {
+        let mb = |field: &str| {
+            json!({"field": field, "provider": "musicbrainz",
+                   "source_url": "https://musicbrainz.org/artist/x",
+                   "author": "MusicBrainz contributors", "license": "CC-BY-NC-SA-3.0",
+                   "license_url": "https://creativecommons.org/licenses/by-nc-sa/3.0/",
+                   "lang": null, "excerpted": false, "modified": false, "subject": null})
+        };
+        let id = "a".repeat(32);
+        let base = "https://pinakes.example";
+        let labelled = json!({"id": id, "labels": ["rock", "jazz"], "credits": [mb("labels")]});
+        assert_eq!(compact(base, &labelled)["credits"], json!([mb("labels")]));
+        let unlabelled = json!({"id": id, "labels": [], "credits": [mb("labels")]});
+        assert_eq!(compact(base, &unlabelled)["credits"], json!([]));
+        let read = json!({"id": id, "facts": {"genre": "rock", "rating": "4.5"},
+                          "credits": [mb("genre"), mb("rating")]});
+        assert_eq!(
+            compact(base, &read)["credits"],
+            json!([mb("genre"), mb("rating")])
+        );
+        let row = json!({"id": id, "credits": [mb("genre"), mb("rating")]});
+        assert_eq!(compact(base, &row)["credits"], json!([]));
     }
 
     #[test]
