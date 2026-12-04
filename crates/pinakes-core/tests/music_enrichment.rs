@@ -160,6 +160,8 @@ struct Mode {
     wikidata_delay_ms: u64,
     /// The Cover Art Archive answers this many milliseconds late.
     cover_art_delay_ms: u64,
+    /// MusicBrainz answers a read of a release group this many milliseconds late.
+    release_group_delay_ms: u64,
     /// Daft Punk's Commons file as Commons writes a file under `{{GPL}}`.
     daft_punk_gpl: GplFile,
     /// Miles Davis's answer lists no genres (its `genres` emptied), and his item (Q93341) read
@@ -172,6 +174,9 @@ struct Mode {
     /// Wikidata's answer to a read of several genres' items together is over the read's cap;
     /// one genre's alone is not.
     genre_items_over_cap: bool,
+    /// The read of the genres' items is refused by the egress's rules (class `policy`): asking
+    /// again would end the same way.
+    genre_items_refused: bool,
 }
 /// The genres Miles Davis's item (Q93341) names, with the English label and the class (P31) the
 /// fake answers for each, written in code (not recorded): two labels spelled with " music", as
@@ -438,6 +443,15 @@ impl Transport for Recorded {
         if host == "www.wikidata.org" && mode.wikidata_delay_ms > 0 {
             tokio::time::sleep(std::time::Duration::from_millis(mode.wikidata_delay_ms)).await;
         }
+        if host == "musicbrainz.org"
+            && path.starts_with("/ws/2/release-group/")
+            && mode.release_group_delay_ms > 0
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(
+                mode.release_group_delay_ms,
+            ))
+            .await;
+        }
         let (status, retry_after, body) = match (host.as_str(), path.as_str()) {
             // Controlled negative for these Wikidata/work tests. Positive recording-cover
             // responses are captured and exercised separately in musicbrainz_pages.rs.
@@ -548,6 +562,9 @@ impl Transport for Recorded {
                             .split('|')
                             .all(|id| GENRES.iter().any(|(q, _, _)| *q == id)) =>
                 {
+                    if mode.genre_items_refused {
+                        return Err(pinakes_core::resolver::ErrorClass("policy").into());
+                    }
                     if mode.genre_items_over_cap && query("ids").contains('|') {
                         return Err(pinakes_core::resolver::egress::BodyTooLarge {
                             cap: 8 * 1024 * 1024,
@@ -2216,13 +2233,81 @@ async fn music_link(
         id: String::new(),
         uri: uri.into(),
         status: "ok".into(),
-        type_name: Some("Person".into()),
+        type_name: Some(
+            if uri == SPOTIFY_KIND_OF_BLUE {
+                "MusicAlbum"
+            } else {
+                "Person"
+            }
+            .into(),
+        ),
         doc: None,
         keys: vec![],
         first_seen_at: None,
         candidates: vec![],
     };
     (MusicBrainzSource.lookup(&cx, &subject).await.unwrap(), t)
+}
+
+/// How long the step under test takes to answer in the genre timeout tests: never within the
+/// test. With the enrichment's budget at [`GENRE_BUDGET_MS`], the budget always runs out on that
+/// step, and the steps before it have seconds, however loaded the machine.
+const NEVER_MS: u64 = 3_600_000;
+/// The enrichment's budget in the genre timeout tests: far above what the steps that do answer
+/// take, far below [`NEVER_MS`].
+const GENRE_BUDGET_MS: u64 = 3000;
+
+/// A music link's genre read that runs out of time is counted for the service it was waiting
+/// on: MusicBrainz while it reads an album's release group, Wikidata once its reads began. One
+/// that asking again would end the same way (a read the egress's rules refuse) is counted by its
+/// class and brings no run back; the genres recorded before stay either way.
+#[tokio::test]
+async fn a_failed_genre_read_is_counted_for_its_step_and_a_lasting_one_is_not_retried() {
+    let mut quick = Config::default();
+    quick.web.music_enrichment_timeout_ms = GENRE_BUDGET_MS;
+    let keep = ["genre", "genre_credit"];
+    let slow_group = Mode {
+        release_group_delay_ms: NEVER_MS,
+        ..Default::default()
+    };
+    let ((found, t), errors) = pinakes_core::telemetry::service_errors_in(music_link(
+        slow_group,
+        SPOTIFY_KIND_OF_BLUE,
+        quick.clone(),
+    ))
+    .await;
+    assert!(t
+        .seen()
+        .iter()
+        .any(|u| u.contains("/ws/2/release-group/8e8a594f-2175-38c7-a871-abb68ec363e7")));
+    assert!(errors.contains(&("musicbrainz", "timeout")), "{errors:?}");
+    assert!(!errors.contains(&("wikidata", "timeout")), "{errors:?}");
+    assert_eq!(found.retry_after, Some(std::time::Duration::from_secs(900)));
+    assert_eq!(found.keep_facts, keep);
+    let slow_wikidata = Mode {
+        no_genres: true,
+        wikidata_delay_ms: NEVER_MS,
+        ..Default::default()
+    };
+    let (_, errors) =
+        pinakes_core::telemetry::service_errors_in(music_link(slow_wikidata, SPOTIFY_MILES, quick))
+            .await;
+    assert!(errors.contains(&("wikidata", "timeout")), "{errors:?}");
+    let refused = Mode {
+        no_genres: true,
+        genre_items_refused: true,
+        ..Default::default()
+    };
+    let ((found, _), errors) = pinakes_core::telemetry::service_errors_in(music_link(
+        refused,
+        SPOTIFY_MILES,
+        Config::default(),
+    ))
+    .await;
+    assert!(errors.contains(&("wikidata", "policy")), "{errors:?}");
+    assert_eq!(genre_of(&found), None);
+    assert_eq!(found.retry_after, None);
+    assert_eq!(found.keep_facts, keep);
 }
 fn genre_of(found: &pinakes_core::also_on::Found) -> Option<&str> {
     found
@@ -2297,16 +2382,16 @@ async fn a_slow_or_busy_genre_read_keeps_the_link_s_stored_genres(pool: PgPool) 
         format!("genre_credit {MILES}"),
     ];
     assert_eq!(facts().await, stored);
-    // MusicBrainz lists no genre now and Wikidata answers past the time.
+    // MusicBrainz lists no genre now and Wikidata never answers within the time.
     let mut quick = Config::default();
-    quick.web.music_enrichment_timeout_ms = 100;
+    quick.web.music_enrichment_timeout_ms = GENRE_BUDGET_MS;
     let slow = Mode {
         no_genres: true,
-        wikidata_delay_ms: 1000,
+        wikidata_delay_ms: NEVER_MS,
         ..Default::default()
     };
-    let timeouts = telemetry::also_on_service_errors("wikidata", "timeout");
-    let (found, _) = music_link(slow, SPOTIFY_MILES, quick).await;
+    let ((found, _), errors) =
+        telemetry::service_errors_in(music_link(slow, SPOTIFY_MILES, quick)).await;
     assert_eq!(genre_of(&found), None);
     assert!(found
         .keys
@@ -2314,7 +2399,7 @@ async fn a_slow_or_busy_genre_read_keeps_the_link_s_stored_genres(pool: PgPool) 
         .any(|k| k.key == format!("mb:artist:{MILES_MBID}")));
     assert_eq!(found.retry_after, Some(std::time::Duration::from_secs(900)));
     assert_eq!(found.keep_facts, ["genre", "genre_credit"]);
-    assert!(telemetry::also_on_service_errors("wikidata", "timeout") > timeouts);
+    assert!(errors.contains(&("wikidata", "timeout")), "{errors:?}");
     record(found).await;
     assert_eq!(facts().await, stored);
     let keys: Vec<String> = sqlx::query_scalar(
@@ -2333,14 +2418,17 @@ async fn a_slow_or_busy_genre_read_keeps_the_link_s_stored_genres(pool: PgPool) 
     assert_eq!(read["facts"]["genre"], "jazz; jazz fusion; modal jazz");
     assert_eq!(read["credits"], json!([musicbrainz_credit("genre", MILES)]));
     // A busy Wikidata: counted by its class, and the stored genres stay too.
-    let busy = telemetry::also_on_service_errors("wikidata", "wikidata_busy");
     let mode = Mode {
         no_genres: true,
         labels_busy: true,
         ..Default::default()
     };
-    let (found, _) = music_link(mode, SPOTIFY_MILES, Config::default()).await;
-    assert!(telemetry::also_on_service_errors("wikidata", "wikidata_busy") > busy);
+    let ((found, _), errors) =
+        telemetry::service_errors_in(music_link(mode, SPOTIFY_MILES, Config::default())).await;
+    assert!(
+        errors.contains(&("wikidata", "wikidata_busy")),
+        "{errors:?}"
+    );
     record(found).await;
     assert_eq!(facts().await, stored);
     // A run that answers in full replaces them: the item's genres, no credit fact.

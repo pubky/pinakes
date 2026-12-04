@@ -178,6 +178,7 @@ pub fn parse_gog_product(status: u16, raw: &[u8], product: u64) -> Result<Option
 /// This family in the lookups' table ([`super::FAMILIES`]).
 pub struct Lookups;
 impl super::Family for Lookups {
+    #[cfg(any(test, feature = "test-util"))]
     fn name(&self) -> &'static str {
         "games"
     }

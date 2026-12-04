@@ -584,6 +584,7 @@ impl super::Resolver for GeoResolver {
     fn name(&self) -> &'static str {
         "geo"
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn matches(&self, uri: &str) -> bool {
         uri.get(..4).is_some_and(|s| s.eq_ignore_ascii_case("geo:")) || location_link(uri).is_some()
     }

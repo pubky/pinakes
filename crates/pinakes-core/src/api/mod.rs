@@ -2254,6 +2254,7 @@ pub const NEAREST_CARDS: usize = 2;
 /// The most branches (a catalogue's type or host) one card read without text reads, each in its
 /// index's order ([`best_known_cards`]): more go in several reads.
 const CARD_BRANCHES: usize = 64;
+#[cfg(any(test, feature = "test-util"))]
 thread_local! {
     /// Tests: the plans of the card reads without text this thread ran, while recorded.
     static CARD_READ_PLANS: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
@@ -2308,11 +2309,13 @@ fn keep_page_plan(_: Value) {}
 /// Tests: record the plan (`EXPLAIN (ANALYZE, FORMAT JSON)`) of each card read without text this
 /// thread runs from now on, until [`card_read_plans`] takes them.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn record_card_read_plans() {
     CARD_READ_PLANS.with(|p| *p.borrow_mut() = Some(vec![]));
 }
 /// Tests: the plans recorded since [`record_card_read_plans`]; recording stops.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn card_read_plans() -> Vec<Value> {
     CARD_READ_PLANS.with(|p| p.borrow_mut().take().unwrap_or_default())
 }
@@ -2334,7 +2337,7 @@ enum Plan {
 }
 /// The rows the statement `build` writes reads, in a transaction of its own planned as `plan`
 /// says, never with parallel workers (they take longer to start than a bounded read takes); its
-/// plan recorded first while a test asks ([`record_card_read_plans`]).
+/// plan recorded first while a test asks (`record_card_read_plans`).
 async fn read_cards<T>(
     pool: &PgPool,
     plan: Plan,
@@ -2354,6 +2357,7 @@ where
     .execute(&mut *tx)
     .await
     .map_err(|e| card_read_error(e, deadline))?;
+    #[cfg(any(test, feature = "test-util"))]
     if CARD_READ_PLANS.with(|p| p.borrow().is_some()) {
         let mut sql = QueryBuilder::<Postgres>::new("EXPLAIN (ANALYZE, FORMAT JSON) ");
         build(&mut sql);
@@ -3715,8 +3719,9 @@ impl RankPrefix {
 const SCORED_FOR: Duration = Duration::from_secs(60);
 /// Whether `resource_score` holds about `most` rows or more: Postgres' row estimate (`reltuples`,
 /// kept by its statistics; none taken yet counts as none), read at most once a minute for every
-/// search. A failed read counts as none: the search reads as in a small catalogue, so the
-/// estimate never fails a search.
+/// search. A failed read keeps the last estimate read for another minute; with none read yet it
+/// counts as none and the search reads as in a small catalogue: the estimate never fails a
+/// search.
 async fn scored_at_least(state: &AppState, most: u64) -> bool {
     if most == 0 {
         return true;
@@ -3736,8 +3741,16 @@ async fn scored_at_least(state: &AppState, most: u64) -> bool {
                 estimate
             }
             Err(error) => {
-                tracing::warn!(error = %crate::resolver::log_error(&error), "resource_score's row estimate unread; this search reads as a small catalogue's");
-                0.0
+                tracing::warn!(error = %crate::resolver::log_error(&error), "resource_score's row estimate unread; the last one read stands, if any");
+                // The last estimate read by any search (one may have read it meanwhile).
+                let mut scored = state.scored.lock().expect("scored estimate");
+                match *scored {
+                    Some((_, estimate)) => {
+                        *scored = Some((std::time::Instant::now(), estimate));
+                        estimate
+                    }
+                    None => 0.0,
+                }
             }
         },
     };
@@ -7599,6 +7612,27 @@ pub async fn uncurate_group(
 mod tests {
     use super::state::{PreviewSlot, Previews};
     use super::*;
+
+    /// A read of `resource_score`'s row estimate that fails keeps the last estimate read, for
+    /// another minute; with none read yet it counts as none.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn a_failed_estimate_read_keeps_the_last_estimate(pool: PgPool) {
+        let state = AppState::new(pool.clone(), crate::config::Config::default()).unwrap();
+        let stale = std::time::Instant::now()
+            .checked_sub(2 * SCORED_FOR)
+            .expect("an instant two minutes back");
+        *state.scored.lock().unwrap() = Some((stale, 30_000.0));
+        pool.close().await;
+        assert!(
+            scored_at_least(&state, 20_000).await,
+            "the last estimate stands"
+        );
+        let (read_at, estimate) = state.scored.lock().unwrap().expect("kept");
+        assert_eq!(estimate, 30_000.0);
+        assert!(read_at > stale, "for another minute");
+        *state.scored.lock().unwrap() = None;
+        assert!(!scored_at_least(&state, 20_000).await, "none read: none");
+    }
 
     /// The other holders of a shared key ([`REPLACERS`]' `NOT EXISTS`) are read through the key
     /// index alone, in a custom plan and in the generic plan a prepared statement turns to after

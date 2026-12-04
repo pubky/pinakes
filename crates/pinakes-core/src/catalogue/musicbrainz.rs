@@ -218,17 +218,20 @@ impl MusicBrainz {
         self
     }
     /// Parse lines on this many threads (at least one).
+    #[cfg(any(test, feature = "test-util"))]
     pub fn threads(mut self, threads: usize) -> Self {
         self.threads = threads.max(1);
         self
     }
     /// Sort with this much memory, merging this many runs at once (tests make passes happen).
+    #[cfg(any(test, feature = "test-util"))]
     pub fn sorting(mut self, memory: usize, fan_in: usize) -> Self {
         self.sort_memory = memory.max(1);
         self.fan_in = fan_in.max(2);
         self
     }
     /// The first wait before a broken download is asked for again.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn retry_wait(mut self, wait: Duration) -> Self {
         self.retry_wait = wait;
         self.client = self.client.first_wait(wait);

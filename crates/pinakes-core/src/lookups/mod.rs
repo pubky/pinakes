@@ -26,6 +26,7 @@ pub mod wikidata;
 /// sources that run them (its `also_on` module). Listed once in [`FAMILIES`].
 pub trait Family: Send + Sync {
     /// Its module, its page in docs/sources and its fixture directory.
+    #[cfg(any(test, feature = "test-util"))]
     fn name(&self) -> &'static str;
     /// Its also-on sources, in the order they run (after the other also-on sources).
     fn sources(&self) -> Vec<std::sync::Arc<dyn crate::also_on::Source>>;

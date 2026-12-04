@@ -35,22 +35,24 @@ pub enum Book {
     },
 }
 
-/// An Open Library ID of one kind: `OL`, digits, then `M` (edition) or `W` (work).
+/// An Open Library ID of one kind: `OL`, digits, then `M` (edition), `W` (work) or `A` (author).
 fn ol_id(value: &str, kind: char) -> Option<String> {
     let digits = value.strip_prefix("OL")?.strip_suffix(kind)?;
     media::digits(digits).then(|| value.to_owned())
 }
 
 /// An item's one Open Library work or edition (P648, `wikidata::single`): a value that is no
-/// Open Library ID of a work or an edition (an author's) is left out first, and the same ID twice
-/// is one.
+/// Open Library ID is left out first, and the same ID twice is one. Open Library IDs of every kind
+/// count: an author's beside the work's is a tie and gives none, as a person's IMDb ID beside a
+/// film's does (`films::item_imdb`).
 fn open_library(item: &wikidata::Item) -> Option<Book> {
-    let books = item.id("P648").iter().filter_map(|id| {
+    let ids = item.id("P648").iter().filter_map(|id| {
         ol_id(id, 'W')
-            .map(Book::Work)
-            .or_else(|| ol_id(id, 'M').map(Book::Edition))
+            .map(|work| Some(Book::Work(work)))
+            .or_else(|| ol_id(id, 'M').map(|edition| Some(Book::Edition(edition))))
+            .or_else(|| ol_id(id, 'A').map(|_| None))
     });
-    wikidata::single(books, |_| true)
+    wikidata::single(ids, |_| true).flatten()
 }
 /// The one work an edition's item is an edition of (P629, `wikidata::single`: the same work
 /// twice is one).
@@ -796,7 +798,9 @@ mod tests {
         };
         let work = Some(Book::Work("OL468431W".into()));
         assert_eq!(open_library(&item(&["OL468431W", "x"], &[])), work);
-        assert_eq!(open_library(&item(&["OL468431W", "OL24A"], &[])), work);
+        // An author's ID beside the work's is another thing the item names: a tie, no book.
+        assert_eq!(open_library(&item(&["OL468431W", "OL24A"], &[])), None);
+        assert_eq!(open_library(&item(&["OL24A"], &[])), None);
         assert_eq!(open_library(&item(&["OL468431W", "OL468431W"], &[])), work);
         assert_eq!(open_library(&item(&["OL468431W", "OL1W"], &[])), None);
         assert_eq!(

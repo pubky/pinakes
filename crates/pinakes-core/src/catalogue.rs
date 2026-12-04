@@ -258,7 +258,7 @@ impl Default for OsmCatalogue {
         }
     }
 }
-/// OpenAlex: works cited more than `min_citations` times ([`CataloguesConfig::cited_enough`]).
+/// OpenAlex: works cited more than `min_citations` times ([`openalex::cited_enough`]).
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OpenAlexCatalogue {
@@ -327,10 +327,6 @@ impl CataloguesConfig {
     /// `pinakesd catalogue drop` deletes it with the catalogue.
     pub fn work_dir(&self, catalogue: Catalogue) -> std::path::PathBuf {
         std::path::Path::new(&self.dir).join(catalogue.name())
-    }
-    /// Whether an OpenAlex work cited this many times is imported: more than `min_citations`.
-    pub fn cited_enough(&self, citations: u64) -> bool {
-        citations > u64::from(self.openalex.min_citations)
     }
     /// What a full import of `catalogue` reads, as its configuration sets it: Wikidata's and
     /// MusicBrainz's `limit`, OpenStreetMap's `region`, OpenAlex's `min_citations` (an empty
@@ -1749,8 +1745,8 @@ mod tests {
         assert_eq!(Catalogue::Musicbrainz.max_update_lag(), 5 * day);
         assert_eq!(Catalogue::Podcastindex.max_update_lag(), 9 * day);
         assert_eq!(Catalogue::Openalex.max_update_lag(), 100 * day);
-        let config = CataloguesConfig::default();
-        assert!(!config.cited_enough(50) && config.cited_enough(51));
+        let min = u64::from(CataloguesConfig::default().openalex.min_citations);
+        assert!(!openalex::cited_enough(50, min) && openalex::cited_enough(51, min));
     }
 
     /// A small deterministic generator (xorshift), so the property tests below are the same on

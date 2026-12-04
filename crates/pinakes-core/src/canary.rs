@@ -11,6 +11,7 @@ use sqlx::PgPool;
 use std::time::Duration;
 
 /// Claim `manifest`'s canary when it is due and no worker holds it: its generation.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn claim(
     pool: &PgPool,
     manifest: &Manifest,

@@ -1,6 +1,6 @@
 //! The text index: every search unit's words, tags, type, source, place and time in an embedded
 //! Tantivy index, so a search with `q` reads its best candidates there instead of ranking every
-//! match in Postgres ([`SearchIndex::candidates`]). The index is derived data: Postgres stays the
+//! match in Postgres (`SearchIndex::candidates`). The index is derived data: Postgres stays the
 //! source of truth, the search loads the candidates from it and checks every filter again, and a
 //! missing or unreadable index is rebuilt from it.
 //!
@@ -655,7 +655,7 @@ struct Open {
     purges: AtomicU64,
     /// The merge after a removal under way, and the removals still owed one ([`Purges`]).
     purging: std::sync::Mutex<Purges>,
-    /// The thread waiting for the merge under way ([`SearchIndex::settle`]).
+    /// The thread waiting for the merge under way (`SearchIndex::settle`).
     merging: std::sync::Mutex<Option<std::thread::JoinHandle<()>>>,
     /// Searches that read the proposals (the text inside names, similar names), for tests.
     proposed: AtomicU64,
@@ -921,6 +921,7 @@ impl Turns {
         })
     }
     /// One turn for `client` now, whatever its share, kept until the guard is dropped (tests).
+    #[cfg(any(test, feature = "test-util"))]
     pub(crate) fn hold(self: &Arc<Self>, client: Option<std::net::IpAddr>) -> Option<Turn> {
         let mut state = self.state.lock().expect("turns");
         if state.free == 0 {
@@ -1019,6 +1020,7 @@ impl SearchIndex {
     }
     /// [`SearchIndex::in_memory`] reading the queue `batch` rows at a time (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn in_memory_with_batch(batch: i64) -> Arc<Self> {
         Arc::new(Self {
             batch,
@@ -1027,6 +1029,7 @@ impl SearchIndex {
     }
     /// [`SearchIndex::in_memory`] reading a catalogue again `part` cards per pass (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn in_memory_with_reread_part(part: i64) -> Arc<Self> {
         Arc::new(Self {
             reread_part: part,
@@ -1035,6 +1038,7 @@ impl SearchIndex {
     }
     /// How many merges removals caused (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn purges(&self) -> u64 {
         self.current()
             .map_or(0, |open| open.purges.load(Ordering::SeqCst))
@@ -1042,6 +1046,7 @@ impl SearchIndex {
     /// The IDs of the documents the index holds now (`catalogue:<id>` for a catalogue card), in
     /// order (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn documents(&self) -> Vec<String> {
         let Some(open) = self.current() else {
             return vec![];
@@ -1068,6 +1073,7 @@ impl SearchIndex {
     }
     /// How many searches counted the names holding every word (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn counted(&self) -> u64 {
         self.current()
             .map_or(0, |open| open.counted.load(Ordering::SeqCst))
@@ -1075,6 +1081,7 @@ impl SearchIndex {
     /// Merge every segment into one and wait for it (benchmarks: the largest segment a merge after a
     /// removal may have to rewrite).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn merge_all(&self) -> Result<()> {
         let Some(open) = self.current() else {
             return Ok(());
@@ -1092,12 +1099,14 @@ impl SearchIndex {
     }
     /// The number of segments the index reads (benchmarks).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn segments(&self) -> usize {
         self.current()
             .map_or(0, |open| open.reader.searcher().segment_readers().len())
     }
     /// Wait for the merge after a removal under way, if any ([`Open::purge`]; tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn settle(&self) {
         if let Some(open) = self.current() {
             let waiting = open.merging.lock().expect("merging").take();
@@ -1108,18 +1117,21 @@ impl SearchIndex {
     }
     /// How many re-reads of a catalogue began (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn rereads(&self) -> u64 {
         self.current()
             .map_or(0, |open| open.rereads.load(Ordering::SeqCst))
     }
     /// How many searches read the proposals (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn proposed(&self) -> u64 {
         self.current()
             .map_or(0, |open| open.proposed.load(Ordering::SeqCst))
     }
     /// [`SearchIndex::on_disk`] reading the queue `batch` rows at a time (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn on_disk_with_batch(dir: impl Into<PathBuf>, batch: i64) -> Arc<Self> {
         Arc::new(Self {
             batch,
@@ -1128,6 +1140,7 @@ impl SearchIndex {
     }
     /// [`SearchIndex::on_disk`] trying again `retry` after a failed open or build (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn on_disk_with_retry(dir: impl Into<PathBuf>, retry: Duration) -> Arc<Self> {
         Arc::new(Self {
             retry,
@@ -1167,6 +1180,7 @@ impl SearchIndex {
     /// Whether any segment of the index files, deleted documents included, still holds `word`
     /// in a name or description (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn holds_word(&self, word: &str) -> bool {
         let Some(open) = self.current() else {
             return false;
@@ -1186,10 +1200,12 @@ impl SearchIndex {
     }
     /// How many text searches the index answered (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn served(&self) -> u64 {
         self.served.load(Ordering::SeqCst)
     }
     /// Whether the index is open (on disk: opened or built by [`SearchIndex::run`]).
+    #[cfg(any(test, feature = "test-util"))]
     pub fn is_open(&self) -> bool {
         self.current().is_some()
     }
@@ -1691,6 +1707,7 @@ impl SearchIndex {
     /// The best units for a text search, at most `cap`, in the order [`TextOrder`] asks for,
     /// with every filter the index holds applied; `None` when the daemon's index is not open
     /// yet or the index leaves the text to Postgres (the search then reads Postgres alone).
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn candidates(
         &self,
         pool: &PgPool,
@@ -1702,7 +1719,7 @@ impl SearchIndex {
             .await?
             .candidates)
     }
-    /// [`SearchIndex::candidates`] for a search by `client` (its address), which shares the turns
+    /// `SearchIndex::candidates` for a search by `client` (its address), which shares the turns
     /// with the others ([`Turns`]): a search that gets no turn within its budget, or runs past
     /// it, answers like a busy index ([`Busy`]). A text the index leaves to Postgres (one
     /// character found inside names) keeps its turn while Postgres reads it ([`Found::turn`]).
@@ -1786,15 +1803,18 @@ impl SearchIndex {
     /// Take one turn of the text searches for `client` (its address, counted as [`share_key`]
     /// counts it) now, whatever its share, and keep it until the guard is dropped (tests).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn hold_turn_for(&self, client: std::net::IpAddr) -> Option<Turn> {
         self.hold(Some(share_key(client)))
     }
     /// Take one turn of the text searches now and keep it until the guard is dropped (tests: a busy
     /// index).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn hold_turn(&self) -> Option<Turn> {
         self.hold(None)
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn hold(&self, client: Option<std::net::IpAddr>) -> Option<Turn> {
         self.bounds().0.hold(client)
     }

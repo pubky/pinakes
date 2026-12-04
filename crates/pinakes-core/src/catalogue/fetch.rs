@@ -335,6 +335,7 @@ pub fn hold(url: &str, wait: Duration) {
 }
 /// Forget what `url`'s host asked (for tests: their loopback ports are handed out again, and no
 /// test may leave a hold behind for the next one).
+#[cfg(any(test, feature = "test-util"))]
 pub fn forget_hold(url: &str) {
     if let Some(host) = authority(url) {
         let mut hosts = NOT_BEFORE.lock().unwrap_or_else(|e| e.into_inner());
