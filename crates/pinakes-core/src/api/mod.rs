@@ -27,6 +27,7 @@ use sqlx::{PgPool, Postgres, QueryBuilder, Row};
 use std::{
     collections::{BTreeMap, HashMap},
     net::SocketAddr,
+    ops::ControlFlow,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -1884,26 +1885,42 @@ fn text_query(
         labels: false,
     })
 }
-/// `{unit}` has a reference that counts, in the author and reach scope.
+/// `{unit}` has a reference that counts, in the author and reach scope. With `per_row` (a page
+/// of a bounded set of resources) the test is a probe of each row's own references, by index
+/// ([`per_row_end`]).
 fn push_referenced(
     sql: &mut QueryBuilder<'_, Postgres>,
     unit: &str,
     q: &SearchQuery,
     reach: &Option<crate::nexus::ReachSet>,
+    per_row: bool,
 ) {
     sql.push(format!(
         " AND EXISTS (SELECT 1 FROM effective_reference f WHERE f.resource_id={unit}.id"
     ));
     scope(sql, q, reach);
-    sql.push(")");
+    sql.push(per_row_end(per_row));
 }
-/// `{unit}` carries the tags (any, or all with `match=all`), in the author and reach scope.
+/// The end of a test over `effective_reference` by row: with `per_row`, `OFFSET 0` keeps it a
+/// subplan, which reads each row's references through the view's branches by index. As a join
+/// (Postgres' plan for a plain `EXISTS`) the view's branches can only be read whole: every
+/// reference, for a page of a thousand resources as for one of every match.
+fn per_row_end(per_row: bool) -> &'static str {
+    if per_row {
+        " OFFSET 0)"
+    } else {
+        ")"
+    }
+}
+/// `{unit}` carries the tags (any, or all with `match=all`), in the author and reach scope; with
+/// `per_row`, probed per row ([`per_row_end`]).
 fn push_tags(
     sql: &mut QueryBuilder<'_, Postgres>,
     unit: &str,
     q: &SearchQuery,
     reach: &Option<crate::nexus::ReachSet>,
     tags: &[String],
+    per_row: bool,
 ) {
     if tags.is_empty() {
         return;
@@ -1915,7 +1932,7 @@ fn push_tags(
             ))
             .push_bind(tag.clone());
             scope(sql, q, reach);
-            sql.push(")");
+            sql.push(per_row_end(per_row));
         }
     } else {
         sql.push(format!(
@@ -1924,13 +1941,14 @@ fn push_tags(
         .push_bind(tags.to_vec())
         .push(")");
         scope(sql, q, reach);
-        sql.push(")");
+        sql.push(per_row_end(per_row));
     }
 }
 /// [`push_tags`], where the labels a card built from a catalogue card of `labelled` shows count as
 /// its tags too (none: exactly [`push_tags`]). Each condition is one set of IDs, so Postgres reads it
 /// as it reads people's tags alone: the links tagged so (in scope), and the few built from a card
-/// with such a label (`resource_catalogue_card_idx`).
+/// with such a label (`resource_catalogue_card_idx`). With `per_row`, each row is probed instead:
+/// its own tags ([`per_row_end`]), then whether it is built from such a card.
 fn push_tags_or_labels(
     sql: &mut QueryBuilder<'_, Postgres>,
     unit: &str,
@@ -1938,15 +1956,33 @@ fn push_tags_or_labels(
     reach: &Option<crate::nexus::ReachSet>,
     tags: &[String],
     labelled: &[String],
+    per_row: bool,
 ) {
     if tags.is_empty() {
         return;
     }
     if labelled.is_empty() {
-        push_tags(sql, unit, q, reach, tags);
+        push_tags(sql, unit, q, reach, tags, per_row);
         return;
     }
+    let probe = |sql: &mut QueryBuilder<'_, Postgres>, value: Vec<String>, any: bool| {
+        sql.push(format!(
+            " AND (EXISTS (SELECT 1 FROM effective_reference f WHERE f.resource_id={unit}.id AND f.label=ANY("
+        ))
+        .push_bind(value.clone())
+        .push(")");
+        scope(sql, q, reach);
+        sql.push(format!(" OFFSET 0) OR EXISTS (SELECT 1 FROM resource x WHERE x.id={unit}.id AND x.catalogue_card IS NOT NULL AND x.doc->'catalogue'->>'catalogue'=ANY("))
+            .push_bind(labelled.to_vec())
+            .push(") AND x.doc->'labels'")
+            .push(if any { " ?| " } else { " ?& " })
+            .push_bind(value)
+            .push("::text[]))");
+    };
     let one = |sql: &mut QueryBuilder<'_, Postgres>, value: Vec<String>, any: bool| {
+        if per_row {
+            return probe(sql, value, any);
+        }
         sql.push(format!(
             " AND {unit}.id IN (SELECT f.resource_id FROM effective_reference f WHERE f.label=ANY("
         ))
@@ -2222,6 +2258,53 @@ thread_local! {
     /// Tests: the plans of the card reads without text this thread ran, while recorded.
     static CARD_READ_PLANS: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
 }
+#[cfg(any(test, feature = "test-util"))]
+thread_local! {
+    /// Tests: the plans of the search pages' statements this thread ran, while recorded.
+    static PAGE_PLANS: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
+}
+/// Tests: record the plan (`EXPLAIN (ANALYZE, FORMAT JSON)`) of each search page's statement this
+/// thread runs from now on (a page whose prefix missed runs more than one), until [`page_plans`]
+/// takes them.
+#[cfg(any(test, feature = "test-util"))]
+pub fn record_page_plans() {
+    PAGE_PLANS.with(|p| *p.borrow_mut() = Some(vec![]));
+}
+/// Tests: the plans recorded since [`record_page_plans`]; recording stops.
+#[cfg(any(test, feature = "test-util"))]
+pub fn page_plans() -> Vec<Value> {
+    PAGE_PLANS.with(|p| p.borrow_mut().take().unwrap_or_default())
+}
+/// The plan a test records of the page's statement (`record_page_plans`): the statement after
+/// `EXPLAIN`, while recorded.
+#[cfg(any(test, feature = "test-util"))]
+fn page_plan_statement(
+    page: &SearchPage<'_>,
+    prefix: Option<&RankPrefix>,
+) -> Result<Option<QueryBuilder<'static, Postgres>>, ApiError> {
+    PAGE_PLANS
+        .with(|p| p.borrow().is_some())
+        .then(|| page_statement_after(page, prefix, "EXPLAIN (ANALYZE, FORMAT JSON) "))
+        .transpose()
+}
+#[cfg(not(any(test, feature = "test-util")))]
+fn page_plan_statement(
+    _: &SearchPage<'_>,
+    _: Option<&RankPrefix>,
+) -> Result<Option<QueryBuilder<'static, Postgres>>, ApiError> {
+    Ok(None)
+}
+/// Keeps `plan` for a test that records the pages' plans.
+#[cfg(any(test, feature = "test-util"))]
+fn keep_page_plan(plan: Value) {
+    PAGE_PLANS.with(|p| {
+        if let Some(plans) = p.borrow_mut().as_mut() {
+            plans.push(plan);
+        }
+    });
+}
+#[cfg(not(any(test, feature = "test-util")))]
+fn keep_page_plan(_: Value) {}
 /// Tests: record the plan (`EXPLAIN (ANALYZE, FORMAT JSON)`) of each card read without text this
 /// thread runs from now on, until [`card_read_plans`] takes them.
 #[doc(hidden)]
@@ -3531,7 +3614,8 @@ enum PrefixOrder {
 /// (`score · 2^(-(at - updated_at)/30 d)` = `2^(key - at/30 d)`), for scores updated before it.
 const RANK_KEY: &str = "(ln(score)/ln(2.0::float8)+extract(epoch FROM (updated_at-'1970-01-01 00:00:00+00'::timestamptz))/2592000.0)";
 /// Whether `q` asks for every unit in its order: no text, filter, related seed, boost or
-/// grouping (a page of these may read a prefix, [`rank_prefix`]). `closed` and `referenced` let
+/// grouping. A page ranked alone that does not reads a larger prefix after its first missed
+/// ([`prefix_order`]). `closed` and `referenced` let
 /// in more rows or leave out only catalogue cards, which no prefix holds; `viewer`, `match`
 /// and `window` act only with a filter or an order that has none. Every field is named, so a
 /// new one is decided here.
@@ -3599,6 +3683,8 @@ struct RankPrefix {
     ids: Vec<String>,
     /// Every resource left out ranks below this.
     bound: f64,
+    /// It holds every score below the cursor: a larger prefix would hold the same.
+    whole: bool,
 }
 impl RankPrefix {
     /// Whether the page read from the prefix is the page: a row past the page (there are more)
@@ -3610,6 +3696,52 @@ impl RankPrefix {
                 .as_f64()
                 .is_some_and(|rank| rank > self.bound + self.bound.abs() * 1e-9))
     }
+    /// Whether a prefix `ratio` times this one's size could hold the page: its referenced rows
+    /// (the matches among this prefix's resources; a catalogue card, `fame` set, is in no
+    /// prefix), as many again in each further share of the larger prefix, are a page and the row
+    /// past it.
+    fn could_fill(
+        &self,
+        row: &sqlx::postgres::PgRow,
+        limit: usize,
+        ratio: f64,
+    ) -> Result<bool, ApiError> {
+        let items: Vec<Value> = serde_json::from_value(row.try_get("items")?)?;
+        let referenced = items.iter().filter(|item| item["fame"].is_null()).count();
+        Ok(referenced as f64 * ratio >= (limit + 1) as f64)
+    }
+}
+/// How long one read of `resource_score`'s row estimate stands for every search.
+const SCORED_FOR: Duration = Duration::from_secs(60);
+/// Whether `resource_score` holds about `most` rows or more: Postgres' row estimate (`reltuples`,
+/// kept by its statistics; none taken yet counts as none), read at most once a minute for every
+/// search. A failed read counts as none: the search reads as in a small catalogue, so the
+/// estimate never fails a search.
+async fn scored_at_least(state: &AppState, most: u64) -> bool {
+    if most == 0 {
+        return true;
+    }
+    let kept = *state.scored.lock().expect("scored estimate");
+    let estimate = match kept {
+        Some((read_at, estimate)) if read_at.elapsed() < SCORED_FOR => estimate,
+        _ => match sqlx::query_scalar::<_, f64>(
+            "SELECT coalesce((SELECT reltuples::float8 FROM pg_class WHERE oid='resource_score'::regclass),0)",
+        )
+        .fetch_one(&state.pool)
+        .await
+        {
+            Ok(estimate) => {
+                *state.scored.lock().expect("scored estimate") =
+                    Some((std::time::Instant::now(), estimate));
+                estimate
+            }
+            Err(error) => {
+                tracing::warn!(error = %crate::resolver::log_error(&error), "resource_score's row estimate unread; this search reads as a small catalogue's");
+                0.0
+            }
+        },
+    };
+    estimate >= most as f64
 }
 /// The statements of a prefix in `order` ([`rank_prefix`]), each read through its index
 /// (`resource_score_rank_idx`, `resource_score_newest_idx`; a test holds them to it): the best
@@ -3645,7 +3777,8 @@ fn prefix_statements(order: PrefixOrder) -> [String; 3] {
 /// The `size` resources best ranked in `order` below a page's cursor (its last rank), every
 /// resource tied with the last of them, and `late` (the scores updated after the page's instant
 /// `at`, which rank as undecayed); `None` when the cursor is past every score, or those with the
-/// ties are more than `most` (`limits.search_prefix_rows` and `limits.search_prefix_ties`).
+/// ties are more than `most` (`limits.search_prefix_rows`, or `limits.search_prefix_filtered_rows`
+/// for a filtered page's larger one, and `limits.search_prefix_ties`).
 /// Read in the page's own snapshot (`conn`).
 async fn rank_prefix(
     conn: &mut sqlx::PgConnection,
@@ -3677,7 +3810,11 @@ async fn rank_prefix(
     let Some((_, last)) = top.last().filter(|_| top.len() as i64 == size) else {
         // Every score below the cursor is in: a resource left out has none (rank 0).
         ids.extend(top.into_iter().map(|(id, _)| id));
-        return Ok(Some(RankPrefix { ids, bound: 0.0 }));
+        return Ok(Some(RankPrefix {
+            ids,
+            bound: 0.0,
+            whole: true,
+        }));
     };
     // The last one's ties, so the resources left out rank strictly lower. A newest reference read
     // back as seconds may lose its last microsecond: its edge is taken 10 µs early (more ties in,
@@ -3703,6 +3840,7 @@ async fn rank_prefix(
     Ok(Some(RankPrefix {
         ids,
         bound: next.map_or(0.0, |next| rank_at(next, at_key)),
+        whole: next.is_none(),
     }))
 }
 #[utoipa::path(get,tag="Search",path="/v1/search",params(SearchQuery),responses((status=200,body=SearchResponse,description="A page of cards"),(status=304,description="ETag unchanged"),(status=400,description="Invalid or unavailable filter"),(status=501,description="wot_2 asked of an instance whose Nexus serves no reach set"),(status=502,description="Nexus reach unavailable"),(status=503,description="Search is busy: the text index had no turn for a text search, the search ran past its time (`limits.search_index_budget_ms`), or its client runs its share of turns already; or a facet, trending or related search found none of its turns (`limits.search_heavy_searches`) within `limits.search_heavy_wait_ms`; or a search Postgres reads whole outside a text turn found none of `limits.search_plain_reads` within it, or its read ran past the statement timeout",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))))]
@@ -3721,6 +3859,58 @@ pub async fn search(
         Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
         Err(_) => Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "stopping".into())),
     }
+}
+/// A search stage's value, or the answer the search gives at once (a busy search's 503).
+type Stage<T> = Result<ControlFlow<Response, T>, ApiError>;
+/// Each reach set's revision (`reach`, then `boost`): the hash of its authors, and whether Nexus
+/// truncated it.
+type ReachRevisions = (Option<(String, bool)>, Option<(String, bool)>);
+/// What a search's stages before its page read: the request, its filters, its instant, the
+/// catalogues that are on and its client.
+struct SearchInputs<'a> {
+    state: &'a AppState,
+    q: &'a SearchQuery,
+    tags: &'a Vec<String>,
+    spatial: &'a crate::spatial::Filters,
+    at: DateTime<Utc>,
+    sort: Option<&'a str>,
+    catalogues: &'a Vec<String>,
+    client: Option<std::net::IpAddr>,
+}
+/// What a search page's statement and answer are built from: the request and its filters, and
+/// what the stages before the page read.
+struct SearchPage<'a> {
+    config: &'a Config,
+    q: &'a SearchQuery,
+    tags: &'a Vec<String>,
+    key: &'a Option<KeyFilter>,
+    spatial: &'a crate::spatial::Filters,
+    reach: &'a Option<crate::nexus::ReachSet>,
+    boost: &'a Option<crate::nexus::ReachSet>,
+    /// The page's instant (the cursor's on a later page).
+    at: DateTime<Utc>,
+    cursor: &'a Option<PageCursor>,
+    sort: Option<&'a str>,
+    trending: bool,
+    /// The `related` resource's root.
+    related: &'a Option<String>,
+    /// The start of a related search's window.
+    since: Option<DateTime<Utc>>,
+    /// The text index's candidates.
+    candidates: &'a Option<crate::search_index::Candidates>,
+    card_units: &'a CardUnits,
+    /// The catalogues that are on.
+    catalogues: &'a Vec<String>,
+    /// The catalogues whose cards' labels count as tags.
+    labelled: &'a Vec<String>,
+    /// Catalogue cards are listed beside the referenced units.
+    with_cards: bool,
+    /// Some resource is built from a catalogue card.
+    backed: bool,
+    asked: FacetsAsked,
+    /// The catalogue is large enough (`limits.search_prefix_filtered_from`) that a bounded page
+    /// reads its rows by their resources' IDs ([`bounded_resources`]).
+    by_id: bool,
 }
 /// [`search`] itself, run in its own task.
 async fn search_in_turn(
@@ -3753,49 +3943,8 @@ async fn search_in_turn(
             "wot_2 is not supported: the Nexus this instance reads serves no reach set".into(),
         ));
     }
-    // The `reach` filter's set and the `boost` set, each read from Nexus (cached per viewer),
-    // under one deadline: two reads take no longer than one may.
-    let reach_deadline = state.nexus.reach_deadline();
-    let mut sets = vec![];
-    for kind in [&q.reach, &q.boost] {
-        sets.push(match (&q.viewer, kind) {
-            (Some(viewer), Some(kind)) => {
-                let set = state.nexus.reach_by(viewer, kind, reach_deadline).await;
-                Some(set.map_err(|e| {
-                    tracing::warn!(error=%crate::resolver::log_error(&e),"reach unavailable");
-                    ApiError(StatusCode::BAD_GATEWAY, "Nexus reach unavailable".into())
-                })?)
-            }
-            _ => None,
-        });
-    }
-    let boost = sets.pop().flatten();
-    let reach = sets.pop().flatten();
-    let mut fingerprint = q.clone();
-    fingerprint.cursor = None;
-    fingerprint.limit = None;
-    // Facets count the filtered set and never change the rows, so a later page may ask for
-    // other facets or none.
-    fingerprint.facet = None;
-    // The ranking itself, so a cursor never pages another order (`q` alone ranks by relevance).
-    fingerprint.sort = effective_sort(&q).map(str::to_owned);
-    let revision_of = |set: &Option<crate::nexus::ReachSet>| {
-        set.as_ref().map(|r| {
-            let mut authors = r.authors.clone();
-            authors.sort();
-            authors.dedup();
-            (
-                blake3::hash(authors.join("\n").as_bytes())
-                    .to_hex()
-                    .to_string(),
-                r.truncated,
-            )
-        })
-    };
-    let reach_revision = (revision_of(&reach), revision_of(&boost));
-    let filter = blake3::hash(&serde_json::to_vec(&(&fingerprint, &reach_revision))?)
-        .to_hex()
-        .to_string();
+    let (reach, boost) = reach_sets(&state, &q).await?;
+    let (filter, reach_revision) = search_filter(&q, &reach, &boost)?;
     if let Some(c) = &cursor {
         if c.filter != filter
             || !c.score.is_finite()
@@ -3846,19 +3995,7 @@ async fn search_in_turn(
         ),
         None => None,
     };
-    // A text search without a social filter, an exact identifier or a filter on a job posting's
-    // or recipe's own facts (`remote`, `ingredient`) reads its best candidates
-    // from the text index (`search_index`); the rest, and every search while the daemon's index
-    // is not open yet, read Postgres alone.
-    let text_route = query_text(&q).filter(|_| {
-        q.reach.is_none()
-            && q.author.is_none()
-            && related.is_none()
-            && q.in_collection.is_none()
-            && key.is_none()
-            && q.remote.is_none()
-            && q.ingredient.is_none()
-    });
+    let text_route = text_route(&q, &related, &key);
     // Catalogue cards nobody referenced, of the catalogues that are on: listed unless the search
     // asks for what only referenced links have (a social filter, an identifier, a venue, a
     // category, a time, a job posting's or a recipe's facts, references in time).
@@ -3870,6 +4007,16 @@ async fn search_in_turn(
         .map(str::to_owned)
         .collect();
     let cards_allowed = !catalogues.is_empty() && catalogue_cards_allowed(&q, sort);
+    let inputs = SearchInputs {
+        state: &state,
+        q: &q,
+        tags: &tags,
+        spatial: &spatial,
+        at,
+        sort,
+        catalogues: &catalogues,
+        client: client_ip,
+    };
     if heavy && text_route.is_some_and(|t| t.trim().chars().count() == 1) {
         // It read nothing yet: a busy answer gives its heavy units back.
         match take_turn(
@@ -3892,49 +4039,15 @@ async fn search_in_turn(
     // The end of that turn's budget: the Postgres read it holds the turn for stops there.
     let mut postgres_deadline: Option<std::time::Instant> = None;
     let candidates = match text_route {
-        Some(text) => {
-            let mut query = text_query(&q, text, &tags, &spatial, at, sort)?;
-            if cards_allowed {
-                query.catalogues = catalogues.clone();
-                query.labels = true;
+        Some(text) => match index_candidates(&inputs, text, trending, cards_allowed).await? {
+            ControlFlow::Break(answer) => return Ok(answer),
+            // A text the index leaves to Postgres keeps its turn while Postgres reads it.
+            ControlFlow::Continue(found) => {
+                _postgres_turn = found.turn;
+                postgres_deadline = found.deadline;
+                found.candidates
             }
-            // A trending page ranks by the references inside its window, which only Postgres
-            // counts: it is given more candidates (those referenced last inside the window) and
-            // ranks them.
-            let cap = if trending {
-                (state.config.search.text_candidates * TRENDING_CANDIDATES).min(TRENDING_MOST)
-            } else {
-                state.config.search.text_candidates
-            };
-            let client = client.map(|axum::Extension(ClientAddr(ip))| ip);
-            match state
-                .search_index
-                .candidates_for(&state.pool, query, cap, client)
-                .await
-            {
-                // A text the index leaves to Postgres keeps its turn while Postgres reads it.
-                Ok(found) => {
-                    _postgres_turn = found.turn;
-                    postgres_deadline = found.deadline;
-                    found.candidates
-                }
-                // Every turn was taken for the search's whole budget, it ran past it, or its client
-                // runs its share of turns already: a 503, not a read of Postgres, which the same load
-                // would hold up next. Asked again a second later, a turn is likely free.
-                Err(error) if error.is::<crate::search_index::Busy>() => {
-                    // No turn: the index read nothing (unlike a search past its budget).
-                    return Ok(if error.is::<crate::search_index::NoTurn>() {
-                        not_run(text_search_busy())
-                    } else {
-                        text_search_busy()
-                    });
-                }
-                Err(error) => {
-                    tracing::warn!(error=%crate::resolver::log_error(&error),"text index unavailable; this search reads Postgres");
-                    None
-                }
-            }
-        }
+        },
         None => None,
     };
     // The other heavy searches take their heavy turn here, after the index stage.
@@ -3959,90 +4072,28 @@ async fn search_in_turn(
             }
         }
     }
-    // The catalogue cards among the candidates, or without text the best known of those the
-    // filters let in, read as units (`CardUnit`).
-    let card_units: CardUnits = match (&candidates, cards_allowed) {
-        (Some(found), true) => {
-            let found: Vec<&crate::search_index::Candidate> =
-                found.units.iter().filter(|c| c.card.is_some()).collect();
-            card_units(&state.pool, &catalogues, &found).await?
-        }
-        // Without text: under a turn of the text searches (their share per client and their
-        // budget), each read stopping with that budget.
-        (None, true) if query_text(&q).is_none() && related.is_none() => {
-            let client = client.map(|axum::Extension(ClientAddr(ip))| ip);
-            let Ok((turn, deadline)) = state.search_index.card_read_turn(client).await else {
-                // No turn: nothing read.
-                return Ok(not_run(text_search_busy()));
-            };
-            _postgres_turn = Some(turn);
-            postgres_deadline = Some(deadline);
-            let read = best_known_cards(
-                &state.pool,
-                &q,
-                &tags,
-                &spatial,
-                &catalogues,
-                sort,
-                state.config.search.text_candidates,
-                None,
-                postgres_deadline,
-            );
-            match within_turn(postgres_deadline, read).await {
-                Some(Err(error)) if is_card_read_busy(&error) => return Ok(text_search_busy()),
-                Some(units) => units?,
-                None => return Ok(text_search_busy()),
-            }
-        }
-        // One character found inside names, which the text index leaves to Postgres: the best
-        // known cards that hold it.
-        (None, true)
-            if _postgres_turn.is_some()
-                && related.is_none()
-                && query_text(&q).is_some_and(|t| t.trim().chars().count() == 1) =>
-        {
-            let read = best_known_cards(
-                &state.pool,
-                &q,
-                &tags,
-                &spatial,
-                &catalogues,
-                sort,
-                state.config.search.text_candidates,
-                query_text(&q),
-                postgres_deadline,
-            );
-            match within_turn(postgres_deadline, read).await {
-                Some(Err(error)) if is_card_read_busy(&error) => return Ok(text_search_busy()),
-                Some(units) => units?,
-                None => return Ok(text_search_busy()),
-            }
-        }
-        _ => CardUnits::default(),
+    let card_units = match read_card_units(
+        &inputs,
+        &candidates,
+        &related,
+        cards_allowed,
+        &mut _postgres_turn,
+        &mut postgres_deadline,
+    )
+    .await?
+    {
+        ControlFlow::Break(answer) => return Ok(answer),
+        ControlFlow::Continue(units) => units,
     };
     // Cards built from a catalogue card are listed with the labels they show, which count as tags
     // as a card's do (with cards listed, in the referenced branch beside them; else in the plain
     // read, `backed`).
-    let backed = cards_allowed && card_units.units.is_empty() && {
-        let read = async {
-            let mut tx = begin_read(&state.pool, postgres_deadline).await?;
-            let backed = sqlx::query_scalar::<_, bool>(
-                "SELECT EXISTS(SELECT 1 FROM resource WHERE catalogue_card IS NOT NULL)",
-            )
-            .fetch_one(&mut *tx)
-            .await
-            .map_err(|e| card_read_error(e, postgres_deadline))?;
-            tx.commit()
-                .await
-                .map_err(|e| card_read_error(e, postgres_deadline))?;
-            Ok::<bool, ApiError>(backed)
+    let backed = cards_allowed
+        && card_units.units.is_empty()
+        && match catalogue_backed(&state.pool, postgres_deadline).await? {
+            ControlFlow::Break(answer) => return Ok(answer),
+            ControlFlow::Continue(backed) => backed,
         };
-        match within_turn(postgres_deadline, read).await {
-            Some(Err(error)) if is_card_read_busy(&error) => return Ok(text_search_busy()),
-            Some(backed) => backed?,
-            None => return Ok(text_search_busy()),
-        }
-    };
     let with_cards = !card_units.units.is_empty();
     let labelled: Vec<String> = crate::catalogue::join::joinable(&state.config.catalogues)
         .into_iter()
@@ -4050,83 +4101,81 @@ async fn search_in_turn(
         .collect();
 
     let asked = facets_asked(q.facet.as_deref())?;
-    // A page by activity or by newest reference with no filter (no text, facet or other ranking)
-    // reads the `limits.search_prefix_rows` (1,000) resources best ranked by `resource_score`'s
-    // indexes first (`rank_prefix`):
-    // the page stands when its last row outranks every resource left out, else the whole
-    // statement runs. So such a page reads about its own rows, not the catalogue. A filtered page
-    // reads every match at once: a prefix would hold too few of its matches, the more often the
-    // narrower the filter, and a miss costs the prefix's page and the whole read.
-    let prefix_order = if candidates.is_none() && lists_everything(&q) && !asked.any() {
-        match sort {
-            None | Some("relevance") | Some("activity") => Some(PrefixOrder::Activity),
-            Some("recent") => Some(PrefixOrder::Recent),
-            _ => None,
-        }
-    } else {
-        None
-    };
-    // The prefix reads and the page share one snapshot: a score written between them would be
-    // in neither the prefix nor the page's revision. Under a text turn they stop with its budget
-    // as the page does.
     let mut snapshot = None;
     let mut prefix = None;
-    if let Some(order) = prefix_order {
-        let late_most = state.config.search.prefix_late as i64;
-        let mut tx = state.pool.begin().await?;
-        sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
-            .execute(&mut *tx)
-            .await?;
-        let read = async {
-            keep_to_deadline(&mut tx, postgres_deadline).await?;
-            let late: Vec<String> = sqlx::query_scalar(
-                "SELECT resource_id FROM resource_score WHERE updated_at>$1 LIMIT $2",
-            )
-            .bind(at)
-            .bind(late_most + 1)
-            .fetch_all(&mut *tx)
-            .await
-            .map_err(|e| page_read_error(e, postgres_deadline))?;
-            // An old cursor, or a reset that wrote every score anew: the page reads every match.
-            if late.len() as i64 > late_most {
-                return Ok(None);
+    // A filtered page whose prefix missed reads a larger one (`limits.search_prefix_filtered_rows`,
+    // when it is larger and within `limits.search_prefix_ties`) once, before it reads every match:
+    // a narrow filter holds few of a prefix's resources.
+    // From a catalogue of `limits.search_prefix_filtered_from` scored resources on, a filtered page
+    // reads prefixes too, and a page of a prefix's or the text index's resources reads them by ID:
+    // below it the whole read (one hash of every reference and occurrence) costs less than reading
+    // a thousand resources one by one, and a narrow filter would pay for its prefixes and the whole
+    // read.
+    let by_id = (candidates.is_some() || prefix_order(&q, sort, None, asked).is_some())
+        && scored_at_least(&state, state.config.search.prefix_filtered_from).await;
+    let prefix_plan = prefix_order(&q, sort, candidates.as_ref(), asked)
+        .filter(|(_, filtered)| !filtered || by_id);
+    let mut larger = prefix_plan
+        .filter(|(_, filtered)| *filtered)
+        .map(|(order, _)| order)
+        .filter(|_| {
+            let search = &state.config.search;
+            search.prefix_rows < search.prefix_filtered_rows
+                && search.prefix_filtered_rows <= search.prefix_ties
+        });
+    if let Some((order, _)) = prefix_plan {
+        match read_prefix(
+            &state,
+            order,
+            state.config.search.prefix_rows,
+            at,
+            cursor.as_ref().map(|c| c.score),
+            postgres_deadline,
+        )
+        .await?
+        {
+            ControlFlow::Break(answer) => return Ok(answer),
+            ControlFlow::Continue(Some((tx, read))) => {
+                snapshot = Some(tx);
+                prefix = Some(read);
             }
-            rank_prefix(
-                &mut tx,
-                order,
-                (
-                    state.config.search.prefix_rows as i64,
-                    state.config.search.prefix_ties as i64,
-                ),
-                at,
-                cursor.as_ref().map(|c| c.score),
-                &late,
-            )
-            .await
-            .map_err(|e| page_read_error(e, postgres_deadline))
-        };
-        // Past the pool's statement timeout (no turn's budget), a 503 as the page read's.
-        prefix = match read.await {
-            Err(error) if is_card_read_busy(&error) => return Ok(text_search_busy()),
-            Err(error) if is_search_timed_out(&error) => return Ok(search_ran_past()),
-            read => read?,
-        };
-        if prefix.is_some() {
-            snapshot = Some(tx);
-        } else {
-            tx.commit().await?;
+            ControlFlow::Continue(None) => {}
         }
     }
-    // A page Postgres reads whole outside a text turn (a filtered page, one whose prefix missed,
-    // a heavy search) takes one of `limits.search_plain_reads` turns first, so such reads never
+    // A page Postgres reads whole outside a text turn (one whose prefixes missed, one ranked
+    // otherwise, a heavy search) or from a filtered page's larger prefix takes one of
+    // `limits.search_plain_reads` turns first, so such reads never
     // hold the whole API pool and the reads under a text turn (catalogue cards) keep connections:
     // with none free within `limits.search_heavy_wait_ms` of its first wait for a turn (a heavy
-    // search's included; or its client past its share while others wait) it answers 503. A held
-    // prefix page reads about its own rows and takes none; a
+    // search's included; or its client past its share while others wait) it answers 503. A page
+    // read from its first prefix reads about its own rows and takes none; a
     // read under a text turn is bounded by those turns, one restricted to the text index's
     // candidates by them. Held to the end of the search (a binding, not `_`).
     let plain = _postgres_turn.is_none() && candidates.is_none();
     let mut _plain_turn = None;
+    let page = SearchPage {
+        config: &state.config,
+        q: &q,
+        tags: &tags,
+        key: &key,
+        spatial: &spatial,
+        reach: &reach,
+        boost: &boost,
+        at,
+        cursor: &cursor,
+        sort,
+        trending,
+        related: &related,
+        since,
+        candidates: &candidates,
+        card_units: &card_units,
+        catalogues: &catalogues,
+        labelled: &labelled,
+        with_cards,
+        backed,
+        asked,
+        by_id,
+    };
     let row = loop {
         if plain && prefix.is_none() && _plain_turn.is_none() {
             // A prefix that missed gives its snapshot back first: the whole read is one statement
@@ -4149,583 +4198,80 @@ async fn search_in_turn(
                 }
             }
         }
-        let mut sql = QueryBuilder::<Postgres>::new("WITH ");
-        if with_cards {
-            push_card_units(&mut sql, &card_units.units, &catalogues);
-        }
-        if let (Some(seed), Some(since)) = (&related, since) {
-            // The resource, or its whole group; of those not opted out and their aliases, the links
-            // with the newest tags in the window (one probe each), and on each a sample of its most
-            // recent tags there, both read through the tags-only index; of the sample's authors in
-            // reach the ones with the newest tag; and the most recent references each of them made
-            // elsewhere in the window, once per resource.
-            let search = &state.config.search;
-            sql.push("related_seed AS (SELECT ")
-                .push_bind(seed.clone())
-                .push("::text AS resource_id UNION SELECT u.resource_id FROM group_unit u WHERE u.group_id=(SELECT group_id FROM group_unit WHERE unit_id=")
-                .push_bind(seed.clone())
-                .push(" AND group_id IS NOT NULL)), related_sources AS (SELECT s.resource_id FROM related_seed s JOIN resource d ON d.id=s.resource_id WHERE coalesce(d.doc->'attributes'->>'opted_out','')<>'true'), related_ids AS (SELECT i.resource_id FROM (SELECT resource_id FROM related_sources UNION SELECT alias_id FROM resource_alias WHERE root_id IN (SELECT resource_id FROM related_sources)) i CROSS JOIN LATERAL (SELECT f.created_at FROM reference f WHERE f.resource_id=i.resource_id AND f.kind='tag' AND f.created_at>=")
-                .push_bind(since)
-                .push(" AND f.created_at<=")
-                .push_bind(at)
-                .push(" ORDER BY f.created_at DESC LIMIT 1) t ORDER BY t.created_at DESC,i.resource_id LIMIT ")
-                .push_bind(search.related_seed_links as i64)
-                .push("), related_taggers AS (SELECT f.author,max(f.created_at) AS at FROM related_ids i CROSS JOIN LATERAL (SELECT f.author,f.created_at FROM reference f WHERE f.resource_id=i.resource_id AND f.kind='tag' AND f.created_at>=")
-                .push_bind(since)
-                .push(" AND f.created_at<=")
-                .push_bind(at)
-                .push(" ORDER BY f.created_at DESC LIMIT ")
-                .push_bind(search.related_tag_sample as i64)
-                .push(") f WHERE true");
-            scope(&mut sql, &q, &reach);
-            sql.push(" GROUP BY f.author ORDER BY at DESC,f.author LIMIT ")
-                .push_bind(search.related_taggers as i64)
-                .push("), related_refs AS (SELECT a.root AS resource_id,t.author,max(x.created_at) AS at FROM related_taggers t CROSS JOIN LATERAL (SELECT f.resource_id,f.created_at FROM reference f WHERE f.author=t.author AND f.kind<>'post' AND f.created_at>=")
-                .push_bind(since)
-                .push(" AND f.created_at<=")
-                .push_bind(at)
-                .push(" ORDER BY f.created_at DESC LIMIT ")
-                .push_bind(search.related_refs_per_tagger as i64)
-                .push(") x CROSS JOIN LATERAL (SELECT coalesce((SELECT root_id FROM resource_alias WHERE alias_id=x.resource_id),x.resource_id) AS root) a WHERE a.root NOT IN (SELECT resource_id FROM related_seed) GROUP BY 1,t.author), related AS (SELECT resource_id,count(*) AS n,max(at) AS at");
-            // Its taggers: for its group's count (`eligible`) and the row's `because`.
-            sql.push(",string_agg(author,' ') AS authors FROM related_refs GROUP BY resource_id");
-            if q.collapse.is_none() {
-                // A row needs a crowd, so it never mirrors one person's references.
-                sql.push(" HAVING count(*)>=")
-                    .push_bind(search.related_min_shared as i64);
-            }
-            sql.push("), ");
-        }
-        if trending {
-            // References made inside the window, counted once for all rows (in the same reach),
-            // relative to the instant the first page pinned.
-            let since = at - trend_window(q.window.as_deref())?;
-            // With `boost`, a reference by an author in the boost set counts twice.
-            sql.push("trend AS (SELECT f.resource_id,count(*)");
-            if let Some(boost) = &boost {
-                sql.push("+count(*) FILTER (WHERE f.author=ANY(")
-                    .push_bind(boost.authors.clone())
-                    .push("))");
-            }
-            sql.push(" AS n FROM effective_reference f WHERE f.created_at>=")
-                .push_bind(since)
-                .push(" AND f.created_at<=")
-                .push_bind(at);
-            scope(&mut sql, &q, &reach);
-            sql.push(" GROUP BY f.resource_id), ");
-            if q.collapse.is_some() {
-                // A collapsed row stands for its group: the window's references of every member
-                // resource, each counted once (a feed's instances can share a group).
-                sql.push("group_trend AS (SELECT m.group_id,sum(t.n) AS n FROM (SELECT DISTINCT group_id,resource_id FROM group_unit WHERE group_id IS NOT NULL) m JOIN trend t USING(resource_id) GROUP BY m.group_id), ");
-            }
-        }
-        if let (Some(boost), false) = (&boost, trending) {
-            // The authors in the boost set who referenced each resource, and the newest of their
-            // references: read once by author (the set is bounded), never per candidate row.
-            sql.push("boost_refs AS (SELECT f.resource_id,count(DISTINCT f.author) AS n,max(f.created_at) AS at FROM effective_reference f WHERE f.author=ANY(")
-                .push_bind(boost.authors.clone())
-                .push(") GROUP BY f.resource_id), ");
-        }
-        // With `collapse=group`, a related group counts the shared taggers of its members that pass
-        // the filters: those rows first (`related_pass`, each with its taggers and group), ranked
-        // after them.
-        let related_groups = related.is_some() && q.collapse.is_some();
-        sql.push(if related_groups {
-            "related_pass AS (SELECT r.*,rel.at AS rel_at,rel.authors AS rel_authors,gu.group_id AS rel_group"
-        } else if q.collapse.is_some() {
-            "eligible AS (SELECT r.*, "
-        } else {
-            "filtered AS (SELECT r.*, "
-        });
-        if related_groups {
-            // Ranked once the rows that pass are known (`eligible` below).
-        } else if let Some(since) = since {
-            related_rank(&mut sql, "rel", since);
-        } else if trending && q.collapse.is_some() {
-            sql.push("coalesce((SELECT g.n FROM group_unit u JOIN group_trend g USING(group_id) WHERE u.unit_id=r.unit_id),t.n)::double precision");
-        } else if trending {
-            sql.push("t.n::double precision");
-        } else if sort == Some("distance") {
-            sql.push("-");
-            spatial.distance(&mut sql);
-        } else if sort == Some("start") {
-            sql.push("-extract(epoch FROM r.start_at)::double precision");
-        } else if sort == Some("recent") {
-            sql.push("coalesce(extract(epoch FROM s.newest_at),0)::double precision");
-        } else {
-            let text = query_text(&q).filter(|_| sort == Some("relevance"));
-            let indexed = text.is_some() && candidates.is_some();
-            // By activity, a catalogue card nobody referenced comes after every referenced unit (whose
-            // score is 0 or more), the best known first (`fame - 2`, below -1).
-            let by_fame = with_cards && !indexed;
-            if by_fame {
-                sql.push("CASE WHEN r.fame IS NOT NULL THEN r.fame::double precision-2.0 ELSE ");
-            }
-            if indexed {
-                // The text index's relevance times (1 + fame), plus the activity score (with any
-                // boost) at its weight (`search_index::ACTIVITY_WEIGHT`).
-                sql.push(format!(
-                    "c.relevance+{:?}*(",
-                    crate::search_index::ACTIVITY_WEIGHT
-                ));
-            } else if let Some(text) = text {
-                // The match's whole points, plus the activity score (with any boost) mapped into
-                // [0, 1) by a/(1+a), which keeps its order: it only breaks ties between matches
-                // that are equally good.
-                relevance(&mut sql, &q, &reach, text);
-                sql.push("+1.0-1.0/(1.0+greatest(0.0,");
-            }
-            sql.push("(coalesce(s.score * exp(-ln(2.0)*greatest(0,extract(epoch FROM (")
-                .push_bind(at)
-                .push("::timestamptz-s.updated_at)))/2592000.0),0)");
-            if boost.is_some() {
-                // `boost`: BOOST_WEIGHT · log1p(authors in the set who referenced it), halved every
-                // 30 days since the newest of their references. Older than BOOST_HALF_LIVES halvings
-                // it is nothing: the decay would underflow a double (a reference dated 1900).
-                sql.push("+coalesce(CASE WHEN b.at<")
-                    .push_bind(at)
-                    .push(format!(
-                        "::timestamptz-interval '{} days' THEN 0 ELSE {BOOST_WEIGHT}*ln(1+b.n)*exp(-ln(2.0)*greatest(0,extract(epoch FROM (",
-                        BOOST_HALF_LIVES * 30
-                    ))
-                    .push_bind(at)
-                    .push("::timestamptz-b.at)))/2592000.0) END,0)");
-            }
-            sql.push(")::double precision");
-            if indexed {
-                sql.push(")");
-            } else if text.is_some() {
-                sql.push("))");
-            }
-            if by_fame {
-                sql.push(" END");
-            }
-        }
-        if !related_groups {
-            sql.push(" AS rank");
-        }
-        if related.is_some() && !related_groups {
-            // For `because`, on the page's rows only (`related_because`).
-            sql.push(",rel.n AS because_n,rel.authors AS because_authors");
-        }
-        if related.is_some() {
-            // Each related resource once, as its own card (never once per occurrence), looked up one
-            // by one: the set is bounded, and a join would read every card.
-            sql.push(" FROM related rel CROSS JOIN LATERAL (SELECT * FROM resource_unit u WHERE u.id=rel.resource_id OFFSET 0) r");
-        } else if with_cards {
-            // The referenced units (the candidates' resources, with text) and the catalogue cards,
-            // each branch with its own filters as plain conditions: references and people's tags (and
-            // the labels a card built from a catalogue card shows) on the referenced units, labels
-            // (their tags) on the cards.
-            sql.push(" FROM (SELECT su.*,CASE WHEN su.doc->'catalogue'->>'catalogue'=ANY(")
-                .push_bind(labelled.clone())
-                .push(") AND jsonb_typeof(su.doc->'labels')='array' THEN ARRAY(SELECT jsonb_array_elements_text(su.doc->'labels')) ELSE '{}'::text[] END AS labels,NULL::real AS fame,NULL::text[] AS hidden_by FROM search_unit su WHERE true");
-            if let Some(found) = &candidates {
-                sql.push(" AND su.id=ANY(")
-                    .push_bind(candidate_resources(&found.units))
-                    .push(")");
-            }
-            if let Some(prefix) = &prefix {
-                // A catalogue card nobody referenced ranks below every referenced unit (`fame -
-                // 2`), so below the prefix's bound (0 or more): a page that holds has none.
-                sql.push(" AND su.id=ANY(")
-                    .push_bind(prefix.ids.clone())
-                    .push(")");
-            }
-            push_referenced(&mut sql, "su", &q, &reach);
-            push_tags_or_labels(&mut sql, "su", &q, &reach, &tags, &labelled);
-            sql.push(" UNION ALL SELECT * FROM card_unit cu WHERE true");
-            if !tags.is_empty() {
-                sql.push(if q.match_mode.as_deref() == Some("all") {
-                    " AND cu.labels@>"
-                } else {
-                    " AND cu.labels&&"
-                })
-                .push_bind(tags.clone());
-            }
-            sql.push(") r");
-        } else {
-            sql.push(" FROM search_unit r");
-        }
-        if let Some(found) = &candidates {
-            // The candidates by unit, each with its relevance: the referenced ones, and the catalogue
-            // cards still listed, each unit once (a card whose link a resource has is that resource; a
-            // card merged into another is that card's unit, at the better relevance of the two).
-            let listed: std::collections::HashMap<i64, &str> = card_units
-                .units
-                .iter()
-                .map(|u| (u.card, u.unit_id.as_str()))
-                .collect();
-            // Each unit at its first (best) candidate's relevance; found by its words when any of its
-            // candidates was (a merged unit's cards each matched in their own way).
-            let mut at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
-            let mut joined: Vec<(&str, f64, bool)> = vec![];
-            // A merged card is its own unit too (listed when the card it is merged into is not), and
-            // lends the main card its relevance.
-            for (unit, relevance, words) in found.units.iter().flat_map(|c| match c.card {
-                None => vec![(c.unit_id.as_str(), c.relevance, c.words)],
-                Some(card) => {
-                    let own = listed.get(&card).map(|u| (*u, c.relevance, c.words));
-                    let main = card_units
-                        .merged
-                        .get(&card)
-                        .and_then(|main| listed.get(main))
-                        .map(|u| (*u, c.relevance, c.words));
-                    main.into_iter().chain(own).collect()
-                }
-            }) {
-                match at.get(unit) {
-                    Some(&i) => joined[i].2 |= words,
-                    None => {
-                        at.insert(unit, joined.len());
-                        joined.push((unit, relevance, words));
-                    }
-                }
-            }
-            sql.push(" JOIN unnest(")
-                .push_bind(joined.iter().map(|c| c.0.to_owned()).collect::<Vec<_>>())
-                .push("::text[],")
-                .push_bind(joined.iter().map(|c| c.1).collect::<Vec<_>>())
-                .push("::float8[],")
-                .push_bind(joined.iter().map(|c| c.2).collect::<Vec<_>>())
-                .push("::bool[]) AS c(unit_id,relevance,words) ON c.unit_id=r.unit_id");
-        }
-        sql.push(" LEFT JOIN resource_score s ON s.resource_id=r.id");
-        if boost.is_some() && !trending {
-            sql.push(" LEFT JOIN boost_refs b ON b.resource_id=r.id");
-        }
-        if related_groups {
-            sql.push(
-                " LEFT JOIN group_unit gu ON gu.unit_id=r.unit_id AND gu.group_id IS NOT NULL",
-            );
-        }
-        if trending {
-            sql.push(" JOIN trend t ON t.resource_id=r.id");
-        }
-        sql.push(" WHERE true");
-        if let (Some(found), false) = (&candidates, with_cards) {
-            // By resource first: an occurrence's unit ID is computed, its resource's is a key.
-            sql.push(" AND r.id=ANY(")
-                .push_bind(candidate_resources(&found.units))
-                .push(")");
-        }
-        if let (Some(prefix), false) = (&prefix, with_cards) {
-            sql.push(" AND r.id=ANY(")
-                .push_bind(prefix.ids.clone())
-                .push(")");
-        }
-        if related.is_some() {
-            // A post whose author has not opted in to search is never suggested, as it is never found by
-            // its text, nor counts toward its group (`eligible` reads the rows that pass).
-            sql.push(" AND coalesce(r.doc->'attributes'->>'opted_out','') <> 'true'");
-        }
-        spatial.apply(&mut sql);
-        if let Some(venue) = &q.venue {
-            sql.push(" AND r.venue_id=").push_bind(venue.clone());
-        }
-        if let Some(collection) = q
-            .in_collection
-            .as_deref()
-            .and_then(crate::collections::parse)
-        {
-            // The collection's references, read by author and path (the key's prefix); an alias's
-            // count for its root.
-            sql.push(" AND r.id IN (SELECT coalesce(a.root_id,f.resource_id) FROM reference f LEFT JOIN resource_alias a ON a.alias_id=f.resource_id WHERE ");
-            crate::collections::push_items(&mut sql, collection);
-            sql.push(")");
-        }
-        if sort == Some("start") {
-            sql.push(" AND r.start_at IS NOT NULL");
-        }
-        if let Some(types) = &q.type_name {
-            // Any of the types, each with its subtypes: a path that holds one of them.
-            sql.push(" AND r.type_path && ").push_bind(search_types(
-                "type",
-                types,
-                SEARCH_TYPES_MAX,
-            )?);
-        }
-        if let Some(types) = &q.exclude_type {
-            // None of the types, nor their subtypes: a card with a type whose path holds none of them.
-            sql.push(" AND r.type IS NOT NULL AND NOT coalesce(r.type_path && ")
-                .push_bind(search_types(
-                    "exclude_type",
-                    types,
-                    SEARCH_EXCLUDED_TYPES_MAX,
-                )?)
-                .push(",false)");
-        }
-        if let Some(remote) = q.remote {
-            sql.push(" AND r.type_path @> ARRAY['JobPosting'] AND (coalesce(r.doc->'attributes'->>'remote','')='true')=")
-                .push_bind(remote);
-        }
-        for term in ingredient_terms(&q)? {
-            // Whole words of the recipe's ingredient names (letters, digits, spaces, hyphens only).
-            sql.push(" AND r.type_path @> ARRAY['Recipe'] AND coalesce(r.doc->'attributes'->>'ingredients','') ~* ")
-                .push_bind(format!("\\m{term}\\M"));
-        }
-        if q.closed != Some(true) {
-            // A job posting past its end is closed: listed only on request.
-            sql.push(" AND NOT coalesce(r.type_path @> ARRAY['JobPosting'] AND r.end_at<=")
-                .push_bind(at)
-                .push(",false)");
-        }
-        if let Some(category) = &q.category {
-            sql.push(" AND r.category=").push_bind(category.clone());
-        }
-        if let Some(hosts) = &q.host {
-            // Any of the hosts, each exactly as the links' URLs name it.
-            sql.push(" AND r.host=ANY(")
-                .push_bind(search_hosts(hosts)?)
-                .push(")");
-        }
-        // Exact identifiers: a source's live keys or facts on the resource, or a key an exact lookup
-        // named it by (aliases read as roots); never a switched-off source's.
-        if let Some(KeyFilter { keys, fact }) = &key {
-            sql.push(" AND r.id IN (SELECT resource_id FROM resource_key WHERE key=ANY(")
-                .push_bind(keys.clone())
-                .push(") AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off) UNION SELECT link_id FROM derived_link WHERE key=ANY(")
-                .push_bind(keys.clone())
-                .push(") AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off)");
-            if let Some((names, value)) = fact {
-                sql.push(" UNION SELECT resource_id FROM resource_fact WHERE name=ANY(")
-                    .push_bind(names.clone())
-                    .push(")")
-                    .push(" AND value=")
-                    .push_bind(value.clone())
-                    .push(" AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off)");
-            }
-            sql.push(")");
-        }
-        if let Some(text) = query_text(&q) {
-            sql.push(" AND (");
-            if candidates.is_some() {
-                // A unit the index found by its words still has text (a post found gone or emptied
-                // since the index's last pass keeps its tags, not its words); any other candidate
-                // matches as without the index.
-                sql.push(
-                    "c.words AND (coalesce(r.name,'')<>'' OR r.search_text<>''::tsvector) OR ",
-                );
-            }
-            push_text_match(&mut sql, text);
-            // A post whose author has not opted in to search is never found by its text.
-            sql.push(") AND coalesce(r.doc->'attributes'->>'opted_out','') <> 'true'");
-        }
-        if related.is_none() && !with_cards {
-            // (A related row is referenced by a sampled tagger, who is in scope.)
-            push_referenced(&mut sql, "r", &q, &reach);
-        }
-        if !with_cards {
-            // People's tags, and the labels of the cards built from a catalogue card when there are any.
-            let labelled: &[String] = if backed { &labelled } else { &[] };
-            push_tags_or_labels(&mut sql, "r", &q, &reach, &tags, labelled);
-        }
-        if let (true, Some(since)) = (related_groups, since) {
-            // Each row's group (or the row alone) over the rows that pass: its members' taggers
-            // together, counted once, and the newest of their references. A window over the rows,
-            // never a join of two of these sets, whose sizes the planner cannot know.
-            sql.push("), eligible AS (SELECT ")
-                .push(UNIT_COLUMNS)
-                .push(",");
-            related_rank(&mut sql, "g", since);
-            // For `because`, on the page's rows only (`related_because`).
-            sql.push(" AS rank,g.n AS because_n,p.group_authors AS because_authors FROM (SELECT p.*,max(p.rel_at) OVER w AS group_at,string_agg(p.rel_authors,' ') OVER w AS group_authors FROM related_pass p WINDOW w AS (PARTITION BY coalesce(p.rel_group,p.id))) p CROSS JOIN LATERAL (SELECT count(DISTINCT a) AS n,p.group_at AS at FROM unnest(string_to_array(p.group_authors,' ')) a) g WHERE g.n>=")
-                .push_bind(state.config.search.related_min_shared as i64);
-        }
-        if q.collapse.is_some() {
-            // One row per group: the member with the most references (ties by ID), as itself.
-            // The references are counted once, for the grouped rows only, through the base table's
-            // index (their IDs and their aliases'), at most `collapse_refs_per_member` each: a popular
-            // member costs the cap, not its history.
-            let cap = state.config.search.collapse_refs_per_member as i64;
-            sql.push("), grouped AS (SELECT DISTINCT x.id FROM eligible x JOIN group_unit g ON g.unit_id=x.unit_id AND g.group_id IS NOT NULL), grouped_ids AS (SELECT id AS root,id AS base FROM grouped UNION ALL SELECT a.root_id,a.alias_id FROM resource_alias a WHERE a.root_id IN (SELECT id FROM grouped)), grouped_refs AS (SELECT gi.root AS resource_id,least(sum(c.n),")
-                .push_bind(cap)
-                .push(") AS refs FROM grouped_ids gi CROSS JOIN LATERAL (SELECT count(*) AS n FROM (SELECT 1 FROM reference f WHERE f.resource_id=gi.base AND f.kind<>'post' LIMIT ")
-                .push_bind(cap)
-                .push(") x) c GROUP BY gi.root), filtered AS (SELECT DISTINCT ON(coalesce(u.group_id,e.unit_id)) e.* FROM eligible e LEFT JOIN group_unit u ON u.unit_id=e.unit_id AND u.group_id IS NOT NULL LEFT JOIN grouped_refs c ON c.resource_id=e.id ORDER BY coalesce(u.group_id,e.unit_id),coalesce(c.refs,0) DESC,");
-            if with_cards {
-                // A card and the listed resource of its link share the ID, the group and the
-                // references: the resource is the row.
-                sql.push("e.fame IS NOT NULL,");
-            }
-            sql.push("e.id,e.unit_id");
-        }
-        if with_cards {
-            // A catalogue card whose link a listed resource has is that resource: one row per unit,
-            // the resource's. A card that another listed unit stands for (`hidden_by`: a referenced
-            // card built from it or from its thing's card in another catalogue, the card it is merged
-            // into) is left out, once every filter has passed: a unit that fails them hides nothing.
-            let present = if q.collapse.is_some() {
-                "eligible"
-            } else {
-                "filtered"
-            };
-            sql.push("), page AS (SELECT * FROM (SELECT DISTINCT ON (unit_id) * FROM (")
-                .push(not_hidden("filtered", present))
-                .push(") v ORDER BY unit_id,fame IS NOT NULL) d");
-        } else {
-            sql.push("), page AS (SELECT * FROM filtered");
-        }
-        if let Some(c) = &cursor {
-            sql.push(" WHERE (rank,unit_id)<(")
-                .push_bind(c.score)
-                .push(",")
-                .push_bind(c.id.clone())
-                .push(")");
-        }
-        sql.push(" ORDER BY rank DESC,unit_id DESC LIMIT ")
-            .push_bind((q.limit.unwrap_or(50) + 1) as i64)
-            .push(")");
-        // Facets count every matching link, collapsed or not: with cards, each unit once, as the page
-        // lists it (the resource of a card's link, not the card).
-        let counted = match (q.collapse.is_some(), with_cards) {
-            (true, false) => "eligible",
-            (false, false) => "filtered",
-            (collapsed, true) => {
-                let set = if collapsed { "eligible" } else { "filtered" };
-                sql.push(", counted AS (SELECT DISTINCT ON (unit_id) * FROM (")
-                    .push(not_hidden(set, set))
-                    .push(") v ORDER BY unit_id,fame IS NOT NULL)");
-                "counted"
-            }
-        };
-        sql.push(" SELECT coalesce((SELECT jsonb_agg(");
-        if related.is_some() {
-            related_because(&mut sql, "to_jsonb(p)", "p.because_n", "p.because_authors");
-        } else {
-            sql.push("to_jsonb(p)");
-        }
-        if state.config.groups.enabled {
-            sql.push(" || jsonb_build_object('group',group_hint(p.unit_id),'also_on',also_on(p.unit_id,p.unit_id,8,true))");
-        } else {
-            sql.push(" || jsonb_build_object('also_on',also_on(p.unit_id,p.unit_id,8,false))");
-        }
-        if let Some((events, recordings)) = hint_flags(&state.config) {
-            sql.push(format!(
-                " || jsonb_build_object('maybe_same',{})",
-                maybe_same_sql("p.unit_id", "p.type_path", 3, events, recordings)
-            ));
-        }
-        sql.push(" ORDER BY rank DESC,unit_id DESC) FROM page p),'[]') AS items, ");
-        sql.push("jsonb_build_object('type',");
-        if asked.types {
-            sql.push("coalesce((SELECT jsonb_agg(jsonb_build_object('type',type,'count',count) ORDER BY count DESC,type) FROM (SELECT r.type,count(DISTINCT r.unit_id) AS count FROM ")
-                .push(counted)
-                .push(" r WHERE r.type IS NOT NULL GROUP BY r.type) t),'[]')");
-        } else {
-            sql.push("NULL");
-        }
-        sql.push(",'tags',");
-        if asked.tags && with_cards {
-            // People's tags and catalogue cards' labels together.
-            sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,label) FROM (SELECT l.label,count(DISTINCT l.unit_id) AS count FROM (SELECT r.unit_id,f.label FROM ")
-                .push(counted)
-                .push(" r JOIN effective_reference f ON r.id=f.resource_id WHERE f.label IS NOT NULL");
-            scope(&mut sql, &q, &reach);
-            sql.push(" UNION ALL SELECT r.unit_id,x.label FROM ")
-                .push(counted)
-                .push(" r CROSS JOIN unnest(r.labels) x(label)) l GROUP BY l.label ORDER BY count DESC,l.label LIMIT ")
-                .push_bind(FACET_LIST_CAP)
-                .push(") t),'[]')");
-        } else if asked.tags && backed {
-            // People's tags and the labels of the cards built from a catalogue card together.
-            sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,label) FROM (SELECT l.label,count(DISTINCT l.unit_id) AS count FROM (SELECT r.unit_id,f.label FROM ")
-                .push(counted)
-                .push(" r JOIN effective_reference f ON r.id=f.resource_id WHERE f.label IS NOT NULL");
-            scope(&mut sql, &q, &reach);
-            sql.push(" UNION ALL SELECT r.unit_id,x.label FROM ")
-                .push(counted)
-                .push(" r CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN r.doc->'catalogue'->>'catalogue'=ANY(")
-                .push_bind(labelled.clone())
-                .push(") AND jsonb_typeof(r.doc->'labels')='array' THEN r.doc->'labels' ELSE '[]'::jsonb END) x(label) WHERE (SELECT x.catalogue_card FROM resource x WHERE x.id=r.id) IS NOT NULL) l GROUP BY l.label ORDER BY count DESC,l.label LIMIT ")
-                .push_bind(FACET_LIST_CAP)
-                .push(") t),'[]')");
-        } else if asked.tags {
-            sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,label) FROM (SELECT f.label,count(DISTINCT r.unit_id) AS count FROM ")
-                .push(counted)
-                .push(" r JOIN effective_reference f ON r.id=f.resource_id WHERE f.label IS NOT NULL");
-
-            scope(&mut sql, &q, &reach);
-            sql.push(" GROUP BY f.label ORDER BY count DESC,f.label LIMIT ")
-                .push_bind(FACET_LIST_CAP)
-                .push(") t),'[]')");
-        } else {
-            sql.push("NULL");
-        }
-        sql.push(",'host',");
-        if asked.hosts {
-            // One pass over the set: per host its count, a few of its links and the site name its
-            // documents give most often that is not the host (ties by text, so the same set always
-            // gives the same name), for the service's name (`HostFacet::site`, `lookups::host_site`). A host that
-            // `pubky://` objects use is a user's key, not a service; a value over the filter's 256
-            // bytes, or one with a comma (which `host=` reads as two), could not be filtered by.
-            sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,host) FROM (SELECT r.host,count(DISTINCT r.unit_id) AS count,(array_agg(DISTINCT r.uri ORDER BY r.uri))[1:")
-                .push_bind(FACET_SITE_SAMPLE)
-                .push("] AS uris,(SELECT n.s FROM unnest(array_agg(CASE WHEN btrim(r.doc->>'site') NOT IN ('',r.host,regexp_replace(r.host,'^www\\.','')) THEN r.doc->>'site' END)) n(s) WHERE n.s IS NOT NULL GROUP BY n.s ORDER BY count(*) DESC,n.s COLLATE \"C\" LIMIT 1) AS site FROM ")
-                .push(counted)
-                .push(" r WHERE r.host IS NOT NULL AND r.host<>'' AND octet_length(r.host)<=256 AND strpos(r.host,',')=0 GROUP BY r.host HAVING bool_and(r.uri NOT LIKE 'pubky://%') ORDER BY count DESC,r.host LIMIT ")
-                .push_bind(FACET_LIST_CAP)
-                .push(") t),'[]')");
-        } else {
-            sql.push("NULL");
-        }
-        sql.push(",'category',");
-        if asked.categories {
-            sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,category) FROM (SELECT r.category,count(DISTINCT r.unit_id) AS count FROM ")
-                .push(counted)
-                .push(" r WHERE r.category IS NOT NULL AND octet_length(r.category)<=256 GROUP BY r.category ORDER BY count DESC,r.category LIMIT ")
-                .push_bind(FACET_LIST_CAP)
-                .push(") t),'[]')");
-        } else {
-            sql.push("NULL");
-        }
-        sql.push(format!(") AS facets, {REVISION} AS revision"));
+        let sql = page_statement(&page, prefix.as_ref())?;
+        let explain = page_plan_statement(&page, prefix.as_ref())?;
         // A related page, and a page read from a prefix, is planned for its own parameters every
         // time: a cached generic plan guesses its sets hold a row or two and nests loops over
         // thousands (a prefix page's: the references of every resource read again per row, for
         // minutes at 100,000 resources).
         let persistent = related.is_none() && prefix.is_none();
-        // A read that holds a text-search turn (a text the index left to Postgres) stops with the
-        // turn's budget, not the pool's 5 s: past it, the search answers as a busy index does.
-        // The read runs in the prefix's snapshot when there is one, else in a transaction of
-        // its own when it holds a turn's budget, else on the pool.
-        let mut own = None;
-        if postgres_deadline.is_some() && snapshot.is_none() {
-            own = Some(state.pool.begin().await?);
-        }
-        let read = async {
-            let read = match snapshot.as_mut().or(own.as_mut()) {
-                Some(tx) => {
-                    keep_to_deadline(tx, postgres_deadline).await?;
-                    sql.build()
-                        .persistent(persistent)
-                        .fetch_one(&mut **tx)
-                        .await
-                }
-                None => {
-                    sql.build()
-                        .persistent(persistent)
-                        .fetch_one(&state.pool)
-                        .await
-                }
-            };
-            // `query_canceled` under a turn: its budget ran out during the read; without one, the
-            // pool's statement timeout did.
-            read.map_err(|e| page_read_error(e, postgres_deadline))
+        let row = match read_page_row(
+            &state.pool,
+            sql,
+            explain,
+            persistent,
+            &mut snapshot,
+            postgres_deadline,
+        )
+        .await?
+        {
+            ControlFlow::Break(answer) => return Ok(answer),
+            ControlFlow::Continue(row) => row,
         };
-        let row = match read.await {
-            Err(error) if is_card_read_busy(&error) => return Ok(text_search_busy()),
-            Err(error) if is_search_timed_out(&error) => return Ok(search_ran_past()),
-            read => read?,
-        };
-        if let Some(tx) = own {
-            tx.commit().await?;
-        }
 
-        // Missed: the whole statement, once (in the same snapshot under a text turn).
+        // Missed: a filtered page's larger prefix once, else the whole statement once (in the
+        // same snapshot under a text turn).
         match prefix.take() {
-            Some(prefix) if !prefix.holds(&row, q.limit.unwrap_or(50))? => {
+            Some(missed) if !missed.holds(&row, q.limit.unwrap_or(50))? => {
                 crate::telemetry::search_prefix("missed");
+                // Not when the first held every score below the cursor (the larger would hold the
+                // same), nor when its matches, as dense in the larger one, would not fill the page.
+                let fills = missed.could_fill(
+                    &row,
+                    q.limit.unwrap_or(50),
+                    state.config.search.prefix_filtered_rows as f64
+                        / state.config.search.prefix_rows as f64,
+                )?;
+                if let Some(order) = larger.take().filter(|_| !missed.whole && fills) {
+                    // In a snapshot of its own, which the page reads in too; outside a text turn
+                    // after a plain-read turn, as a whole read (the wait holds no connection).
+                    if let Some(tx) = snapshot.take() {
+                        tx.commit().await?;
+                    }
+                    if plain && _plain_turn.is_none() {
+                        match take_turn(
+                            &state.plain_reads,
+                            client_ip,
+                            &mut turns_wait_until,
+                            turns_wait,
+                        )
+                        .await
+                        {
+                            Ok(turn) => _plain_turn = Some(turn),
+                            Err(reason) => {
+                                crate::telemetry::search_plain_busy(reason);
+                                return Ok(search_busy());
+                            }
+                        }
+                    }
+                    match read_prefix(
+                        &state,
+                        order,
+                        state.config.search.prefix_filtered_rows,
+                        at,
+                        cursor.as_ref().map(|c| c.score),
+                        postgres_deadline,
+                    )
+                    .await?
+                    {
+                        ControlFlow::Break(answer) => return Ok(answer),
+                        ControlFlow::Continue(Some((tx, read))) => {
+                            snapshot = Some(tx);
+                            prefix = Some(read);
+                        }
+                        ControlFlow::Continue(None) => {}
+                    }
+                }
                 continue;
             }
             Some(_) => {
@@ -4739,9 +4285,1096 @@ async fn search_in_turn(
     if let Some(tx) = snapshot.take() {
         tx.commit().await?;
     }
+    let (items, next) = page_items(&row, q.limit.unwrap_or(50), at, filter, &state.cursor_mac)?;
+    let facets = page_facets(&row, asked)?;
+    let etag = page_etag(&page, &row, &reach_revision)?;
+    search_response(&state, &headers, &page, etag, items, next, facets).await
+}
+/// The `reach` filter's set and the `boost` set of `q`'s viewer, `None` when not asked; a Nexus
+/// that does not answer is a 502.
+async fn reach_sets(
+    state: &AppState,
+    q: &SearchQuery,
+) -> Result<
+    (
+        Option<crate::nexus::ReachSet>,
+        Option<crate::nexus::ReachSet>,
+    ),
+    ApiError,
+> {
+    // The `reach` filter's set and the `boost` set, each read from Nexus (cached per viewer),
+    // under one deadline: two reads take no longer than one may.
+    let reach_deadline = state.nexus.reach_deadline();
+    let mut sets = vec![];
+    for kind in [&q.reach, &q.boost] {
+        sets.push(match (&q.viewer, kind) {
+            (Some(viewer), Some(kind)) => {
+                let set = state.nexus.reach_by(viewer, kind, reach_deadline).await;
+                Some(set.map_err(|e| {
+                    tracing::warn!(error=%crate::resolver::log_error(&e),"reach unavailable");
+                    ApiError(StatusCode::BAD_GATEWAY, "Nexus reach unavailable".into())
+                })?)
+            }
+            _ => None,
+        });
+    }
+    let boost = sets.pop().flatten();
+    let reach = sets.pop().flatten();
+    Ok((reach, boost))
+}
+/// The hash of the search a cursor pages (`PageCursor::filter`): `q` but its cursor, limit and
+/// facets, with its ranking and the revisions of its reach sets, which are returned too.
+fn search_filter(
+    q: &SearchQuery,
+    reach: &Option<crate::nexus::ReachSet>,
+    boost: &Option<crate::nexus::ReachSet>,
+) -> Result<(String, ReachRevisions), ApiError> {
+    let mut fingerprint = q.clone();
+    fingerprint.cursor = None;
+    fingerprint.limit = None;
+    // Facets count the filtered set and never change the rows, so a later page may ask for
+    // other facets or none.
+    fingerprint.facet = None;
+    // The ranking itself, so a cursor never pages another order (`q` alone ranks by relevance).
+    fingerprint.sort = effective_sort(q).map(str::to_owned);
+    let revision_of = |set: &Option<crate::nexus::ReachSet>| {
+        set.as_ref().map(|r| {
+            let mut authors = r.authors.clone();
+            authors.sort();
+            authors.dedup();
+            (
+                blake3::hash(authors.join("\n").as_bytes())
+                    .to_hex()
+                    .to_string(),
+                r.truncated,
+            )
+        })
+    };
+    let reach_revision = (revision_of(reach), revision_of(boost));
+    let filter = blake3::hash(&serde_json::to_vec(&(&fingerprint, &reach_revision))?)
+        .to_hex()
+        .to_string();
+    Ok((filter, reach_revision))
+}
+/// The text of `q` that the search reads its candidates for from the text index, if it does.
+fn text_route<'q>(
+    q: &'q SearchQuery,
+    related: &Option<String>,
+    key: &Option<KeyFilter>,
+) -> Option<&'q str> {
+    // A text search without a social filter, an exact identifier or a filter on a job posting's
+    // or recipe's own facts (`remote`, `ingredient`) reads its best candidates
+    // from the text index (`search_index`); the rest, and every search while the daemon's index
+    // is not open yet, read Postgres alone.
+    query_text(q).filter(|_| {
+        q.reach.is_none()
+            && q.author.is_none()
+            && related.is_none()
+            && q.in_collection.is_none()
+            && key.is_none()
+            && q.remote.is_none()
+            && q.ingredient.is_none()
+    })
+}
+/// The text index's candidates for `text`, with the turn and budget a text the index leaves to
+/// Postgres keeps; nothing found (Postgres reads the text alone) when the index is unavailable.
+/// With no turn, or past its budget, the search answers 503.
+async fn index_candidates(
+    inputs: &SearchInputs<'_>,
+    text: &str,
+    trending: bool,
+    cards_allowed: bool,
+) -> Stage<crate::search_index::Found> {
+    let state = inputs.state;
+    let mut query = text_query(
+        inputs.q,
+        text,
+        inputs.tags,
+        inputs.spatial,
+        inputs.at,
+        inputs.sort,
+    )?;
+    if cards_allowed {
+        query.catalogues = inputs.catalogues.clone();
+        query.labels = true;
+    }
+    // A trending page ranks by the references inside its window, which only Postgres
+    // counts: it is given more candidates (those referenced last inside the window) and
+    // ranks them.
+    let cap = if trending {
+        (state.config.search.text_candidates * TRENDING_CANDIDATES).min(TRENDING_MOST)
+    } else {
+        state.config.search.text_candidates
+    };
+    match state
+        .search_index
+        .candidates_for(&state.pool, query, cap, inputs.client)
+        .await
+    {
+        Ok(found) => Ok(ControlFlow::Continue(found)),
+        // Every turn was taken for the search's whole budget, it ran past it, or its client
+        // runs its share of turns already: a 503, not a read of Postgres, which the same load
+        // would hold up next. Asked again a second later, a turn is likely free.
+        Err(error) if error.is::<crate::search_index::Busy>() => {
+            // No turn: the index read nothing (unlike a search past its budget).
+            Ok(ControlFlow::Break(
+                if error.is::<crate::search_index::NoTurn>() {
+                    not_run(text_search_busy())
+                } else {
+                    text_search_busy()
+                },
+            ))
+        }
+        Err(error) => {
+            tracing::warn!(error=%crate::resolver::log_error(&error),"text index unavailable; this search reads Postgres");
+            Ok(ControlFlow::Continue(crate::search_index::Found::default()))
+        }
+    }
+}
+/// The catalogue cards among the candidates, or without text the best known of those the
+/// filters let in, read as units (`CardUnit`); none when cards are not listed. A read without
+/// text takes a turn of the text searches (`postgres_turn`, its budget `postgres_deadline`);
+/// with none, or past the budget, the search answers 503.
+async fn read_card_units(
+    inputs: &SearchInputs<'_>,
+    candidates: &Option<crate::search_index::Candidates>,
+    related: &Option<String>,
+    cards_allowed: bool,
+    postgres_turn: &mut Option<crate::search_index::Turn>,
+    postgres_deadline: &mut Option<std::time::Instant>,
+) -> Stage<CardUnits> {
+    let (state, q) = (inputs.state, inputs.q);
+    Ok(ControlFlow::Continue(match (candidates, cards_allowed) {
+        (Some(found), true) => {
+            let found: Vec<&crate::search_index::Candidate> =
+                found.units.iter().filter(|c| c.card.is_some()).collect();
+            card_units(&state.pool, inputs.catalogues, &found).await?
+        }
+        // Without text: under a turn of the text searches (their share per client and their
+        // budget), each read stopping with that budget.
+        (None, true) if query_text(q).is_none() && related.is_none() => {
+            let Ok((turn, deadline)) = state.search_index.card_read_turn(inputs.client).await
+            else {
+                // No turn: nothing read.
+                return Ok(ControlFlow::Break(not_run(text_search_busy())));
+            };
+            *postgres_turn = Some(turn);
+            *postgres_deadline = Some(deadline);
+            let read = best_known_cards(
+                &state.pool,
+                q,
+                inputs.tags,
+                inputs.spatial,
+                inputs.catalogues,
+                inputs.sort,
+                state.config.search.text_candidates,
+                None,
+                *postgres_deadline,
+            );
+            match within_turn(*postgres_deadline, read).await {
+                Some(Err(error)) if is_card_read_busy(&error) => {
+                    return Ok(ControlFlow::Break(text_search_busy()))
+                }
+                Some(units) => units?,
+                None => return Ok(ControlFlow::Break(text_search_busy())),
+            }
+        }
+        // One character found inside names, which the text index leaves to Postgres: the best
+        // known cards that hold it.
+        (None, true)
+            if postgres_turn.is_some()
+                && related.is_none()
+                && query_text(q).is_some_and(|t| t.trim().chars().count() == 1) =>
+        {
+            let read = best_known_cards(
+                &state.pool,
+                q,
+                inputs.tags,
+                inputs.spatial,
+                inputs.catalogues,
+                inputs.sort,
+                state.config.search.text_candidates,
+                query_text(q),
+                *postgres_deadline,
+            );
+            match within_turn(*postgres_deadline, read).await {
+                Some(Err(error)) if is_card_read_busy(&error) => {
+                    return Ok(ControlFlow::Break(text_search_busy()))
+                }
+                Some(units) => units?,
+                None => return Ok(ControlFlow::Break(text_search_busy())),
+            }
+        }
+        _ => CardUnits::default(),
+    }))
+}
+/// Whether any resource is built from a catalogue card (`resource.catalogue_card`), read within
+/// the held turn's budget (`postgres_deadline`); past it, the search answers 503.
+async fn catalogue_backed(
+    pool: &PgPool,
+    postgres_deadline: Option<std::time::Instant>,
+) -> Stage<bool> {
+    let read = async {
+        let mut tx = begin_read(pool, postgres_deadline).await?;
+        let backed = sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM resource WHERE catalogue_card IS NOT NULL)",
+        )
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(|e| card_read_error(e, postgres_deadline))?;
+        tx.commit()
+            .await
+            .map_err(|e| card_read_error(e, postgres_deadline))?;
+        Ok::<bool, ApiError>(backed)
+    };
+    match within_turn(postgres_deadline, read).await {
+        Some(Err(error)) if is_card_read_busy(&error) => Ok(ControlFlow::Break(text_search_busy())),
+        Some(backed) => Ok(ControlFlow::Continue(backed?)),
+        None => Ok(ControlFlow::Break(text_search_busy())),
+    }
+}
+/// The order a page reads a prefix of `resource_score` in ([`rank_prefix`]), and whether it is
+/// filtered: a page ranked by activity or by newest reference alone (no text, related seed,
+/// boost or grouping) whose matches the text index does not choose and that asks for no facets.
+/// A filter is any per-unit condition (type, place, time, host, tags, author, reach, ...): a
+/// prefix's page with it holds when its last row outranks every resource left out, as an
+/// unfiltered one does, and the prefix bounds every read of that page.
+fn prefix_order(
+    q: &SearchQuery,
+    sort: Option<&str>,
+    candidates: Option<&crate::search_index::Candidates>,
+    asked: FacetsAsked,
+) -> Option<(PrefixOrder, bool)> {
+    let order = match sort {
+        None | Some("relevance") | Some("activity") => PrefixOrder::Activity,
+        Some("recent") => PrefixOrder::Recent,
+        _ => return None,
+    };
+    let ranked_alone =
+        query_text(q).is_none() && q.related.is_none() && q.boost.is_none() && q.collapse.is_none();
+    (candidates.is_none() && ranked_alone && !asked.any()).then(|| (order, !lists_everything(q)))
+}
+/// The prefix a page in `order` reads ([`rank_prefix`], below `cursor`'s rank) and the
+/// REPEATABLE READ snapshot it was read in, which the page reads in too; `None` (the snapshot
+/// given back) when the page reads every match instead. Past the turn's budget
+/// (`postgres_deadline`) or the pool's statement timeout, the search answers 503.
+async fn read_prefix(
+    state: &AppState,
+    order: PrefixOrder,
+    rows: usize,
+    at: DateTime<Utc>,
+    cursor: Option<f64>,
+    postgres_deadline: Option<std::time::Instant>,
+) -> Stage<Option<(sqlx::Transaction<'static, Postgres>, RankPrefix)>> {
+    // The prefix reads and the page share one snapshot: a score written between them would be
+    // in neither the prefix nor the page's revision. Under a text turn they stop with its budget
+    // as the page does.
+    let late_most = state.config.search.prefix_late as i64;
+    let mut tx = state.pool.begin().await?;
+    sqlx::query("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY")
+        .execute(&mut *tx)
+        .await?;
+    let read = async {
+        keep_to_deadline(&mut tx, postgres_deadline).await?;
+        let late: Vec<String> = sqlx::query_scalar(
+            "SELECT resource_id FROM resource_score WHERE updated_at>$1 LIMIT $2",
+        )
+        .bind(at)
+        .bind(late_most + 1)
+        .fetch_all(&mut *tx)
+        .await
+        .map_err(|e| page_read_error(e, postgres_deadline))?;
+        // An old cursor, or a reset that wrote every score anew: the page reads every match.
+        if late.len() as i64 > late_most {
+            return Ok(None);
+        }
+        rank_prefix(
+            &mut tx,
+            order,
+            (rows as i64, state.config.search.prefix_ties as i64),
+            at,
+            cursor,
+            &late,
+        )
+        .await
+        .map_err(|e| page_read_error(e, postgres_deadline))
+    };
+    // Past the pool's statement timeout (no turn's budget), a 503 as the page read's.
+    let prefix = match read.await {
+        Err(error) if is_card_read_busy(&error) => {
+            return Ok(ControlFlow::Break(text_search_busy()))
+        }
+        Err(error) if is_search_timed_out(&error) => {
+            return Ok(ControlFlow::Break(search_ran_past()))
+        }
+        read => read?,
+    };
+    match prefix {
+        Some(prefix) => Ok(ControlFlow::Continue(Some((tx, prefix)))),
+        None => {
+            tx.commit().await?;
+            Ok(ControlFlow::Continue(None))
+        }
+    }
+}
+/// The page's statement: its card units, related, trending and boost sets, its rows and their
+/// rank, the filters, the groups, the page, and its items, facets and revision. With `prefix`,
+/// the rows are the prefix's resources.
+fn page_statement(
+    page: &SearchPage<'_>,
+    prefix: Option<&RankPrefix>,
+) -> Result<QueryBuilder<'static, Postgres>, ApiError> {
+    page_statement_after(page, prefix, "")
+}
+/// [`page_statement`] after `head` (the plan a test records: `EXPLAIN ...`).
+fn page_statement_after(
+    page: &SearchPage<'_>,
+    prefix: Option<&RankPrefix>,
+    head: &str,
+) -> Result<QueryBuilder<'static, Postgres>, ApiError> {
+    let mut sql = QueryBuilder::<Postgres>::new(format!("{head}WITH "));
+    if page.with_cards {
+        push_card_units(&mut sql, &page.card_units.units, page.catalogues);
+    }
+    if let (Some(seed), Some(since)) = (page.related, page.since) {
+        push_related_sets(&mut sql, page, seed, since);
+    }
+    if page.trending {
+        push_trend(&mut sql, page)?;
+    }
+    if let (Some(boost), false) = (page.boost, page.trending) {
+        push_boost_refs(&mut sql, boost);
+    }
+    // With `collapse=group`, a related group counts the shared taggers of its members that pass
+    // the filters: those rows first (`related_pass`, each with its taggers and group), ranked
+    // after them.
+    let related_groups = page.related.is_some() && page.q.collapse.is_some();
+    push_ranked_rows(&mut sql, page, related_groups);
+    let bounded = bounded_resources(page, prefix);
+    push_from(&mut sql, page, prefix, bounded.as_deref(), related_groups);
+    push_filters(&mut sql, page, prefix, bounded.is_some())?;
+    push_collapse(&mut sql, page, related_groups);
+    push_page_cte(&mut sql, page);
+    let counted = push_counted(&mut sql, page);
+    push_page_items(&mut sql, page);
+    push_facets(&mut sql, page, counted);
+    Ok(sql)
+}
+/// The related search's sets, from `seed` (the resource's root) and its window from `since`, to
+/// `related`: each related resource with its shared taggers (`n`), the newest of their
+/// references and their authors.
+fn push_related_sets(
+    sql: &mut QueryBuilder<'_, Postgres>,
+    page: &SearchPage<'_>,
+    seed: &str,
+    since: DateTime<Utc>,
+) {
+    let (q, at) = (page.q, page.at);
+    // The resource, or its whole group; of those not opted out and their aliases, the links
+    // with the newest tags in the window (one probe each), and on each a sample of its most
+    // recent tags there, both read through the tags-only index; of the sample's authors in
+    // reach the ones with the newest tag; and the most recent references each of them made
+    // elsewhere in the window, once per resource.
+    let search = &page.config.search;
+    sql.push("related_seed AS (SELECT ")
+        .push_bind(seed.to_owned())
+        .push("::text AS resource_id UNION SELECT u.resource_id FROM group_unit u WHERE u.group_id=(SELECT group_id FROM group_unit WHERE unit_id=")
+        .push_bind(seed.to_owned())
+        .push(" AND group_id IS NOT NULL)), related_sources AS (SELECT s.resource_id FROM related_seed s JOIN resource d ON d.id=s.resource_id WHERE coalesce(d.doc->'attributes'->>'opted_out','')<>'true'), related_ids AS (SELECT i.resource_id FROM (SELECT resource_id FROM related_sources UNION SELECT alias_id FROM resource_alias WHERE root_id IN (SELECT resource_id FROM related_sources)) i CROSS JOIN LATERAL (SELECT f.created_at FROM reference f WHERE f.resource_id=i.resource_id AND f.kind='tag' AND f.created_at>=")
+        .push_bind(since)
+        .push(" AND f.created_at<=")
+        .push_bind(at)
+        .push(" ORDER BY f.created_at DESC LIMIT 1) t ORDER BY t.created_at DESC,i.resource_id LIMIT ")
+        .push_bind(search.related_seed_links as i64)
+        .push("), related_taggers AS (SELECT f.author,max(f.created_at) AS at FROM related_ids i CROSS JOIN LATERAL (SELECT f.author,f.created_at FROM reference f WHERE f.resource_id=i.resource_id AND f.kind='tag' AND f.created_at>=")
+        .push_bind(since)
+        .push(" AND f.created_at<=")
+        .push_bind(at)
+        .push(" ORDER BY f.created_at DESC LIMIT ")
+        .push_bind(search.related_tag_sample as i64)
+        .push(") f WHERE true");
+    scope(sql, q, page.reach);
+    sql.push(" GROUP BY f.author ORDER BY at DESC,f.author LIMIT ")
+        .push_bind(search.related_taggers as i64)
+        .push("), related_refs AS (SELECT a.root AS resource_id,t.author,max(x.created_at) AS at FROM related_taggers t CROSS JOIN LATERAL (SELECT f.resource_id,f.created_at FROM reference f WHERE f.author=t.author AND f.kind<>'post' AND f.created_at>=")
+        .push_bind(since)
+        .push(" AND f.created_at<=")
+        .push_bind(at)
+        .push(" ORDER BY f.created_at DESC LIMIT ")
+        .push_bind(search.related_refs_per_tagger as i64)
+        .push(") x CROSS JOIN LATERAL (SELECT coalesce((SELECT root_id FROM resource_alias WHERE alias_id=x.resource_id),x.resource_id) AS root) a WHERE a.root NOT IN (SELECT resource_id FROM related_seed) GROUP BY 1,t.author), related AS (SELECT resource_id,count(*) AS n,max(at) AS at");
+    // Its taggers: for its group's count (`eligible`) and the row's `because`.
+    sql.push(",string_agg(author,' ') AS authors FROM related_refs GROUP BY resource_id");
+    if q.collapse.is_none() {
+        // A row needs a crowd, so it never mirrors one person's references.
+        sql.push(" HAVING count(*)>=")
+            .push_bind(search.related_min_shared as i64);
+    }
+    sql.push("), ");
+}
+/// A trending page's `trend`: each resource's references inside its window (and with
+/// `collapse`, each group's, `group_trend`).
+fn push_trend(sql: &mut QueryBuilder<'_, Postgres>, page: &SearchPage<'_>) -> Result<(), ApiError> {
+    let (q, at) = (page.q, page.at);
+    // References made inside the window, counted once for all rows (in the same reach),
+    // relative to the instant the first page pinned.
+    let since = at - trend_window(q.window.as_deref())?;
+    // With `boost`, a reference by an author in the boost set counts twice.
+    sql.push("trend AS (SELECT f.resource_id,count(*)");
+    if let Some(boost) = page.boost {
+        sql.push("+count(*) FILTER (WHERE f.author=ANY(")
+            .push_bind(boost.authors.clone())
+            .push("))");
+    }
+    sql.push(" AS n FROM effective_reference f WHERE f.created_at>=")
+        .push_bind(since)
+        .push(" AND f.created_at<=")
+        .push_bind(at);
+    scope(sql, q, page.reach);
+    sql.push(" GROUP BY f.resource_id), ");
+    if q.collapse.is_some() {
+        // A collapsed row stands for its group: the window's references of every member
+        // resource, each counted once (a feed's instances can share a group).
+        sql.push("group_trend AS (SELECT m.group_id,sum(t.n) AS n FROM (SELECT DISTINCT group_id,resource_id FROM group_unit WHERE group_id IS NOT NULL) m JOIN trend t USING(resource_id) GROUP BY m.group_id), ");
+    }
+    Ok(())
+}
+/// `boost_refs`: per resource, the authors in the `boost` set who referenced it and the newest
+/// of their references.
+fn push_boost_refs(sql: &mut QueryBuilder<'_, Postgres>, boost: &crate::nexus::ReachSet) {
+    // The authors in the boost set who referenced each resource, and the newest of their
+    // references: read once by author (the set is bounded), never per candidate row.
+    sql.push("boost_refs AS (SELECT f.resource_id,count(DISTINCT f.author) AS n,max(f.created_at) AS at FROM effective_reference f WHERE f.author=ANY(")
+        .push_bind(boost.authors.clone())
+        .push(") GROUP BY f.resource_id), ");
+}
+/// The start of the rows' set (`filtered`; `eligible` with `collapse`; `related_pass` for
+/// related groups): every column of the row, and its rank in the page's order (a related row's
+/// `because` with it).
+fn push_ranked_rows(
+    sql: &mut QueryBuilder<'_, Postgres>,
+    page: &SearchPage<'_>,
+    related_groups: bool,
+) {
+    let q = page.q;
+    sql.push(if related_groups {
+        "related_pass AS (SELECT r.*,rel.at AS rel_at,rel.authors AS rel_authors,gu.group_id AS rel_group"
+    } else if q.collapse.is_some() {
+        "eligible AS (SELECT r.*, "
+    } else {
+        "filtered AS (SELECT r.*, "
+    });
+    if related_groups {
+        // Ranked once the rows that pass are known (`eligible` below).
+    } else if let Some(since) = page.since {
+        related_rank(sql, "rel", since);
+    } else if page.trending && q.collapse.is_some() {
+        sql.push("coalesce((SELECT g.n FROM group_unit u JOIN group_trend g USING(group_id) WHERE u.unit_id=r.unit_id),t.n)::double precision");
+    } else if page.trending {
+        sql.push("t.n::double precision");
+    } else if page.sort == Some("distance") {
+        sql.push("-");
+        page.spatial.distance(sql);
+    } else if page.sort == Some("start") {
+        sql.push("-extract(epoch FROM r.start_at)::double precision");
+    } else if page.sort == Some("recent") {
+        sql.push("coalesce(extract(epoch FROM s.newest_at),0)::double precision");
+    } else {
+        push_activity_rank(sql, page);
+    }
+    if !related_groups {
+        sql.push(" AS rank");
+    }
+    if page.related.is_some() && !related_groups {
+        // For `because`, on the page's rows only (`related_because`).
+        sql.push(",rel.n AS because_n,rel.authors AS because_authors");
+    }
+}
+/// The rank by activity: the activity score (with any boost) decayed to the page's instant; by
+/// relevance, after the text's match; a catalogue card nobody referenced by its fame, below
+/// every referenced unit.
+fn push_activity_rank(sql: &mut QueryBuilder<'_, Postgres>, page: &SearchPage<'_>) {
+    let (q, at) = (page.q, page.at);
+    let text = query_text(q).filter(|_| page.sort == Some("relevance"));
+    let indexed = text.is_some() && page.candidates.is_some();
+    // By activity, a catalogue card nobody referenced comes after every referenced unit (whose
+    // score is 0 or more), the best known first (`fame - 2`, below -1).
+    let by_fame = page.with_cards && !indexed;
+    if by_fame {
+        sql.push("CASE WHEN r.fame IS NOT NULL THEN r.fame::double precision-2.0 ELSE ");
+    }
+    if indexed {
+        // The text index's relevance times (1 + fame), plus the activity score (with any
+        // boost) at its weight (`search_index::ACTIVITY_WEIGHT`).
+        sql.push(format!(
+            "c.relevance+{:?}*(",
+            crate::search_index::ACTIVITY_WEIGHT
+        ));
+    } else if let Some(text) = text {
+        // The match's whole points, plus the activity score (with any boost) mapped into
+        // [0, 1) by a/(1+a), which keeps its order: it only breaks ties between matches
+        // that are equally good.
+        relevance(sql, q, page.reach, text);
+        sql.push("+1.0-1.0/(1.0+greatest(0.0,");
+    }
+    sql.push("(coalesce(s.score * exp(-ln(2.0)*greatest(0,extract(epoch FROM (")
+        .push_bind(at)
+        .push("::timestamptz-s.updated_at)))/2592000.0),0)");
+    if page.boost.is_some() {
+        // `boost`: BOOST_WEIGHT · log1p(authors in the set who referenced it), halved every
+        // 30 days since the newest of their references. Older than BOOST_HALF_LIVES halvings
+        // it is nothing: the decay would underflow a double (a reference dated 1900).
+        sql.push("+coalesce(CASE WHEN b.at<")
+            .push_bind(at)
+            .push(format!(
+                "::timestamptz-interval '{} days' THEN 0 ELSE {BOOST_WEIGHT}*ln(1+b.n)*exp(-ln(2.0)*greatest(0,extract(epoch FROM (",
+                BOOST_HALF_LIVES * 30
+            ))
+            .push_bind(at)
+            .push("::timestamptz-b.at)))/2592000.0) END,0)");
+    }
+    sql.push(")::double precision");
+    if indexed {
+        sql.push(")");
+    } else if text.is_some() {
+        sql.push("))");
+    }
+    if by_fame {
+        sql.push(" END");
+    }
+}
+/// What the rows are read from (the related set, the referenced units and catalogue cards, or
+/// `search_unit`), joined with the candidates, the scores, and the boost, group and trend sets
+/// the rank reads. With `prefix` and cards listed, the referenced units are the prefix's.
+fn push_from(
+    sql: &mut QueryBuilder<'_, Postgres>,
+    page: &SearchPage<'_>,
+    prefix: Option<&RankPrefix>,
+    bounded: Option<&[String]>,
+    related_groups: bool,
+) {
+    let q = page.q;
+    if page.related.is_some() {
+        // Each related resource once, as its own card (never once per occurrence), looked up one
+        // by one: the set is bounded, and a join would read every card.
+        sql.push(" FROM related rel CROSS JOIN LATERAL (SELECT * FROM resource_unit u WHERE u.id=rel.resource_id OFFSET 0) r");
+    } else if page.with_cards {
+        // The referenced units (the candidates' resources, with text) and the catalogue cards,
+        // each branch with its own filters as plain conditions: references and people's tags (and
+        // the labels a card built from a catalogue card shows) on the referenced units, labels
+        // (their tags) on the cards.
+        sql.push(" FROM (SELECT su.*,CASE WHEN su.doc->'catalogue'->>'catalogue'=ANY(")
+            .push_bind(page.labelled.clone())
+            .push(") AND jsonb_typeof(su.doc->'labels')='array' THEN ARRAY(SELECT jsonb_array_elements_text(su.doc->'labels')) ELSE '{}'::text[] END AS labels,NULL::real AS fame,NULL::text[] AS hidden_by");
+        push_units(sql, "su", bounded);
+        sql.push(" WHERE true");
+        if let Some(found) = page.candidates {
+            sql.push(" AND su.id=ANY(")
+                .push_bind(candidate_resources(&found.units))
+                .push(")");
+        }
+        if let Some(prefix) = prefix {
+            // A catalogue card nobody referenced ranks below every referenced unit (`fame -
+            // 2`), so below the prefix's bound (0 or more): a page that holds has none.
+            sql.push(" AND su.id=ANY(")
+                .push_bind(prefix.ids.clone())
+                .push(")");
+        }
+        push_referenced(sql, "su", q, page.reach, bounded.is_some());
+        push_tags_or_labels(
+            sql,
+            "su",
+            q,
+            page.reach,
+            page.tags,
+            page.labelled,
+            bounded.is_some(),
+        );
+        sql.push(" UNION ALL SELECT * FROM card_unit cu WHERE true");
+        if !page.tags.is_empty() {
+            sql.push(if q.match_mode.as_deref() == Some("all") {
+                " AND cu.labels@>"
+            } else {
+                " AND cu.labels&&"
+            })
+            .push_bind(page.tags.clone());
+        }
+        sql.push(") r");
+    } else {
+        push_units(sql, "r", bounded);
+    }
+    if let Some(found) = page.candidates {
+        push_candidate_join(sql, found, page.card_units);
+    }
+    sql.push(" LEFT JOIN resource_score s ON s.resource_id=r.id");
+    if page.boost.is_some() && !page.trending {
+        sql.push(" LEFT JOIN boost_refs b ON b.resource_id=r.id");
+    }
+    if related_groups {
+        sql.push(" LEFT JOIN group_unit gu ON gu.unit_id=r.unit_id AND gu.group_id IS NOT NULL");
+    }
+    if page.trending {
+        sql.push(" JOIN trend t ON t.resource_id=r.id");
+    }
+}
+/// The resources a page's rows are read from one by one: the text index's candidates', or the
+/// prefix's, each once; `None` for a page of every match, or of a catalogue too small to pay
+/// (`by_id`).
+fn bounded_resources(page: &SearchPage<'_>, prefix: Option<&RankPrefix>) -> Option<Vec<String>> {
+    if !page.by_id {
+        return None;
+    }
+    if let Some(found) = page.candidates {
+        return Some(candidate_resources(&found.units));
+    }
+    prefix.map(|prefix| {
+        let mut ids = prefix.ids.clone();
+        ids.sort();
+        ids.dedup();
+        ids
+    })
+}
+/// `search_unit` as `{alias}`: with `bounded`, only the units of those resources, each resource's
+/// read by its ID (its row, its feed's occurrences, by index); else every unit. The view's
+/// branches cannot be read by a list of IDs or a join: an occurrence's resource is behind its own
+/// view, so a page of a thousand resources would read every occurrence.
+fn push_units(sql: &mut QueryBuilder<'_, Postgres>, alias: &str, bounded: Option<&[String]>) {
+    match bounded {
+        Some(ids) => {
+            sql.push(" FROM unnest(")
+                .push_bind(ids.to_vec())
+                .push(format!("::text[]) bounded(id) CROSS JOIN LATERAL (SELECT * FROM search_unit u WHERE u.id=bounded.id OFFSET 0) {alias}"));
+        }
+        None => {
+            sql.push(format!(" FROM search_unit {alias}"));
+        }
+    }
+}
+/// The join of the rows with the text index's candidates (`found`) by unit, each with its
+/// relevance (`c`).
+fn push_candidate_join(
+    sql: &mut QueryBuilder<'_, Postgres>,
+    found: &crate::search_index::Candidates,
+    card_units: &CardUnits,
+) {
+    // The candidates by unit, each with its relevance: the referenced ones, and the catalogue
+    // cards still listed, each unit once (a card whose link a resource has is that resource; a
+    // card merged into another is that card's unit, at the better relevance of the two).
+    let listed: std::collections::HashMap<i64, &str> = card_units
+        .units
+        .iter()
+        .map(|u| (u.card, u.unit_id.as_str()))
+        .collect();
+    // Each unit at its first (best) candidate's relevance; found by its words when any of its
+    // candidates was (a merged unit's cards each matched in their own way).
+    let mut at: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut joined: Vec<(&str, f64, bool)> = vec![];
+    // A merged card is its own unit too (listed when the card it is merged into is not), and
+    // lends the main card its relevance.
+    for (unit, relevance, words) in found.units.iter().flat_map(|c| match c.card {
+        None => vec![(c.unit_id.as_str(), c.relevance, c.words)],
+        Some(card) => {
+            let own = listed.get(&card).map(|u| (*u, c.relevance, c.words));
+            let main = card_units
+                .merged
+                .get(&card)
+                .and_then(|main| listed.get(main))
+                .map(|u| (*u, c.relevance, c.words));
+            main.into_iter().chain(own).collect()
+        }
+    }) {
+        match at.get(unit) {
+            Some(&i) => joined[i].2 |= words,
+            None => {
+                at.insert(unit, joined.len());
+                joined.push((unit, relevance, words));
+            }
+        }
+    }
+    sql.push(" JOIN unnest(")
+        .push_bind(joined.iter().map(|c| c.0.to_owned()).collect::<Vec<_>>())
+        .push("::text[],")
+        .push_bind(joined.iter().map(|c| c.1).collect::<Vec<_>>())
+        .push("::float8[],")
+        .push_bind(joined.iter().map(|c| c.2).collect::<Vec<_>>())
+        .push("::bool[]) AS c(unit_id,relevance,words) ON c.unit_id=r.unit_id");
+}
+/// The rows' conditions: the candidates' or the prefix's resources (without cards listed), and
+/// every filter of the search.
+fn push_filters(
+    sql: &mut QueryBuilder<'_, Postgres>,
+    page: &SearchPage<'_>,
+    prefix: Option<&RankPrefix>,
+    per_row: bool,
+) -> Result<(), ApiError> {
+    let (q, at) = (page.q, page.at);
+    sql.push(" WHERE true");
+    if let (Some(found), false) = (page.candidates, page.with_cards) {
+        // By resource first: an occurrence's unit ID is computed, its resource's is a key.
+        sql.push(" AND r.id=ANY(")
+            .push_bind(candidate_resources(&found.units))
+            .push(")");
+    }
+    if let (Some(prefix), false) = (prefix, page.with_cards) {
+        sql.push(" AND r.id=ANY(")
+            .push_bind(prefix.ids.clone())
+            .push(")");
+    }
+    if page.related.is_some() {
+        // A post whose author has not opted in to search is never suggested, as it is never found by
+        // its text, nor counts toward its group (`eligible` reads the rows that pass).
+        sql.push(" AND coalesce(r.doc->'attributes'->>'opted_out','') <> 'true'");
+    }
+    page.spatial.apply(sql);
+    if let Some(venue) = &q.venue {
+        sql.push(" AND r.venue_id=").push_bind(venue.clone());
+    }
+    if let Some(collection) = q
+        .in_collection
+        .as_deref()
+        .and_then(crate::collections::parse)
+    {
+        // The collection's references, read by author and path (the key's prefix); an alias's
+        // count for its root.
+        sql.push(" AND r.id IN (SELECT coalesce(a.root_id,f.resource_id) FROM reference f LEFT JOIN resource_alias a ON a.alias_id=f.resource_id WHERE ");
+        crate::collections::push_items(sql, collection);
+        sql.push(")");
+    }
+    if page.sort == Some("start") {
+        sql.push(" AND r.start_at IS NOT NULL");
+    }
+    if let Some(types) = &q.type_name {
+        // Any of the types, each with its subtypes: a path that holds one of them.
+        sql.push(" AND r.type_path && ")
+            .push_bind(search_types("type", types, SEARCH_TYPES_MAX)?);
+    }
+    if let Some(types) = &q.exclude_type {
+        // None of the types, nor their subtypes: a card with a type whose path holds none of them.
+        sql.push(" AND r.type IS NOT NULL AND NOT coalesce(r.type_path && ")
+            .push_bind(search_types(
+                "exclude_type",
+                types,
+                SEARCH_EXCLUDED_TYPES_MAX,
+            )?)
+            .push(",false)");
+    }
+    if let Some(remote) = q.remote {
+        sql.push(" AND r.type_path @> ARRAY['JobPosting'] AND (coalesce(r.doc->'attributes'->>'remote','')='true')=")
+            .push_bind(remote);
+    }
+    for term in ingredient_terms(q)? {
+        // Whole words of the recipe's ingredient names (letters, digits, spaces, hyphens only).
+        sql.push(" AND r.type_path @> ARRAY['Recipe'] AND coalesce(r.doc->'attributes'->>'ingredients','') ~* ")
+            .push_bind(format!("\\m{term}\\M"));
+    }
+    if q.closed != Some(true) {
+        // A job posting past its end is closed: listed only on request.
+        sql.push(" AND NOT coalesce(r.type_path @> ARRAY['JobPosting'] AND r.end_at<=")
+            .push_bind(at)
+            .push(",false)");
+    }
+    if let Some(category) = &q.category {
+        sql.push(" AND r.category=").push_bind(category.clone());
+    }
+    if let Some(hosts) = &q.host {
+        // Any of the hosts, each exactly as the links' URLs name it.
+        sql.push(" AND r.host=ANY(")
+            .push_bind(search_hosts(hosts)?)
+            .push(")");
+    }
+    // Exact identifiers: a source's live keys or facts on the resource, or a key an exact lookup
+    // named it by (aliases read as roots); never a switched-off source's.
+    if let Some(KeyFilter { keys, fact }) = page.key {
+        sql.push(" AND r.id IN (SELECT resource_id FROM resource_key WHERE key=ANY(")
+            .push_bind(keys.clone())
+            .push(") AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off) UNION SELECT link_id FROM derived_link WHERE key=ANY(")
+            .push_bind(keys.clone())
+            .push(") AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off)");
+        if let Some((names, value)) = fact {
+            sql.push(" UNION SELECT resource_id FROM resource_fact WHERE name=ANY(")
+                .push_bind(names.clone())
+                .push(")")
+                .push(" AND value=")
+                .push_bind(value.clone())
+                .push(" AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off)");
+        }
+        sql.push(")");
+    }
+    if let Some(text) = query_text(q) {
+        sql.push(" AND (");
+        if page.candidates.is_some() {
+            // A unit the index found by its words still has text (a post found gone or emptied
+            // since the index's last pass keeps its tags, not its words); any other candidate
+            // matches as without the index.
+            sql.push("c.words AND (coalesce(r.name,'')<>'' OR r.search_text<>''::tsvector) OR ");
+        }
+        push_text_match(sql, text);
+        // A post whose author has not opted in to search is never found by its text.
+        sql.push(") AND coalesce(r.doc->'attributes'->>'opted_out','') <> 'true'");
+    }
+    if page.related.is_none() && !page.with_cards {
+        // (A related row is referenced by a sampled tagger, who is in scope.)
+        push_referenced(sql, "r", q, page.reach, per_row);
+    }
+    if !page.with_cards {
+        // People's tags, and the labels of the cards built from a catalogue card when there are any.
+        let labelled: &[String] = if page.backed { page.labelled } else { &[] };
+        push_tags_or_labels(sql, "r", q, page.reach, page.tags, labelled, per_row);
+    }
+    Ok(())
+}
+/// The related groups' `eligible` (ranked over the rows that pass), and with `collapse` the
+/// rows one per group (`filtered`).
+fn push_collapse(
+    sql: &mut QueryBuilder<'_, Postgres>,
+    page: &SearchPage<'_>,
+    related_groups: bool,
+) {
+    if let (true, Some(since)) = (related_groups, page.since) {
+        // Each row's group (or the row alone) over the rows that pass: its members' taggers
+        // together, counted once, and the newest of their references. A window over the rows,
+        // never a join of two of these sets, whose sizes the planner cannot know.
+        sql.push("), eligible AS (SELECT ")
+            .push(UNIT_COLUMNS)
+            .push(",");
+        related_rank(sql, "g", since);
+        // For `because`, on the page's rows only (`related_because`).
+        sql.push(" AS rank,g.n AS because_n,p.group_authors AS because_authors FROM (SELECT p.*,max(p.rel_at) OVER w AS group_at,string_agg(p.rel_authors,' ') OVER w AS group_authors FROM related_pass p WINDOW w AS (PARTITION BY coalesce(p.rel_group,p.id))) p CROSS JOIN LATERAL (SELECT count(DISTINCT a) AS n,p.group_at AS at FROM unnest(string_to_array(p.group_authors,' ')) a) g WHERE g.n>=")
+            .push_bind(page.config.search.related_min_shared as i64);
+    }
+    if page.q.collapse.is_some() {
+        // One row per group: the member with the most references (ties by ID), as itself.
+        // The references are counted once, for the grouped rows only, through the base table's
+        // index (their IDs and their aliases'), at most `collapse_refs_per_member` each: a popular
+        // member costs the cap, not its history.
+        let cap = page.config.search.collapse_refs_per_member as i64;
+        sql.push("), grouped AS (SELECT DISTINCT x.id FROM eligible x JOIN group_unit g ON g.unit_id=x.unit_id AND g.group_id IS NOT NULL), grouped_ids AS (SELECT id AS root,id AS base FROM grouped UNION ALL SELECT a.root_id,a.alias_id FROM resource_alias a WHERE a.root_id IN (SELECT id FROM grouped)), grouped_refs AS (SELECT gi.root AS resource_id,least(sum(c.n),")
+            .push_bind(cap)
+            .push(") AS refs FROM grouped_ids gi CROSS JOIN LATERAL (SELECT count(*) AS n FROM (SELECT 1 FROM reference f WHERE f.resource_id=gi.base AND f.kind<>'post' LIMIT ")
+            .push_bind(cap)
+            .push(") x) c GROUP BY gi.root), filtered AS (SELECT DISTINCT ON(coalesce(u.group_id,e.unit_id)) e.* FROM eligible e LEFT JOIN group_unit u ON u.unit_id=e.unit_id AND u.group_id IS NOT NULL LEFT JOIN grouped_refs c ON c.resource_id=e.id ORDER BY coalesce(u.group_id,e.unit_id),coalesce(c.refs,0) DESC,");
+        if page.with_cards {
+            // A card and the listed resource of its link share the ID, the group and the
+            // references: the resource is the row.
+            sql.push("e.fame IS NOT NULL,");
+        }
+        sql.push("e.id,e.unit_id");
+    }
+}
+/// `page`: the rows past the cursor, best ranked first, one more than the limit (with cards
+/// listed, each unit once and no card a listed unit stands for).
+fn push_page_cte(sql: &mut QueryBuilder<'_, Postgres>, page: &SearchPage<'_>) {
+    if page.with_cards {
+        // A catalogue card whose link a listed resource has is that resource: one row per unit,
+        // the resource's. A card that another listed unit stands for (`hidden_by`: a referenced
+        // card built from it or from its thing's card in another catalogue, the card it is merged
+        // into) is left out, once every filter has passed: a unit that fails them hides nothing.
+        let present = if page.q.collapse.is_some() {
+            "eligible"
+        } else {
+            "filtered"
+        };
+        sql.push("), page AS (SELECT * FROM (SELECT DISTINCT ON (unit_id) * FROM (")
+            .push(not_hidden("filtered", present))
+            .push(") v ORDER BY unit_id,fame IS NOT NULL) d");
+    } else {
+        sql.push("), page AS (SELECT * FROM filtered");
+    }
+    if let Some(c) = page.cursor {
+        sql.push(" WHERE (rank,unit_id)<(")
+            .push_bind(c.score)
+            .push(",")
+            .push_bind(c.id.clone())
+            .push(")");
+    }
+    sql.push(" ORDER BY rank DESC,unit_id DESC LIMIT ")
+        .push_bind((page.q.limit.unwrap_or(50) + 1) as i64)
+        .push(")");
+}
+/// The set the facets count, its name returned (`counted` with cards listed, which it adds).
+fn push_counted(sql: &mut QueryBuilder<'_, Postgres>, page: &SearchPage<'_>) -> &'static str {
+    // Facets count every matching link, collapsed or not: with cards, each unit once, as the page
+    // lists it (the resource of a card's link, not the card).
+    match (page.q.collapse.is_some(), page.with_cards) {
+        (true, false) => "eligible",
+        (false, false) => "filtered",
+        (collapsed, true) => {
+            let set = if collapsed { "eligible" } else { "filtered" };
+            sql.push(", counted AS (SELECT DISTINCT ON (unit_id) * FROM (")
+                .push(not_hidden(set, set))
+                .push(") v ORDER BY unit_id,fame IS NOT NULL)");
+            "counted"
+        }
+    }
+}
+/// The statement's `items`: the page's rows as JSON, each with its group hint, also-on links and
+/// same-event or same-recording hints (a related row's `because` too).
+fn push_page_items(sql: &mut QueryBuilder<'_, Postgres>, page: &SearchPage<'_>) {
+    sql.push(" SELECT coalesce((SELECT jsonb_agg(");
+    if page.related.is_some() {
+        related_because(sql, "to_jsonb(p)", "p.because_n", "p.because_authors");
+    } else {
+        sql.push("to_jsonb(p)");
+    }
+    if page.config.groups.enabled {
+        sql.push(" || jsonb_build_object('group',group_hint(p.unit_id),'also_on',also_on(p.unit_id,p.unit_id,8,true))");
+    } else {
+        sql.push(" || jsonb_build_object('also_on',also_on(p.unit_id,p.unit_id,8,false))");
+    }
+    if let Some((events, recordings)) = hint_flags(page.config) {
+        sql.push(format!(
+            " || jsonb_build_object('maybe_same',{})",
+            maybe_same_sql("p.unit_id", "p.type_path", 3, events, recordings)
+        ));
+    }
+    sql.push(" ORDER BY rank DESC,unit_id DESC) FROM page p),'[]') AS items, ");
+}
+/// The statement's `facets` (each asked one counted over `counted`, else NULL), then its
+/// `revision` ([`REVISION`]).
+fn push_facets(sql: &mut QueryBuilder<'_, Postgres>, page: &SearchPage<'_>, counted: &str) {
+    let (q, asked) = (page.q, page.asked);
+    sql.push("jsonb_build_object('type',");
+    if asked.types {
+        sql.push("coalesce((SELECT jsonb_agg(jsonb_build_object('type',type,'count',count) ORDER BY count DESC,type) FROM (SELECT r.type,count(DISTINCT r.unit_id) AS count FROM ")
+            .push(counted)
+            .push(" r WHERE r.type IS NOT NULL GROUP BY r.type) t),'[]')");
+    } else {
+        sql.push("NULL");
+    }
+    sql.push(",'tags',");
+    if asked.tags && page.with_cards {
+        // People's tags and catalogue cards' labels together.
+        sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,label) FROM (SELECT l.label,count(DISTINCT l.unit_id) AS count FROM (SELECT r.unit_id,f.label FROM ")
+            .push(counted)
+            .push(" r JOIN effective_reference f ON r.id=f.resource_id WHERE f.label IS NOT NULL");
+        scope(sql, q, page.reach);
+        sql.push(" UNION ALL SELECT r.unit_id,x.label FROM ")
+            .push(counted)
+            .push(" r CROSS JOIN unnest(r.labels) x(label)) l GROUP BY l.label ORDER BY count DESC,l.label LIMIT ")
+            .push_bind(FACET_LIST_CAP)
+            .push(") t),'[]')");
+    } else if asked.tags && page.backed {
+        // People's tags and the labels of the cards built from a catalogue card together.
+        sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,label) FROM (SELECT l.label,count(DISTINCT l.unit_id) AS count FROM (SELECT r.unit_id,f.label FROM ")
+            .push(counted)
+            .push(" r JOIN effective_reference f ON r.id=f.resource_id WHERE f.label IS NOT NULL");
+        scope(sql, q, page.reach);
+        sql.push(" UNION ALL SELECT r.unit_id,x.label FROM ")
+            .push(counted)
+            .push(" r CROSS JOIN LATERAL jsonb_array_elements_text(CASE WHEN r.doc->'catalogue'->>'catalogue'=ANY(")
+            .push_bind(page.labelled.clone())
+            .push(") AND jsonb_typeof(r.doc->'labels')='array' THEN r.doc->'labels' ELSE '[]'::jsonb END) x(label) WHERE (SELECT x.catalogue_card FROM resource x WHERE x.id=r.id) IS NOT NULL) l GROUP BY l.label ORDER BY count DESC,l.label LIMIT ")
+            .push_bind(FACET_LIST_CAP)
+            .push(") t),'[]')");
+    } else if asked.tags {
+        sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,label) FROM (SELECT f.label,count(DISTINCT r.unit_id) AS count FROM ")
+            .push(counted)
+            .push(" r JOIN effective_reference f ON r.id=f.resource_id WHERE f.label IS NOT NULL");
+
+        scope(sql, q, page.reach);
+        sql.push(" GROUP BY f.label ORDER BY count DESC,f.label LIMIT ")
+            .push_bind(FACET_LIST_CAP)
+            .push(") t),'[]')");
+    } else {
+        sql.push("NULL");
+    }
+    sql.push(",'host',");
+    if asked.hosts {
+        // One pass over the set: per host its count, a few of its links and the site name its
+        // documents give most often that is not the host (ties by text, so the same set always
+        // gives the same name), for the service's name (`HostFacet::site`, `lookups::host_site`). A host that
+        // `pubky://` objects use is a user's key, not a service; a value over the filter's 256
+        // bytes, or one with a comma (which `host=` reads as two), could not be filtered by.
+        sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,host) FROM (SELECT r.host,count(DISTINCT r.unit_id) AS count,(array_agg(DISTINCT r.uri ORDER BY r.uri))[1:")
+            .push_bind(FACET_SITE_SAMPLE)
+            .push("] AS uris,(SELECT n.s FROM unnest(array_agg(CASE WHEN btrim(r.doc->>'site') NOT IN ('',r.host,regexp_replace(r.host,'^www\\.','')) THEN r.doc->>'site' END)) n(s) WHERE n.s IS NOT NULL GROUP BY n.s ORDER BY count(*) DESC,n.s COLLATE \"C\" LIMIT 1) AS site FROM ")
+            .push(counted)
+            .push(" r WHERE r.host IS NOT NULL AND r.host<>'' AND octet_length(r.host)<=256 AND strpos(r.host,',')=0 GROUP BY r.host HAVING bool_and(r.uri NOT LIKE 'pubky://%') ORDER BY count DESC,r.host LIMIT ")
+            .push_bind(FACET_LIST_CAP)
+            .push(") t),'[]')");
+    } else {
+        sql.push("NULL");
+    }
+    sql.push(",'category',");
+    if asked.categories {
+        sql.push("coalesce((SELECT jsonb_agg(to_jsonb(t) ORDER BY count DESC,category) FROM (SELECT r.category,count(DISTINCT r.unit_id) AS count FROM ")
+            .push(counted)
+            .push(" r WHERE r.category IS NOT NULL AND octet_length(r.category)<=256 GROUP BY r.category ORDER BY count DESC,r.category LIMIT ")
+            .push_bind(FACET_LIST_CAP)
+            .push(") t),'[]')");
+    } else {
+        sql.push("NULL");
+    }
+    sql.push(format!(") AS facets, {REVISION} AS revision"));
+}
+/// The page's row: `sql` read in the prefix's `snapshot` when there is one, else in a
+/// transaction of its own when it holds a turn's budget (`postgres_deadline`), else on the pool.
+/// Past the budget or the pool's statement timeout, the search answers 503.
+async fn read_page_row(
+    pool: &PgPool,
+    mut sql: QueryBuilder<'_, Postgres>,
+    explain: Option<QueryBuilder<'_, Postgres>>,
+    persistent: bool,
+    snapshot: &mut Option<sqlx::Transaction<'static, Postgres>>,
+    postgres_deadline: Option<std::time::Instant>,
+) -> Stage<sqlx::postgres::PgRow> {
+    // A read that holds a text-search turn (a text the index left to Postgres) stops with the
+    // turn's budget, not the pool's 5 s: past it, the search answers as a busy index does.
+    // The read runs in the prefix's snapshot when there is one, else in a transaction of
+    // its own when it holds a turn's budget, else on the pool.
+    let mut own = None;
+    if postgres_deadline.is_some() && snapshot.is_none() {
+        own = Some(pool.begin().await?);
+    }
+    let read = async {
+        // A test's plan first, where the page reads (`record_page_plans`).
+        if let Some(mut explain) = explain {
+            let plan: Value = match snapshot.as_mut().or(own.as_mut()) {
+                Some(tx) => explain.build_query_scalar().fetch_one(&mut **tx).await?,
+                None => explain.build_query_scalar().fetch_one(pool).await?,
+            };
+            keep_page_plan(plan);
+        }
+        let read = match snapshot.as_mut().or(own.as_mut()) {
+            Some(tx) => {
+                keep_to_deadline(tx, postgres_deadline).await?;
+                sql.build()
+                    .persistent(persistent)
+                    .fetch_one(&mut **tx)
+                    .await
+            }
+            None => sql.build().persistent(persistent).fetch_one(pool).await,
+        };
+        // `query_canceled` under a turn: its budget ran out during the read; without one, the
+        // pool's statement timeout did.
+        read.map_err(|e| page_read_error(e, postgres_deadline))
+    };
+    let row = match read.await {
+        Err(error) if is_card_read_busy(&error) => {
+            return Ok(ControlFlow::Break(text_search_busy()))
+        }
+        Err(error) if is_search_timed_out(&error) => {
+            return Ok(ControlFlow::Break(search_ran_past()))
+        }
+        read => read?,
+    };
+    if let Some(tx) = own {
+        tx.commit().await?;
+    }
+    Ok(ControlFlow::Continue(row))
+}
+/// The page's items from its row, at most `limit`, and the next page's cursor when the row holds
+/// more.
+fn page_items(
+    row: &sqlx::postgres::PgRow,
+    limit: usize,
+    at: DateTime<Utc>,
+    filter: String,
+    cursor_mac: &SimpleHmac<blake3::Hasher>,
+) -> Result<(Vec<Value>, Option<String>), ApiError> {
     let mut items: Vec<Value> = serde_json::from_value(row.try_get("items")?)?;
-    let has_more = items.len() > q.limit.unwrap_or(50);
-    items.truncate(q.limit.unwrap_or(50));
+    let has_more = items.len() > limit;
+    items.truncate(limit);
     let next = if has_more {
         let last = items.last().expect("nonempty page");
         Some(
@@ -4754,12 +5387,19 @@ async fn search_in_turn(
                 at,
                 filter,
             }
-            .encode(&state.cursor_mac)?,
+            .encode(cursor_mac)?,
         )
     } else {
         None
     };
-    let facets = if asked.any() {
+    Ok((items, next))
+}
+/// The facets asked for, from the row's `facets`.
+fn page_facets(
+    row: &sqlx::postgres::PgRow,
+    asked: FacetsAsked,
+) -> Result<Option<Facets>, ApiError> {
+    Ok(if asked.any() {
         let values: Value = row.try_get("facets")?;
         let list = |key: &str| values[key].as_array().cloned();
         Some(Facets {
@@ -4812,29 +5452,50 @@ async fn search_in_turn(
         })
     } else {
         None
-    };
+    })
+}
+/// The page's ETag: the hash of the search, the row's `revision`, the reach sets' revisions and
+/// what else changes the page without a write.
+fn page_etag(
+    page: &SearchPage<'_>,
+    row: &sqlx::postgres::PgRow,
+    reach_revision: &ReachRevisions,
+) -> Result<String, ApiError> {
     let revision: Value = row.try_get("revision")?;
-    let etag = format!(
+    Ok(format!(
         "\"{}\"",
         // Relative times (`from=now`) resolve per request: hash the resolved window too. A
         // trending or related page counts references in a window that ends at the request's
         // instant: its minute is hashed, so the page is not answered 304 once rows have left
         // the window with no write in between.
         blake3::hash(&serde_json::to_vec(&(
-            q.clone(),
+            page.q,
             revision,
             reach_revision,
-            spatial.from,
-            spatial.to,
-            (trending || related.is_some()).then(|| at.timestamp().div_euclid(60)),
+            page.spatial.from,
+            page.spatial.to,
+            (page.trending || page.related.is_some()).then(|| page.at.timestamp().div_euclid(60)),
             SEARCH_SHAPE,
             // The text index lags the database by a pass: its own revision.
-            candidates.as_ref().map(|c| c.revision),
+            page.candidates.as_ref().map(|c| c.revision),
             // The catalogues that are on: switching one off changes what is listed.
-            (with_cards || backed).then_some(&catalogues),
+            (page.with_cards || page.backed).then_some(page.catalogues),
         ))?)
         .to_hex()
-    );
+    ))
+}
+/// The search's answer: 304 when `If-None-Match` names `etag`, else the page's cards (with their
+/// references and labels), the next page's cursor and the facets; with the ETag and a 30 s
+/// `Cache-Control`.
+async fn search_response(
+    state: &AppState,
+    headers: &HeaderMap,
+    page: &SearchPage<'_>,
+    etag: String,
+    items: Vec<Value>,
+    next: Option<String>,
+    facets: Option<Facets>,
+) -> Result<Response, ApiError> {
     let mut response = if headers
         .get(header::IF_NONE_MATCH)
         .and_then(|h| h.to_str().ok())
@@ -4868,7 +5529,7 @@ async fn search_in_turn(
         Json(SearchResponse {
             items: cards,
             cursor: next,
-            reach_truncated: [&reach, &boost]
+            reach_truncated: [page.reach, page.boost]
                 .iter()
                 .any(|set| set.as_ref().is_some_and(|r| r.truncated)),
             facets,
@@ -5381,8 +6042,8 @@ pub async fn map_clusters(
             )?)
             .push(",false)");
     }
-    push_referenced(&mut sql, "r", &q, &reach);
-    push_tags_or_labels(&mut sql, "r", &q, &reach, &tags, &labelled);
+    push_referenced(&mut sql, "r", &q, &reach, false);
+    push_tags_or_labels(&mut sql, "r", &q, &reach, &tags, &labelled, false);
     // A job posting past its end is closed: search leaves it out, and so does its cell.
     sql.push(" AND NOT coalesce(r.type_path @> ARRAY['JobPosting'] AND r.end_at<=")
         .push_bind(at)
