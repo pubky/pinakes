@@ -364,3 +364,120 @@ async fn indexes_and_time_columns_are_named_for_what_they_are(pool: PgPool) {
     .unwrap();
     assert_eq!(times, Vec::<String>::new());
 }
+
+/// The catalogue cards' point indexes hold only cards with a point (a GiST index keeps an entry
+/// for a NULL, which no reader asks for), and the readers' place tests still pick them: near a
+/// point (`ST_DWithin`, nearest first; search and the OSM rules), within any of several boxes
+/// (`&&`), each also as a generic plan of bound values.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_point_indexes_hold_only_points_and_serve_every_place_test(pool: PgPool) {
+    let predicates: Vec<(String, String)> = sqlx::query_as(
+        "SELECT c.relname::text,pg_get_expr(i.indpred,i.indrelid) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_am am ON am.oid=c.relam WHERE i.indrelid='catalogue_card'::regclass AND am.amname='gist' ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        predicates.len(),
+        2 * pinakes_core::catalogue::Catalogue::ALL.len()
+    );
+    for (index, predicate) in &predicates {
+        assert!(
+            predicate.ends_with("AND (point IS NOT NULL))"),
+            "{index}: {predicate}"
+        );
+    }
+    // Wikidata and OSM cards, a tenth of them with a point.
+    sqlx::query("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,point,content_hash,seen_generation) SELECT c,c,'x'||n,'https://example.org/'||c||'/'||n,'Place','P'||n,CASE WHEN n%10=0 THEN ST_SetSRID(ST_MakePoint((n%360)-180,(n%170)-85),4326) END,sha256(n::text::bytea),1 FROM generate_series(1,20000) n CROSS JOIN (VALUES ('wikidata'),('osm')) x(c)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE catalogue_card")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let near = "SELECT id FROM catalogue_card c WHERE c.catalogue='wikidata' AND ST_DWithin(c.point::geography,ST_SetSRID(ST_MakePoint($1,$2),4326)::geography,$3) ORDER BY c.point::geography<->ST_SetSRID(ST_MakePoint($1,$2),4326)::geography LIMIT 10";
+    let boxes = "SELECT id FROM catalogue_card c WHERE c.catalogue='wikidata' AND (c.point && ST_MakeEnvelope($1,$2,$1+1,$2+1,4326) OR c.point && ST_MakeEnvelope($1+5,$2,$1+6,$2+1,4326)) ORDER BY c.point<->ST_SetSRID(ST_MakePoint($1,$2),4326) LIMIT 10";
+    let rules = "SELECT source_id FROM catalogue_card WHERE catalogue='osm' AND ST_DWithin(point::geography,ST_SetSRID(ST_MakePoint($1,$2),4326)::geography,$3) ORDER BY point::geography <-> ST_SetSRID(ST_MakePoint($1,$2),4326)::geography LIMIT 5";
+    for (name, sql, index, args) in [
+        (
+            "near",
+            near,
+            "catalogue_card_geography_wikidata_idx",
+            "(9.5,47.1,500000)",
+        ),
+        (
+            "boxes",
+            boxes,
+            "catalogue_card_point_wikidata_idx",
+            "(9.5,47.1)",
+        ),
+        (
+            "rules",
+            rules,
+            "catalogue_card_geography_osm_idx",
+            "(9.5,47.1,500000)",
+        ),
+    ] {
+        let types = if args.matches(',').count() == 2 {
+            "(float8,float8,float8)"
+        } else {
+            "(float8,float8)"
+        };
+        for mode in ["auto", "force_generic_plan"] {
+            let mut conn = pool.acquire().await.unwrap();
+            sqlx::query(&format!("SET plan_cache_mode={mode}"))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            sqlx::query(&format!("PREPARE shape{types} AS {sql}"))
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+            let plan: Vec<String> = sqlx::query_scalar(&format!("EXPLAIN EXECUTE shape{args}"))
+                .fetch_all(&mut *conn)
+                .await
+                .unwrap();
+            let plan = plan.join("\n");
+            assert!(plan.contains(index), "{name} {mode}: {plan}");
+            sqlx::query("DEALLOCATE shape")
+                .execute(&mut *conn)
+                .await
+                .unwrap();
+        }
+    }
+}
+
+/// A trigger function that tests for a DELETE is bound to fire on one (no branch only a delete
+/// takes is left that none runs), and the row triggers that fire on DELETE are these: a binding
+/// that starts or stops firing on DELETE is noticed here. The deletes of occurrences, keys and
+/// group members are marked once per statement instead.
+#[sqlx::test(migrations = "../../migrations")]
+async fn every_delete_branch_has_a_trigger_that_takes_it(pool: PgPool) {
+    let dead: Vec<String> = sqlx::query_scalar(
+        "SELECT p.proname::text FROM pg_proc p WHERE p.prorettype='trigger'::regtype AND p.prosrc ~ $$TG_OP *(=|<>) *'DELETE'$$ AND NOT EXISTS (SELECT 1 FROM pg_trigger t WHERE t.tgfoid=p.oid AND (t.tgtype & 8)<>0) ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(dead, Vec::<String>::new());
+    let on_delete: Vec<String> = sqlx::query_scalar(
+        "SELECT tgrelid::regclass::text||'.'||tgname||' '||tgfoid::regproc::text FROM pg_trigger WHERE NOT tgisinternal AND (tgtype & 1)<>0 AND (tgtype & 8)<>0 ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        on_delete,
+        [
+            "also_on_source_off.also_on_source_switched also_on_source_switched",
+            "derived_link.derived_link_named_group_dirty mark_named_group_dirty",
+            "osm_place.osm_search_index_insert queue_search_index_osm",
+            "reference.reference_search_index queue_search_index",
+            "resource.resource_search_index_insert queue_search_index",
+            "resource_alias.alias_search_index queue_search_index_alias",
+            "resource_fact.same_recording_fact_dirty mark_same_recording_dirty",
+            "resource_score.score_search_index queue_search_index",
+        ]
+    );
+}

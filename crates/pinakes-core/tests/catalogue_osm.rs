@@ -871,11 +871,12 @@ async fn cluster_totals_agree_across_zoom_12_and_13(pool: PgPool) {
 }
 
 /// The per-cell totals follow every write: an import, a move across cells, a type change, a
-/// removal and a truncate leave each level equal to the cards' own count.
+/// removal, a drop and a truncate leave each level equal to the cards' own count, with no cell
+/// that holds no card.
 #[sqlx::test(migrations = "../../migrations")]
 async fn the_cell_totals_follow_every_write(pool: PgPool) {
     let check = |pool: PgPool, when: &'static str| async move {
-        let cells = "SELECT level::int,cx,cy,catalogue,type,cards,round(sum_lon::numeric,6)::text,round(sum_lat::numeric,6)::text FROM catalogue_map_cell WHERE cards<>0 ORDER BY 1,2,3,4,5";
+        let cells = "SELECT level::int,cx,cy,catalogue,type,cards,round(sum_lon::numeric,6)::text,round(sum_lat::numeric,6)::text FROM catalogue_map_cell ORDER BY 1,2,3,4,5";
         let wanted = "SELECT l.level,floor((ST_X(point)+180)/(360.0/(4<<l.level)))::int,floor((ST_Y(point)+90)/(360.0/(4<<l.level)))::int,catalogue,type,count(*),round(sum(ST_X(point))::numeric,6)::text,round(sum(ST_Y(point))::numeric,6)::text FROM catalogue_card CROSS JOIN (VALUES (4),(6),(8),(10),(12)) l(level) WHERE point IS NOT NULL GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5";
         type Row = (i32, i32, i32, String, String, i64, String, String);
         let got: Vec<Row> = sqlx::query_as(cells).fetch_all(&pool).await.unwrap();
@@ -917,6 +918,43 @@ async fn the_cell_totals_follow_every_write(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(check(pool.clone(), "delete").await, 5);
+    // Moved within its coarse cells only: those keep their count (their sums move), the fine
+    // ones change.
+    let mut nudged = engel();
+    nudged.point = Some(Point {
+        lat: VADUZ.0,
+        lon: VADUZ.1 + 0.05,
+    });
+    store::upsert(&pool, Catalogue::Osm, 1, &[nudged], None)
+        .await
+        .unwrap();
+    assert_eq!(check(pool.clone(), "nudge").await, 5);
+    // Moved and then removed in one transaction, and another card put into the same cells: the
+    // move is counted at the commit, after the removal and the new card. The counts stay exact
+    // (a coarse cell's sums may move by the distance moved: no writer does this).
+    let mut tx = pool.begin().await.unwrap();
+    for sql in [
+        "UPDATE catalogue_card SET point=ST_SetSRID(ST_MakePoint(9.6215,47.1913),4326) WHERE source_id='node/42'",
+        "DELETE FROM catalogue_card WHERE source_id='node/42'",
+        "INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,point,seen_generation,content_hash) VALUES('osm','osm','node/77','https://www.openstreetmap.org/node/77','Place','Other',ST_SetSRID(ST_MakePoint(9.6415,47.2113),4326),1,sha256('node/77'))",
+    ] {
+        sqlx::query(sql).execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+    let counts =
+        "SELECT level::int,cx,cy,catalogue,type,cards FROM catalogue_map_cell ORDER BY 1,2,3,4,5";
+    let wanted = "SELECT l.level,floor((ST_X(point)+180)/(360.0/(4<<l.level)))::int,floor((ST_Y(point)+90)/(360.0/(4<<l.level)))::int,catalogue,type,count(*) FROM catalogue_card CROSS JOIN (VALUES (4),(6),(8),(10),(12)) l(level) WHERE point IS NOT NULL GROUP BY 1,2,3,4,5 ORDER BY 1,2,3,4,5";
+    type Count = (i32, i32, i32, String, String, i64);
+    let got: Vec<Count> = sqlx::query_as(counts).fetch_all(&pool).await.unwrap();
+    let want: Vec<Count> = sqlx::query_as(wanted).fetch_all(&pool).await.unwrap();
+    assert_eq!(got, want, "moved, removed, another");
+    assert_eq!(got.len(), 5);
+    store::drop_catalogue(&pool, Catalogue::Osm, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(check(pool.clone(), "drop").await, 0);
+    import(&pool, &[engel(), atm]).await;
+    check(pool.clone(), "again").await;
     sqlx::query("TRUNCATE catalogue_card CASCADE")
         .execute(&pool)
         .await
@@ -1018,6 +1056,98 @@ async fn referenced_map_links_are_checked_first(pool: PgPool) {
         Some(referenced.as_str())
     );
     assert!(links.first().unwrap().referenced);
+}
+
+/// A full import's stamp of unchanged cards with points takes no lock and copies no row: it
+/// goes on while another transaction holds the cells' lock (`locks::MAP_CELLS`), and no update
+/// trigger of the card table keeps the updated rows (transition tables). A card that moves waits
+/// for the lock.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_stamp_takes_no_lock_and_copies_nothing(pool: PgPool) {
+    let copying: Vec<String> = sqlx::query_scalar(
+        "SELECT tgname::text FROM pg_trigger WHERE tgrelid='catalogue_card'::regclass AND (tgtype & 16)<>0 AND (tgoldtable IS NOT NULL OR tgnewtable IS NOT NULL)",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(copying, Vec::<String>::new());
+    let atm = osm("node", 1, &[("amenity", "atm")], (47.1412, 9.5217));
+    import(&pool, &[engel(), atm.clone()]).await;
+    let mut holder = pool.begin().await.unwrap();
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(pinakes_core::locks::MAP_CELLS)
+        .execute(&mut *holder)
+        .await
+        .unwrap();
+    let unchanged = [engel(), atm.clone()];
+    let stamp = store::upsert(&pool, Catalogue::Osm, 2, &unchanged, None);
+    let report = tokio::time::timeout(std::time::Duration::from_secs(10), stamp)
+        .await
+        .expect("the stamp waited on the cells' lock")
+        .unwrap();
+    assert_eq!((report.unchanged, report.changed), (2, 0));
+    let mut moved = atm;
+    moved.point = Some(Point {
+        lat: 10.0,
+        lon: -70.0,
+    });
+    let pool2 = pool.clone();
+    let mover =
+        tokio::spawn(async move { store::upsert(&pool2, Catalogue::Osm, 2, &[moved], None).await });
+    // The move waits for the lock (taken as its transaction commits).
+    let mut waited = false;
+    for _ in 0..1000 {
+        let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND NOT granted AND classid=0 AND objid=$1::bigint::oid AND objsubid=1")
+            .bind(pinakes_core::locks::MAP_CELLS)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        if waiting > 0 {
+            waited = true;
+            break;
+        }
+        assert!(!mover.is_finished(), "a moved card took no lock");
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    assert!(waited, "a moved card never waited on the cells' lock");
+    holder.commit().await.unwrap();
+    assert_eq!(mover.await.unwrap().unwrap().changed, 1);
+    // A move takes the lock only as its transaction commits, after every other write of it (an
+    // importer's marks for the join): one holding the lock never waits for another's marks.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("UPDATE catalogue_card SET point=ST_SetSRID(ST_MakePoint(9.6,47.2),4326) WHERE source_id='node/42'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let held: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM pg_locks WHERE pid=pg_backend_pid() AND locktype='advisory'",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    assert_eq!(held, 0, "a move took the cells' lock before its commit");
+    tx.commit().await.unwrap();
+    let at: i64 = sqlx::query_scalar("SELECT count(*) FROM catalogue_map_cell WHERE level=12 AND cards>0 AND cx=floor((9.6+180)/(360.0/(4<<12)))::int AND cy=floor((47.2+90)/(360.0/(4<<12)))::int")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(at, 1);
+}
+
+/// A map cell's type is a card's type name (`is_card_type`), as the cards' own: the table refuses
+/// another.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_map_cell_takes_only_a_card_type(pool: PgPool) {
+    let insert = |r#type: &str| {
+        format!("INSERT INTO catalogue_map_cell VALUES (4,0,0,'osm','{type}',1,0,0)")
+    };
+    sqlx::query(&insert("Place")).execute(&pool).await.unwrap();
+    let error = sqlx::query(&insert("schema:Place"))
+        .execute(&pool)
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("catalogue_map_cell_type_check"), "{error}");
 }
 
 /// Two transactions writing points of one catalogue into the same cells in opposite orders do
@@ -1515,4 +1645,49 @@ async fn shared_links_are_marked_due_in_id_order(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(due, 2);
+}
+
+/// A busy cell (12,000 cards, coordinate sums of about two million) written in pages of 37 and
+/// removed in pages of 41 leaves no cell, though its sums end with rounding left over (some 2e-9
+/// at the coarsest level here); and a drop leaves no cell of its catalogue, not even one whose
+/// count drifted.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_busy_cell_written_and_removed_in_other_pages_leaves_no_cell(pool: PgPool) {
+    let point = "ST_SetSRID(ST_MakePoint(174.4+5.5*(('x'||substr(md5(n::text),1,13))::bit(52)::bigint/4503599627370496.0)::float8,84.4+5.5*(('x'||substr(md5('y'||n),1,13))::bit(52)::bigint/4503599627370496.0)::float8),4326)";
+    let write = |from: i64, to: i64| {
+        format!("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,point,seen_generation,content_hash) SELECT 'osm','osm','node/'||n,'https://www.openstreetmap.org/node/'||n,'Place','P',{point},1,sha256(n::text::bytea) FROM generate_series({from},{to}) n")
+    };
+    let cells = || async {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM catalogue_map_cell")
+            .fetch_one(&pool)
+            .await
+            .unwrap()
+    };
+    store::ensure_state(&pool, Catalogue::Osm).await.unwrap();
+    for page in 0..325 {
+        sqlx::query(&write(page * 37 + 1, (page * 37 + 37).min(12_000)))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert!(cells().await > 10_000);
+    for page in (0..293).rev() {
+        sqlx::query("DELETE FROM catalogue_card WHERE catalogue='osm' AND source_id IN (SELECT 'node/'||n FROM generate_series($1::bigint,$2::bigint) n)")
+            .bind(page * 41 + 1)
+            .bind(page * 41 + 41)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    assert_eq!(cells().await, 0);
+    // A drop deletes the catalogue's cells after its cards: one a count that drifted left too.
+    sqlx::query(&write(1, 12_000)).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO catalogue_map_cell VALUES (4,0,0,'osm','Place',1,-180,-90)")
+        .execute(&pool)
+        .await
+        .unwrap();
+    store::drop_catalogue(&pool, Catalogue::Osm, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(cells().await, 0);
 }
