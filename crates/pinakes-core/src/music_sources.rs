@@ -746,6 +746,17 @@ pub fn musicbrainz_card(
     for (name, value) in about_facts(entity) {
         doc.attributes.insert(name.into(), value);
     }
+    // MusicBrainz's genres and rating are its supplementary data, credited where shown.
+    let page = crate::links::musicbrainz::entity_page(entity.kind, &entity.mbid);
+    for (field, name) in [
+        (crate::model::CreditField::Genre, "genre"),
+        (crate::model::CreditField::Rating, "rating"),
+    ] {
+        if doc.attributes.contains_key(name) {
+            doc.credits
+                .push(crate::model::Credit::musicbrainz(field, &page));
+        }
+    }
     doc
 }
 
@@ -765,8 +776,112 @@ pub(crate) const ABOUT_FACTS: &[&str] = &[
     "rating",
     "rating_count",
 ];
-/// At most this many genres in the `genre` fact.
+/// At most this many of MusicBrainz's genres in the `genre` fact.
 const GENRES: usize = 3;
+/// At most this many genres in a `genre` fact filled from the entity's Wikidata item
+/// ([`genres`]).
+pub(crate) const FILLED_GENRES: usize = 10;
+/// The genres MusicBrainz gives `entity` for its `genre` fact: at most [`GENRES`], those with a
+/// vote, most votes first, a tie by name.
+pub(crate) fn musicbrainz_genres(entity: &musicbrainz::Entity) -> Vec<String> {
+    let mut genres: Vec<&(String, u64)> = entity
+        .about
+        .genres
+        .iter()
+        .filter(|(_, n)| *n >= 1)
+        .collect();
+    genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+    genres
+        .into_iter()
+        .take(GENRES)
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+/// A Wikidata genre's label as MusicBrainz names genres: lowercase, without a trailing
+/// " music" ("Rock music" is "rock", "hip hop music" "hip hop"); any other label is kept as
+/// it is, lowercase ("Music" stays "music").
+pub fn genre_name(label: &str) -> String {
+    let lower = label.trim().to_lowercase();
+    match lower.strip_suffix(" music").map(str::trim_end) {
+        Some(rest) if !rest.is_empty() => rest.to_owned(),
+        _ => lower,
+    }
+}
+/// A card's genres: MusicBrainz's (as it names them) first, then the labels of Wikidata's
+/// ([`genre_name`]), each genre once (compared lowercase, after naming), at most
+/// [`FILLED_GENRES`].
+pub fn genres(musicbrainz: &[String], wikidata: &[String]) -> Vec<String> {
+    let mut seen: Vec<String> = vec![];
+    let mut all: Vec<String> = vec![];
+    let named = musicbrainz
+        .iter()
+        .map(|g| (g.trim().to_lowercase(), g.trim().to_owned()))
+        .chain(wikidata.iter().map(|g| (genre_name(g), genre_name(g))));
+    for (key, genre) in named {
+        if all.len() == FILLED_GENRES {
+            break;
+        }
+        if !key.is_empty() && !seen.contains(&key) {
+            seen.push(key);
+            all.push(genre);
+        }
+    }
+    all
+}
+/// The fact that says a music link's `genre` fact ([`genre_facts`]) holds MusicBrainz's genres:
+/// its value is the page of the entity they are of. A read turns it into MusicBrainz's credit and
+/// never shows it (`api`).
+pub const GENRE_CREDIT_FACT: &str = "genre_credit";
+/// The `genre` fact a music link's card takes from the entity MusicBrainz relates it to, as the
+/// entity's own MusicBrainz page shows it: MusicBrainz's top genres ([`musicbrainz_genres`]), else
+/// the music genres of the entity's own Wikidata item (`music_enrichment::own_item_of`,
+/// `music_enrichment::item_genres`), named, ordered and capped by [`genres`] and
+/// [`genre_fact`]; with MusicBrainz's genres, [`GENRE_CREDIT_FACT`] too. The item is read only
+/// with `[web] music_enrichment` on, as for a MusicBrainz page's card. When Wikidata did not
+/// answer: the step that failed and the error, with its wait (`RetryLater`) when it named one.
+pub(crate) async fn genre_facts(
+    cx: &Context,
+    entity: &musicbrainz::Entity,
+) -> std::result::Result<Vec<crate::also_on::Fact>, (&'static str, anyhow::Error)> {
+    use crate::music_enrichment::{own_item_of, read_item_genres, EntityItem};
+    let musicbrainz = musicbrainz_genres(entity);
+    let wikidata = if musicbrainz.is_empty() && cx.config.web.music_enrichment {
+        match own_item_of(&cx.egress, entity).await? {
+            EntityItem::Item(qid) => read_item_genres(&cx.egress, &qid).await?,
+            EntityItem::None | EntityItem::Unclear => vec![],
+        }
+    } else {
+        vec![]
+    };
+    let mut facts = vec![];
+    if let Some(genre) = genre_fact(&genres(&musicbrainz, &wikidata)) {
+        facts.push(crate::also_on::Fact::new("genre", genre));
+        if !musicbrainz.is_empty() {
+            facts.push(crate::also_on::Fact::new(
+                GENRE_CREDIT_FACT,
+                crate::links::musicbrainz::entity_page(entity.kind, &entity.mbid),
+            ));
+        }
+    }
+    Ok(facts)
+}
+/// The `genre` fact of `genres`: joined with "; ", as many as fit [`ARTIST_ATTRIBUTE_MAX`]
+/// bytes whole, in order; `None` for none.
+pub(crate) fn genre_fact(genres: &[String]) -> Option<String> {
+    let mut fact = String::new();
+    for name in genres {
+        let next = if fact.is_empty() {
+            name.clone()
+        } else {
+            format!("{fact}; {name}")
+        };
+        if next.len() > ARTIST_ATTRIBUTE_MAX {
+            break;
+        }
+        fact = next;
+    }
+    (!fact.is_empty()).then_some(fact)
+}
 /// What MusicBrainz says about `entity` as facts, each value whole and at most
 /// [`ARTIST_ATTRIBUTE_MAX`] bytes (a longer one is left out, never cut): its disambiguation;
 /// an artist's type (`artist_type`, as the `musicbrainz_entity` source names it), country
@@ -778,20 +893,7 @@ const GENRES: usize = 3;
 /// one decimal, and `rating_count`, the number of votes; neither when nobody voted).
 pub(crate) fn about_facts(entity: &musicbrainz::Entity) -> Vec<(&'static str, String)> {
     let about = &entity.about;
-    let mut genres: Vec<&(String, u64)> = about.genres.iter().filter(|(_, n)| *n >= 1).collect();
-    genres.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-    let mut genre = String::new();
-    for (name, _) in genres.into_iter().take(GENRES) {
-        let next = if genre.is_empty() {
-            name.clone()
-        } else {
-            format!("{genre}; {name}")
-        };
-        if next.len() > ARTIST_ATTRIBUTE_MAX {
-            break;
-        }
-        genre = next;
-    }
+    let genre = genre_fact(&musicbrainz_genres(entity));
     let artist_type = (entity.kind == MbKind::Artist)
         .then(|| entity.artist_type.clone())
         .flatten();
@@ -804,7 +906,7 @@ pub(crate) fn about_facts(entity: &musicbrainz::Entity) -> Vec<(&'static str, St
         ("end_date", about.end.clone()),
         ("release_type", about.release_type.clone()),
         ("first_release_date", about.first_release_date.clone()),
-        ("genre", Some(genre)),
+        ("genre", genre),
         ("rating", about.rating.map(|r| rating_text(r.value))),
         ("rating_count", about.rating.map(|r| r.votes.to_string())),
     ]
@@ -1791,6 +1893,119 @@ mod tests {
         assert!(about_facts(&group)
             .iter()
             .all(|(n, _)| !matches!(*n, "artist_type" | "country_code" | "end_date")));
+    }
+
+    /// A MusicBrainz page's card credits MusicBrainz for its genres and its rating (its
+    /// supplementary data), each from the entity's page, and for nothing else: a card with
+    /// neither has no MusicBrainz credit.
+    #[test]
+    fn a_musicbrainz_card_credits_its_genres_and_rating_only() {
+        use crate::model::{Credit, CreditField, CreditProvider};
+        let card = |kind: MbKind, file: &str| {
+            let entity = musicbrainz::parse_entity(kind, &enrichment_fixture(file)).unwrap();
+            let uri = format!("https://musicbrainz.org/{}/{}", kind.as_str(), entity.mbid);
+            musicbrainz_card(&uri, Some(&entity), None, 86400)
+                .bounded(crate::resolver::web::ATTRIBUTES)
+                .unwrap()
+        };
+        let album = card(MbKind::ReleaseGroup, "mb-release-group-kind-of-blue.json");
+        let page = "https://musicbrainz.org/release-group/8e8a594f-2175-38c7-a871-abb68ec363e7";
+        assert_eq!(
+            album.credits,
+            [
+                Credit::musicbrainz(CreditField::Genre, page),
+                Credit::musicbrainz(CreditField::Rating, page),
+            ]
+        );
+        let credit = &album.credits[0];
+        assert_eq!(
+            (
+                credit.provider,
+                credit.author.as_deref(),
+                credit.license.as_str(),
+                credit.license_url.as_deref()
+            ),
+            (
+                CreditProvider::MusicBrainz,
+                Some("MusicBrainz contributors"),
+                "CC-BY-NC-SA-3.0",
+                Some("https://creativecommons.org/licenses/by-nc-sa/3.0/")
+            )
+        );
+        // Genres, nobody voted: the genre's credit alone.
+        let sefa = card(MbKind::Artist, "mb-artist-sefa.json");
+        assert_eq!(
+            sefa.credits.iter().map(|c| c.field).collect::<Vec<_>>(),
+            [CreditField::Genre]
+        );
+        // A release has neither genres here nor a rating: no MusicBrainz credit.
+        let release = card(MbKind::Release, "mb-release-kind-of-blue.json");
+        assert!(!release.attributes.contains_key("genre"));
+        assert_eq!(release.credits, []);
+        // A credit goes with its value: a stored card that lost its genre loses its credit.
+        let mut lost = album.clone();
+        lost.attributes.remove("genre");
+        let lost = lost.bounded(crate::resolver::web::ATTRIBUTES).unwrap();
+        assert_eq!(
+            lost.credits.iter().map(|c| c.field).collect::<Vec<_>>(),
+            [CreditField::Rating]
+        );
+    }
+
+    /// A Wikidata genre's label reads as MusicBrainz names genres: lowercase, without a
+    /// trailing " music"; any other label as it is.
+    #[test]
+    fn wikidata_genres_are_named_as_musicbrainz_names_them() {
+        for (label, name) in [
+            ("rock music", "rock"),
+            ("Rock music", "rock"),
+            ("hip hop music", "hip hop"),
+            ("Hip Hop Music", "hip hop"),
+            ("electronic dance music", "electronic dance"),
+            ("  pop music ", "pop"),
+            ("jazz", "jazz"),
+            ("Rock and roll", "rock and roll"),
+            ("musical theatre", "musical theatre"),
+            ("music", "music"),
+            ("Music", "music"),
+            ("country", "country"),
+            ("Musique concrète", "musique concrète"),
+        ] {
+            assert_eq!(genre_name(label), name, "{label:?}");
+        }
+    }
+
+    /// MusicBrainz's genres come first, then Wikidata's, each genre once after naming them alike,
+    /// at most ten; the fact holds as many as fit whole.
+    #[test]
+    fn genres_are_musicbrainz_first_once_each_at_most_ten() {
+        let names = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            genres(
+                &names(&["rock", "hip hop"]),
+                &names(&["Rock music", "Jazz", "hip hop music", "jazz", "Blues"])
+            ),
+            ["rock", "hip hop", "jazz", "blues"]
+        );
+        assert_eq!(
+            genres(&[], &names(&["Hip hop music", "rock music", "Rock"])),
+            ["hip hop", "rock"]
+        );
+        let many: Vec<String> = (1..=15).map(|n| format!("Genre {n} music")).collect();
+        let capped = genres(&[], &many);
+        assert_eq!(capped.len(), FILLED_GENRES);
+        assert_eq!(capped[0], "genre 1");
+        assert_eq!(capped[9], "genre 10");
+        let mb = names(&["a", "b", "c"]);
+        assert_eq!(genres(&mb, &many)[..4], ["a", "b", "c", "genre 1"]);
+        assert_eq!(genres(&mb, &many).len(), FILLED_GENRES);
+        assert_eq!(genre_fact(&[]), None);
+        assert_eq!(
+            genre_fact(&names(&["rock", "jazz"])).as_deref(),
+            Some("rock; jazz")
+        );
+        let long = vec!["x".repeat(200), "y".repeat(100), "z".into()];
+        assert_eq!(genre_fact(&long), Some("x".repeat(200)));
     }
 
     /// A genre MusicBrainz lists twice counts once, with its higher count.

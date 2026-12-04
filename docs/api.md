@@ -230,7 +230,7 @@ collapsed. Its `name` is the start of the text on one line.
 | `also_on` | The same thing elsewhere ([Also on](#also-on)): the other members of its group, then derived links nobody tagged. At most 8 entries on a search, lookup or group card and 256 on a resource read. A hint only: every member keeps its own card. |
 | `open_in` | The clients that open the card, `[{client, url}]` ([open_in](#open_in)) |
 | `attribution` | Present on OSM cards, on Open Food Facts catalogue cards, on events placed at an OSM venue and on events whose time zone came from coordinates. Display it with the card. |
-| `credits` | Where `image` and `description` came from when Pinakes added them from another source than the link: one entry per such field, at most 4 ([Credits](#credits)). `[]` when none: such a field came from the link itself. |
+| `credits` | Where `image` and `description` came from when Pinakes added them from another source than the link, and MusicBrainz's credit for its genres and ratings: one entry per such field, at most 5 ([Credits](#credits)). `[]` when none: such a field came from the link itself. |
 | `occurrence` | Occurrence cards only: `{feed_id, feed_uri, uid, recurrence_id, status}` ([Occurrence](#occurrence)) |
 | `maybe_same` | Other cards that are possibly the same thing, best first, each `{id, uri, site, start, score}`: for events ([Possibly the same event](#possibly-the-same-event)), app store cards ([Possibly the same app](#possibly-the-same-app)) and `MusicRecording` cards ([Possibly the same recording](#possibly-the-same-recording)). Up to 3 on a search, lookup or group card and up to 10 on a resource read; `[]` when there are none. Absent on other cards, and on a kind's cards when its hint is off. |
 | `because` | [Related](#related) search rows only: why the row is listed, `{shared, taggers}`. Absent on every other card. |
@@ -602,6 +602,21 @@ logged-out viewers gives none.
 A card can show an image or a description that Pinakes added from another source than the link.
 Each such field has a credit in `credits`. Show the credit with the value, linked.
 
+MusicBrainz's genres and ratings are its supplementary data, under CC BY-NC-SA 3.0 (its core data
+is CC0 and has no credit). A card that shows them credits `musicbrainz`:
+
+- a MusicBrainz page's `genre` fact when the genres are MusicBrainz's, and its `rating` and
+  `rating_count` facts ([MusicBrainz facts](#musicbrainz-facts)), on the resource read and the
+  MCP `card` tool, which show facts;
+- a music link's `genre` fact when the [`musicbrainz` source](sources/musicbrainz.md#facts)
+  gave it MusicBrainz's genres (a Spotify artist's page, say), on the resource read and the MCP
+  `card` tool;
+- a MusicBrainz catalogue card's `labels` (its genres there,
+  [`musicbrainz` catalogue](sources/musicbrainz_catalogue.md)), on every card that shows them.
+
+A genre filled from the entity's Wikidata item ([MusicBrainz enrichment](#musicbrainz-enrichment))
+has no credit: Wikidata's data is CC0.
+
 - A MusicBrainz card can show an image from Wikimedia Commons and a description from Wikipedia
   or Wikidata ([MusicBrainz enrichment](#musicbrainz-enrichment) says which item and which text).
 - A Wikidata item's card shows its item's Commons image with the same `image` credit
@@ -628,25 +643,26 @@ Each such field has a credit in `credits`. Show the credit with the value, linke
 
 | Field | Meaning |
 | --- | --- |
-| `field` | `image` or `description`: the card field the value is in |
-| `provider` | `wikipedia` (an article's summary), `wikimedia_commons` (a file), `wikidata` (an item's English description), `cover_art_archive` (a release's front cover) or `tmdb` (a film's or series' poster or overview) |
-| `source_url` | An `https:` URL of at most 1,024 bytes: the article; the file's page on Commons; the item's page on Wikidata (`https://www.wikidata.org/wiki/Q…`); for a cover, the cover art page of the release it is of on MusicBrainz (`https://musicbrainz.org/release/…/cover-art`); or the title's page on TMDB (`https://www.themoviedb.org/movie/…` or `/tv/…`) |
-| `author` | Plain text, at most 256 bytes: `Wikipedia contributors` for an article, the file's author for an image. `null` for a CC0 or public-domain file that names none, for a Wikidata description, for a cover and for TMDB's values. |
-| `license` | An SPDX licence ID (`CC-BY-SA-4.0`, `CC-BY-2.0`, `CC-BY-SA-3.0-DE`, `CC0-1.0`, `GPL-3.0-only`, `LGPL-2.1-or-later`), `public-domain`, or `Attribution` (Commons' licence of that name, which has no SPDX ID). `null` for a cover and for TMDB's values. |
+| `field` | The card field the value is in: `image`, `description` or `labels`, or a fact: `genre`, or `rating` (with `rating_count`) |
+| `provider` | `wikipedia` (an article's summary), `wikimedia_commons` (a file), `wikidata` (an item's English description), `cover_art_archive` (a release's front cover), `tmdb` (a film's or series' poster or overview) or `musicbrainz` (an entity's genres or rating) |
+| `source_url` | An `https:` URL of at most 1,024 bytes: the article; the file's page on Commons; the item's page on Wikidata (`https://www.wikidata.org/wiki/Q…`); for a cover, the cover art page of the release it is of on MusicBrainz (`https://musicbrainz.org/release/…/cover-art`); the title's page on TMDB (`https://www.themoviedb.org/movie/…` or `/tv/…`); or the entity's page on MusicBrainz (`https://musicbrainz.org/artist/…`) |
+| `author` | Plain text, at most 256 bytes: `Wikipedia contributors` for an article, the file's author for an image, `MusicBrainz contributors` for MusicBrainz's genres and ratings. `null` for a CC0 or public-domain file that names none, for a Wikidata description, for a cover and for TMDB's values. |
+| `license` | An SPDX licence ID (`CC-BY-SA-4.0`, `CC-BY-2.0`, `CC-BY-SA-3.0-DE`, `CC-BY-NC-SA-3.0`, `CC0-1.0`, `GPL-3.0-only`, `LGPL-2.1-or-later`), `public-domain`, or `Attribution` (Commons' licence of that name, which has no SPDX ID). `null` for a cover and for TMDB's values. |
 | `license_url` | The licence's text (`https:`): for a GNU licence, its version's text on gnu.org; for `Attribution`, its template's page on Commons. `null` for the public domain without a mark, for a cover and for TMDB's values. |
 | `lang` | The text's language: `en`, or another Wikipedia's code (`de`) when only that Wikipedia describes it; `null` for an image. A client may label or hide a text in a language its reader does not read. |
 | `excerpted` | `true` when the text is a part of a longer source: a summary is the article's first paragraphs, and one over 2,048 bytes (512 for an OpenStreetMap object's) is cut at a sentence or a word. A Wikidata description is whole (`false`). |
 | `modified` | `true` when the value was changed beyond cutting it |
 | `subject` | The link of what the value is about, when that is not the card itself: a recording's description taken from its work's item names the work (`https://musicbrainz.org/work/…`). Else `null`. |
 
-A credit is there only with its value: a card without the image or description has no credit for
-it. A link that carries a credential ([Links that carry a credential](#links-that-carry-a-credential))
+A credit is there only with its value: a card without the image, description, labels or fact has
+no credit for it. A link that carries a credential ([Links that carry a credential](#links-that-carry-a-credential))
 is never a credit's source, and its value is not taken, so nothing the store drops can leave a
 value without its credit. The same credits are on every card of the resource: a search, lookup
-or group card, a resource read and the MCP tools' cards. A stored credit this build does not read (a
+or group card, a resource read and the MCP tools' cards. A fact's credit is only where facts
+show: on the resource read and the MCP `card` tool. A stored credit this build does not read (a
 field or provider a later build writes, kept after going back to an older build) is left out
-of the card, which reads and serves as before; the value it was for shows without it until the
-card is read again.
+of the card, which reads and serves as before; the value it was for shows without it until a
+build that knows the credit reads the card again.
 
 #### Commons licences
 
@@ -2953,8 +2969,11 @@ whole and at most 256 bytes, else it is left out.
 | `begin_date`, `end_date` | Artist | Its life span, as MusicBrainz gives it: `YYYY`, `YYYY-MM` or `YYYY-MM-DD` |
 | `release_type` | Release group | Its primary type (`Album`, `Single`, `EP`, …) |
 | `first_release_date` | Release group, recording | As `begin_date` |
-| `genre` | Any | Its top genres: at most three, most votes first, ties by name, joined with `; ` |
+| `genre` | Any | Its top genres: at most three, most votes first, ties by name, joined with `; `. Without any, the genres of the entity's Wikidata item, when enrichment finds one ([MusicBrainz enrichment](#musicbrainz-enrichment)). |
 | `rating`, `rating_count` | Release group, recording, artist | Its rating on MusicBrainz, 0 to 5 with one decimal (`4.5`; half rounds up), and the number of votes; neither when nobody voted. A release has no rating of its own. |
+
+MusicBrainz's genres and its rating are credited to `musicbrainz` in the read's `credits`
+([Credits](#credits)).
 
 #### MusicBrainz enrichment
 
@@ -3031,6 +3050,18 @@ disambiguation page is no entity's. The card takes nothing of it: no description
 English one, no image and no other Wikipedia. A recording still takes its work's text, and a
 work's such item gives no text. A sitelink to a redirect gives no summary, because the page it
 leads to is about something else. The summary's thumbnail is never used.
+
+**The genres.** An entity MusicBrainz gives no genre takes its own item's music genres (`P136`,
+at their best rank, each an item whose class, `P31`, is music genre, `Q188451`; a writer's or a
+painter's item also names literary and art genres, which are left out) as its `genre` fact, by
+their English labels, written as MusicBrainz writes
+genres: in lower case, without a trailing " music" (`rock music` is `rock`, `hip hop music` is
+`hip hop`); any other label stays as it is, in lower case. Each genre counts once after that, in
+the item's order, at most 10 and at most 256 bytes in all, joined with `; `. A music link the
+[`musicbrainz` source](sources/musicbrainz.md#facts) relates to an entity takes the same genres
+as a `genre` fact. A recording takes
+its own item's only, never its work's. Wikidata's genres have no credit. A failed read keeps the
+genres the card had from the item.
 
 **The image** is the item's image (`P18`) on Wikimedia Commons, as a thumbnail asked 640 pixels
 wide (Commons serves its next standard size, 960 pixels). It is shown only when the file's own

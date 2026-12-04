@@ -381,7 +381,14 @@ async fn an_isrc_page_of_one_recording_takes_its_release_cover() {
         )
         .await
         .unwrap();
-    assert!(doc.image.is_none() && doc.credits.is_empty());
+    // No enrichment, no credit but MusicBrainz's own (its genres and rating).
+    assert!(
+        doc.image.is_none()
+            && doc
+                .credits
+                .iter()
+                .all(|c| c.provider == pinakes_core::model::CreditProvider::MusicBrainz)
+    );
     let seen = off.seen.lock().unwrap().clone();
     assert!(
         seen.iter()

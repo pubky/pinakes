@@ -87,8 +87,10 @@ pub struct Card {
     /// image; a film's or series' poster or overview from TMDB): one credit per such field, with
     /// its source page and, when it has them, its author and licence (a cover and TMDB's values
     /// have neither: both are null), to show with the value (docs/api.md, Credits; a value
-    /// credited to `tmdb` also with TMDB's logo and notice, `/v1/info` `attributions`). At most
-    /// 4; `[]` when none. A field without a credit came from the link itself.
+    /// credited to `tmdb` also with TMDB's logo and notice, `/v1/info` `attributions`). Also
+    /// MusicBrainz's credit of its genres and ratings where they show: a MusicBrainz catalogue
+    /// card's `labels`, and on a read a MusicBrainz page's `genre` and `rating` facts. At most
+    /// 5; `[]` when none. A field without a credit came from the link itself.
     pub credits: Vec<model::Credit>,
     /// For a calendar occurrence: which feed instance this card is.
     #[serde(skip_serializing_if = "Option::is_none")]

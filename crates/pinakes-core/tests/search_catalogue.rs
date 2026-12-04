@@ -369,6 +369,127 @@ async fn labels_and_tags_stay_apart(pool: PgPool) {
     assert!(read.get("labels").is_none());
 }
 
+/// A MusicBrainz catalogue card's labels are its genres there, MusicBrainz's supplementary
+/// data: a search row that shows them credits MusicBrainz, from the entity's page. A MusicBrainz
+/// card without labels, and another catalogue's labels (Wikidata's), carry no credit.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_musicbrainz_card_s_labels_carry_their_credit(pool: PgPool) {
+    let album = |source_id: &str, name: &str, labels: &[&str]| Card {
+        source_id: source_id.into(),
+        uri: format!("https://musicbrainz.org/{source_id}"),
+        r#type: "MusicAlbum".into(),
+        name: name.into(),
+        labels: labels.iter().map(|l| l.to_string()).collect(),
+        fame: 0.9,
+        ..Card::default()
+    };
+    import(
+        &pool,
+        Catalogue::Musicbrainz,
+        &[
+            album(
+                "release-group/8e8a594f-2175-37b0-b3a6-0d6c3b2a6a8a",
+                "Kind of Blue",
+                &["jazz", "modal-jazz"],
+            ),
+            album(
+                "release-group/00000000-0000-4000-8000-000000000066",
+                "Kind of Quiet",
+                &[],
+            ),
+        ],
+    )
+    .await;
+    import(
+        &pool,
+        Catalogue::Wikidata,
+        &[card(
+            1,
+            "Kind of Wikidata",
+            "MusicAlbum",
+            &["jazz"],
+            None,
+            0.1,
+        )],
+    )
+    .await;
+    let app = app(&pool, Config::default());
+    let page = common::get(&app, "/v1/search?q=kind&limit=10").await;
+    let rows = items(&page);
+    let row = |name: &str| {
+        rows.iter()
+            .find(|r| r["name"] == name)
+            .unwrap_or_else(|| panic!("{name} in {page}"))
+            .clone()
+    };
+    assert_eq!(
+        row("Kind of Blue")["credits"],
+        serde_json::json!([{
+            "field": "labels", "provider": "musicbrainz",
+            "source_url": "https://musicbrainz.org/release-group/8e8a594f-2175-37b0-b3a6-0d6c3b2a6a8a",
+            "author": "MusicBrainz contributors", "license": "CC-BY-NC-SA-3.0",
+            "license_url": "https://creativecommons.org/licenses/by-nc-sa/3.0/",
+            "lang": null, "excerpted": false, "modified": false, "subject": null
+        }])
+    );
+    assert_eq!(
+        row("Kind of Blue")["labels"],
+        serde_json::json!(["jazz", "modal-jazz"])
+    );
+    assert_eq!(row("Kind of Quiet")["credits"], serde_json::json!([]));
+    assert_eq!(row("Kind of Wikidata")["credits"], serde_json::json!([]));
+    assert_eq!(
+        row("Kind of Wikidata")["labels"],
+        serde_json::json!(["jazz"])
+    );
+}
+
+/// A card built from a MusicBrainz catalogue card credits its labels on a read; with the
+/// MusicBrainz catalogue switched off it shows no labels, and no credit of them either.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_catalogue_switched_off_takes_its_labels_credit_along(pool: PgPool) {
+    let uri = "https://musicbrainz.org/release-group/8e8a594f-2175-37b0-b3a6-0d6c3b2a6a8a";
+    let id = pinakes_core::store::ensure_resource(&pool, uri)
+        .await
+        .unwrap();
+    let mut doc = ResourceMeta::new(uri, pinakes_core::catalogue::join::SOURCE, 86400);
+    doc.name = Some("Kind of Blue".into());
+    doc.set_type("MusicAlbum");
+    doc.labels = vec!["jazz".into(), "modal-jazz".into()];
+    doc.catalogue = Some(pinakes_core::model::CatalogueRef {
+        catalogue: "musicbrainz".into(),
+        source_id: "release-group/8e8a594f-2175-37b0-b3a6-0d6c3b2a6a8a".into(),
+        hash: "00".into(),
+        summary: None,
+    });
+    pinakes_core::store::save_document(&pool, &id, 0, &doc)
+        .await
+        .unwrap();
+    let read = |config: Config| {
+        let app = app(&pool, config);
+        let path = format!("/v1/resources/{id}");
+        async move { common::get(&app, &path).await }
+    };
+    let on = read(Config::default()).await;
+    assert_eq!(
+        on["labels"],
+        serde_json::json!(["jazz", "modal-jazz"]),
+        "{on}"
+    );
+    let fields: Vec<&str> = on["credits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["field"].as_str().unwrap())
+        .collect();
+    assert_eq!(fields, ["labels"], "{on}");
+    let mut config = Config::default();
+    config.catalogues.musicbrainz.enabled = false;
+    let off = read(config).await;
+    assert!(off.get("labels").is_none(), "{off}");
+    assert_eq!(off["credits"], serde_json::json!([]), "{off}");
+}
+
 /// A card whose link someone referenced is listed once: as the resource.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_referenced_card_is_listed_once(pool: PgPool) {
