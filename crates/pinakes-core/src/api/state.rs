@@ -78,6 +78,8 @@ pub struct AppState {
     /// The turns of searches whose page Postgres reads whole outside a text turn
     /// (`limits.search_plain_reads`).
     pub(crate) plain_reads: Arc<crate::search_index::Turns>,
+    /// `resource_score`'s row estimate and when it was read (`api::scored_at_least`).
+    pub(crate) scored: Arc<std::sync::Mutex<Option<(std::time::Instant, f64)>>>,
 }
 impl AppState {
     pub fn new(pool: PgPool, mut config: Config) -> anyhow::Result<Self> {
@@ -115,6 +117,7 @@ impl AppState {
             },
             heavy_searches,
             plain_reads,
+            scored: Arc::default(),
         })
     }
     /// Take one turn of the heavy searches now and keep it until the guard is dropped (tests: a

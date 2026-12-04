@@ -2193,21 +2193,54 @@ const CARD_BRANCHES: usize = 64;
 thread_local! {
     /// Tests: the plans of the card reads without text this thread ran, while recorded.
     static CARD_READ_PLANS: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
+}
+#[cfg(any(test, feature = "test-util"))]
+thread_local! {
     /// Tests: the plans of the search pages' statements this thread ran, while recorded.
     static PAGE_PLANS: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
 }
 /// Tests: record the plan (`EXPLAIN (ANALYZE, FORMAT JSON)`) of each search page's statement this
 /// thread runs from now on (a page whose prefix missed runs more than one), until [`page_plans`]
 /// takes them.
-#[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn record_page_plans() {
     PAGE_PLANS.with(|p| *p.borrow_mut() = Some(vec![]));
 }
 /// Tests: the plans recorded since [`record_page_plans`]; recording stops.
-#[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn page_plans() -> Vec<Value> {
     PAGE_PLANS.with(|p| p.borrow_mut().take().unwrap_or_default())
 }
+/// The plan a test records of the page's statement (`record_page_plans`): the statement after
+/// `EXPLAIN`, while recorded.
+#[cfg(any(test, feature = "test-util"))]
+fn page_plan_statement(
+    page: &SearchPage<'_>,
+    prefix: Option<&RankPrefix>,
+) -> Result<Option<QueryBuilder<'static, Postgres>>, ApiError> {
+    PAGE_PLANS
+        .with(|p| p.borrow().is_some())
+        .then(|| page_statement_after(page, prefix, "EXPLAIN (ANALYZE, FORMAT JSON) "))
+        .transpose()
+}
+#[cfg(not(any(test, feature = "test-util")))]
+fn page_plan_statement(
+    _: &SearchPage<'_>,
+    _: Option<&RankPrefix>,
+) -> Result<Option<QueryBuilder<'static, Postgres>>, ApiError> {
+    Ok(None)
+}
+/// Keeps `plan` for a test that records the pages' plans.
+#[cfg(any(test, feature = "test-util"))]
+fn keep_page_plan(plan: Value) {
+    PAGE_PLANS.with(|p| {
+        if let Some(plans) = p.borrow_mut().as_mut() {
+            plans.push(plan);
+        }
+    });
+}
+#[cfg(not(any(test, feature = "test-util")))]
+fn keep_page_plan(_: Value) {}
 /// Tests: record the plan (`EXPLAIN (ANALYZE, FORMAT JSON)`) of each card read without text this
 /// thread runs from now on, until [`card_read_plans`] takes them.
 #[doc(hidden)]
@@ -3597,9 +3630,10 @@ impl RankPrefix {
                 .as_f64()
                 .is_some_and(|rank| rank > self.bound + self.bound.abs() * 1e-9))
     }
-    /// Whether a prefix `ratio` times this one's size could hold the page: its rows (the matches
-    /// among this prefix's resources), as many again in each further share of the larger prefix,
-    /// are a page and the row past it.
+    /// Whether a prefix `ratio` times this one's size could hold the page: its referenced rows
+    /// (the matches among this prefix's resources; a catalogue card, `fame` set, is in no
+    /// prefix), as many again in each further share of the larger prefix, are a page and the row
+    /// past it.
     fn could_fill(
         &self,
         row: &sqlx::postgres::PgRow,
@@ -3607,21 +3641,41 @@ impl RankPrefix {
         ratio: f64,
     ) -> Result<bool, ApiError> {
         let items: Vec<Value> = serde_json::from_value(row.try_get("items")?)?;
-        Ok(items.len() as f64 * ratio >= (limit + 1) as f64)
+        let referenced = items.iter().filter(|item| item["fame"].is_null()).count();
+        Ok(referenced as f64 * ratio >= (limit + 1) as f64)
     }
 }
-/// Whether `resource_score` holds about `most` rows or more (Postgres' own count, `reltuples`,
-/// kept by its statistics; none taken yet counts as none).
-async fn scored_at_least(pool: &PgPool, most: u64) -> Result<bool, ApiError> {
+/// How long one read of `resource_score`'s row estimate stands for every search.
+const SCORED_FOR: Duration = Duration::from_secs(60);
+/// Whether `resource_score` holds about `most` rows or more: Postgres' row estimate (`reltuples`,
+/// kept by its statistics; none taken yet counts as none), read at most once a minute for every
+/// search. A failed read counts as none: the search reads as in a small catalogue, so the
+/// estimate never fails a search.
+async fn scored_at_least(state: &AppState, most: u64) -> bool {
     if most == 0 {
-        return Ok(true);
+        return true;
     }
-    Ok(sqlx::query_scalar(
-        "SELECT coalesce((SELECT reltuples::float8 FROM pg_class WHERE oid='resource_score'::regclass),0)>=$1",
-    )
-    .bind(most as f64)
-    .fetch_one(pool)
-    .await?)
+    let kept = *state.scored.lock().expect("scored estimate");
+    let estimate = match kept {
+        Some((read_at, estimate)) if read_at.elapsed() < SCORED_FOR => estimate,
+        _ => match sqlx::query_scalar::<_, f64>(
+            "SELECT coalesce((SELECT reltuples::float8 FROM pg_class WHERE oid='resource_score'::regclass),0)",
+        )
+        .fetch_one(&state.pool)
+        .await
+        {
+            Ok(estimate) => {
+                *state.scored.lock().expect("scored estimate") =
+                    Some((std::time::Instant::now(), estimate));
+                estimate
+            }
+            Err(error) => {
+                tracing::warn!(error = %crate::resolver::log_error(&error), "resource_score's row estimate unread; this search reads as a small catalogue's");
+                0.0
+            }
+        },
+    };
+    estimate >= most as f64
 }
 /// The statements of a prefix in `order` ([`rank_prefix`]), each read through its index
 /// (`resource_score_rank_idx`, `resource_score_newest_idx`; a test holds them to it): the best
@@ -3992,7 +4046,7 @@ async fn search_in_turn(
     // a thousand resources one by one, and a narrow filter would pay for its prefixes and the whole
     // read.
     let by_id = (candidates.is_some() || prefix_order(&q, sort, None, asked).is_some())
-        && scored_at_least(&state.pool, state.config.search.prefix_filtered_from).await?;
+        && scored_at_least(&state, state.config.search.prefix_filtered_from).await;
     let prefix_plan = prefix_order(&q, sort, candidates.as_ref(), asked)
         .filter(|(_, filtered)| !filtered || by_id);
     let mut larger = prefix_plan
@@ -4079,12 +4133,7 @@ async fn search_in_turn(
             }
         }
         let sql = page_statement(&page, prefix.as_ref())?;
-        let explain = PAGE_PLANS
-            .with(|p| p.borrow().is_some())
-            .then(|| {
-                page_statement_after(&page, prefix.as_ref(), "EXPLAIN (ANALYZE, FORMAT JSON) ")
-            })
-            .transpose()?;
+        let explain = page_plan_statement(&page, prefix.as_ref())?;
         // A related page, and a page read from a prefix, is planned for its own parameters every
         // time: a cached generic plan guesses its sets hold a row or two and nests loops over
         // thousands (a prefix page's: the references of every resource read again per row, for
@@ -5218,11 +5267,7 @@ async fn read_page_row(
                 Some(tx) => explain.build_query_scalar().fetch_one(&mut **tx).await?,
                 None => explain.build_query_scalar().fetch_one(pool).await?,
             };
-            PAGE_PLANS.with(|p| {
-                if let Some(plans) = p.borrow_mut().as_mut() {
-                    plans.push(plan);
-                }
-            });
+            keep_page_plan(plan);
         }
         let read = match snapshot.as_mut().or(own.as_mut()) {
             Some(tx) => {

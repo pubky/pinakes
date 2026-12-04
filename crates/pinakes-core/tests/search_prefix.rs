@@ -80,6 +80,20 @@ fn app_with(
     (api::router(state), index)
 }
 
+/// An app on `pool` with these `limits` and the text index `index` (shared by apps compared).
+fn app_on(
+    pool: &PgPool,
+    limits: Value,
+    index: &std::sync::Arc<search_index::SearchIndex>,
+) -> axum::Router {
+    let config =
+        Config::from_value(json!({"api": {"requests_per_minute": 10_000}, "limits": limits}))
+            .unwrap();
+    let mut state = AppState::new(pool.clone(), config).unwrap();
+    state.search_index = index.clone();
+    api::router(state)
+}
+
 /// The page at `path`, which must answer 200.
 async fn page(app: &axum::Router, path: &str) -> Value {
     let (status, answer) = common::get_from(app, "127.0.0.2:1234", path).await;
@@ -311,7 +325,16 @@ async fn a_page_with_catalogue_cards_reads_the_prefix_and_is_the_whole_reads_pag
         );
         let (whole, _) = walk(&app, &format!("{path}&facet=type")).await;
         same_rows(path, &read, &whole);
-    }
+    } // Cards alone match: the first prefix holds none of the referenced rows, so no larger prefix
+      // is read (cards are in no prefix), only the whole read after one miss.
+    let before = counters();
+    let mountains = page(&app, "/v1/search?limit=50&type=Mountain").await;
+    assert_eq!(ids(&mountains).len(), 50);
+    assert_eq!(
+        counters(),
+        (before.0, before.1 + 1),
+        "one prefix, then the whole read"
+    );
 }
 
 /// A page read from a prefix is planned for its own prefix every time, never kept as a prepared
@@ -631,4 +654,39 @@ async fn a_filtered_prefix_page_keeps_its_etag_until_a_write(pool: PgPool) {
     let (status, moved) = get(Some(etag.clone())).await;
     assert_eq!(status, 200);
     assert_ne!(moved.as_deref(), Some(etag.as_str()));
+}
+
+/// A text search the text index serves reads its candidates by ID from
+/// `limits.search_prefix_filtered_from` on (here 0): the same rows, page after page, and the same
+/// facets as below it (20,000, the default), on the same index and database; with a filter, tags,
+/// trending, newest first, facets and catalogue cards.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_text_search_reads_its_candidates_by_id_with_the_same_answers(pool: PgPool) {
+    let _counted = COUNTED.lock().await;
+    seed(&pool).await;
+    import_cards(&pool, 300).await;
+    let index = search_index::SearchIndex::in_memory();
+    index.set_catalogues(&Catalogue::ALL.map(|c| c.name()));
+    index.sync(&pool).await.unwrap();
+    let below = app_on(&pool, json!({}), &index);
+    let above = app_on(&pool, json!({"search_prefix_filtered_from": 0}), &index);
+    for path in [
+        "/v1/search?q=page&limit=100",
+        "/v1/search?q=page&type=WebPage&limit=100",
+        "/v1/search?q=page&tags=page&limit=100",
+        "/v1/search?q=tie&sort=trending&limit=100",
+        "/v1/search?q=page&sort=recent&limit=100",
+        "/v1/search?q=mountain&limit=100",
+        "/v1/search?q=page&facet=type,tags,host&limit=100",
+    ] {
+        let (read, _) = walk(&above, path).await;
+        let (whole, _) = walk(&below, path).await;
+        assert!(!whole.is_empty(), "{path}");
+        same_rows(path, &read, &whole);
+        assert_eq!(
+            page(&above, path).await["facets"],
+            page(&below, path).await["facets"],
+            "{path}"
+        );
+    }
 }

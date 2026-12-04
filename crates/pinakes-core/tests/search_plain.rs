@@ -309,3 +309,50 @@ async fn a_slow_prefix_miss_still_gets_its_whole_plain_wait(pool: PgPool) {
     freed.await.unwrap();
     assert_eq!(answer.0, 200, "{answer:?}");
 }
+
+/// From `limits.search_prefix_filtered_from` on (here 0), with the catalogues off and the only
+/// plain-read turn held: a filtered page its first prefix holds answers, taking no turn; one whose
+/// first prefix holds a few of its matches reads the larger prefix only after a plain-read turn,
+/// so it waits and answers 503 with `Retry-After: 1`. 2,000 scored pages (the first prefix holds
+/// the best 1,000) of `a.example`, every 30th of `b.example`: 33 in the first prefix, 66 in all.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_filtered_page_takes_a_plain_turn_only_past_its_first_prefix(pool: PgPool) {
+    let _counted = COUNTED.lock().await;
+    for statement in [
+        "INSERT INTO resource(id,uri,host,resolver,type,type_path,name,status,doc) SELECT md5('s'||i),'https://'||h.host||'/'||i,h.host,'web','WebPage',ARRAY['Thing','CreativeWork','WebPage'],'Page '||i,'ok',jsonb_build_object('type','WebPage','type_path',jsonb_build_array('Thing','CreativeWork','WebPage'),'name','Page '||i,'source','web','url','https://'||h.host||'/'||i,'status','ok','site',h.host,'fetched_at',0,'ttl_secs',3600,'attributes','{}'::jsonb) FROM generate_series(1,2000) i CROSS JOIN LATERAL (SELECT CASE WHEN i%30=0 THEN 'b.example' ELSE 'a.example' END AS host) h",
+        "INSERT INTO reference(resource_id,author,kind,object_path,label,created_at) SELECT md5('s'||i),repeat('a',52),'tag','/pub/test/s/'||i,'page',now()-i*interval '1 minute' FROM generate_series(1,2000) i",
+        "INSERT INTO resource_score(resource_id,score,updated_at,newest_at) SELECT md5('s'||i),3000-i,now()-interval '1 day',now()-i*interval '1 minute' FROM generate_series(1,2000) i",
+        "ANALYZE",
+    ] {
+        sqlx::query(statement).execute(&pool).await.unwrap();
+    }
+    let mut config = Config::from_value(json!({"api": {"requests_per_minute": 10_000}, "limits": {
+        "search_plain_reads": 1,
+        "search_heavy_wait_ms": 300,
+        "search_prefix_filtered_from": 0,
+    }}))
+    .unwrap();
+    config.catalogues.enabled = false;
+    let state = AppState::new(pool.clone(), config).unwrap();
+    let app = api::router(state.clone());
+    // Free, the narrow page reads its larger prefix, which holds.
+    assert_eq!(
+        status_of(&app, "/v1/search?host=b.example&limit=50")
+            .await
+            .0,
+        200
+    );
+    let _held = state.hold_plain_read().unwrap();
+    assert_eq!(
+        status_of(&app, "/v1/search?host=a.example&limit=50")
+            .await
+            .0,
+        200
+    );
+    let turns = search_plain_busy_count("turn");
+    assert_eq!(
+        status_of(&app, "/v1/search?host=b.example&limit=50").await,
+        (503, Some("1".into()))
+    );
+    assert_eq!(search_plain_busy_count("turn"), turns + 1);
+}
