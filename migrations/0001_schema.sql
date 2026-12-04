@@ -287,9 +287,11 @@ CREATE FUNCTION osm_versions_fit(versions jsonb) RETURNS boolean
     AS $$ SELECT CASE WHEN jsonb_typeof(versions) = 'object' THEN NOT EXISTS (SELECT 1 FROM jsonb_each(versions) v WHERE octet_length(v.value::text) > 8192) ELSE false END $$;
 
 -- An OpenStreetMap object as Pinakes read it, with each version a resource or event refers to
--- (`versions`). OSM-derived values live only here, in the OSM catalogue's cards
--- (`catalogue_card` rows of catalogue `osm`), `osm_rename`, `osm_removed` and `osm_successor`:
--- the ODbL dump holds them all.
+-- (`versions`). OSM-derived values are stored here, in the OSM catalogue's cards
+-- (`catalogue_card` rows of catalogue `osm`), `osm_rename`, `osm_removed` and `osm_successor`,
+-- which the ODbL dump holds; and derived from those, in the per-cell counts and coordinate sums
+-- of the map (`catalogue_map_cell` rows of catalogue `osm`) and in the text index (rebuilt from
+-- the database).
 CREATE TABLE osm_place (
     osm_type text NOT NULL CONSTRAINT osm_place_osm_type_check CHECK (osm_type IN ('node', 'way', 'relation')),
     osm_id bigint NOT NULL CONSTRAINT osm_place_osm_id_check CHECK (osm_id > 0),
@@ -590,12 +592,22 @@ CREATE FUNCTION bump_search_revision() RETURNS trigger
 END $$;
 
 CREATE TRIGGER resource_revision_insert BEFORE INSERT OR DELETE ON resource FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
-CREATE TRIGGER resource_revision_update BEFORE UPDATE OF uri, host, resolver, doc, status, name, type, type_path, category, point, start_at, end_at, osm_version, resolved_at, refresh_at ON resource FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
+-- An update moves it only when a row changes what search reads, its document compared as the text
+-- index's queue compares it below (`resource_search_index_update`): a refresh that changes only when the
+-- row was read (`fetched_at`, `ttl_secs`, `resolved_at`, `refresh_at`) or its parser warnings
+-- moves nothing. The same for a place (`osm_place`).
+CREATE TRIGGER resource_revision_update AFTER UPDATE OF uri, host, resolver, doc, status, name, type, type_path, category, point, start_at, end_at, venue_id, osm_type, osm_id, osm_version ON resource FOR EACH ROW
+    WHEN ((OLD.uri, OLD.host, OLD.resolver, OLD.doc-'fetched_at'-'ttl_secs'-'warnings', OLD.status, OLD.name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.start_at, OLD.end_at, OLD.venue_id, OLD.osm_type, OLD.osm_id, OLD.osm_version)
+        IS DISTINCT FROM (NEW.uri, NEW.host, NEW.resolver, NEW.doc-'fetched_at'-'ttl_secs'-'warnings', NEW.status, NEW.name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.start_at, NEW.end_at, NEW.venue_id, NEW.osm_type, NEW.osm_id, NEW.osm_version))
+    EXECUTE FUNCTION bump_search_revision();
 CREATE TRIGGER reference_revision BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON reference FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
 CREATE TRIGGER score_revision BEFORE INSERT OR DELETE OR UPDATE OR TRUNCATE ON resource_score FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
 CREATE TRIGGER occurrence_revision BEFORE INSERT OR DELETE OR UPDATE ON occurrence FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
 CREATE TRIGGER osm_revision_insert BEFORE INSERT OR DELETE ON osm_place FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
-CREATE TRIGGER osm_revision_update BEFORE UPDATE OF doc, status, name, type, type_path, category, point, bbox ON osm_place FOR EACH STATEMENT EXECUTE FUNCTION bump_search_revision();
+CREATE TRIGGER osm_revision_update AFTER UPDATE OF doc, status, name, display_name, type, type_path, category, point, bbox, versions ON osm_place FOR EACH ROW
+    WHEN ((OLD.doc-'fetched_at'-'ttl_secs'-'warnings', OLD.status, OLD.name, OLD.display_name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.bbox, OLD.versions)
+        IS DISTINCT FROM (NEW.doc-'fetched_at'-'ttl_secs'-'warnings', NEW.status, NEW.name, NEW.display_name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.bbox, NEW.versions))
+    EXECUTE FUNCTION bump_search_revision();
 
 
 -- ── The text index's queue ───────────────────────────────────────────────────────────────────
@@ -674,10 +686,13 @@ END $$;
 
 CREATE TRIGGER resource_search_index_insert AFTER INSERT OR DELETE ON resource FOR EACH ROW EXECUTE FUNCTION queue_search_index();
 -- `point` is compared as bytes here and below: a geometry's `=` does not resolve under the empty
--- search path `pg_restore` sets, so with it a dump of these two triggers would not restore.
+-- search path `pg_restore` sets, so with it a dump of these two triggers would not restore. The
+-- document is compared without what only says when and how it was read (`fetched_at`, `ttl_secs`,
+-- `warnings`), which no unit reads: a refresh that finds the same document (a 304) queues
+-- nothing. Its `catalogue` and `labels` are compared: a card's change rewrites the document.
 CREATE TRIGGER resource_search_index_update AFTER UPDATE OF uri, host, resolver, doc, status, name, type, type_path, category, point, start_at, end_at, venue_id, osm_type, osm_id, osm_version ON resource FOR EACH ROW
-    WHEN ((OLD.uri, OLD.host, OLD.resolver, OLD.doc, OLD.status, OLD.name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.start_at, OLD.end_at, OLD.venue_id, OLD.osm_type, OLD.osm_id, OLD.osm_version)
-        IS DISTINCT FROM (NEW.uri, NEW.host, NEW.resolver, NEW.doc, NEW.status, NEW.name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.start_at, NEW.end_at, NEW.venue_id, NEW.osm_type, NEW.osm_id, NEW.osm_version))
+    WHEN ((OLD.uri, OLD.host, OLD.resolver, OLD.doc-'fetched_at'-'ttl_secs'-'warnings', OLD.status, OLD.name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.start_at, OLD.end_at, OLD.venue_id, OLD.osm_type, OLD.osm_id, OLD.osm_version)
+        IS DISTINCT FROM (NEW.uri, NEW.host, NEW.resolver, NEW.doc-'fetched_at'-'ttl_secs'-'warnings', NEW.status, NEW.name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.start_at, NEW.end_at, NEW.venue_id, NEW.osm_type, NEW.osm_id, NEW.osm_version))
     EXECUTE FUNCTION queue_search_index();
 CREATE TRIGGER reference_search_index AFTER INSERT OR DELETE OR UPDATE ON reference FOR EACH ROW EXECUTE FUNCTION queue_search_index();
 CREATE TRIGGER score_search_index AFTER INSERT OR DELETE OR UPDATE ON resource_score FOR EACH ROW EXECUTE FUNCTION queue_search_index();
@@ -685,8 +700,8 @@ CREATE TRIGGER occurrence_search_index AFTER INSERT OR UPDATE ON occurrence FOR 
 CREATE TRIGGER alias_search_index AFTER INSERT OR DELETE OR UPDATE ON resource_alias FOR EACH ROW EXECUTE FUNCTION queue_search_index_alias();
 CREATE TRIGGER osm_search_index_insert AFTER INSERT OR DELETE ON osm_place FOR EACH ROW EXECUTE FUNCTION queue_search_index_osm();
 CREATE TRIGGER osm_search_index_update AFTER UPDATE OF doc, status, name, display_name, type, type_path, category, point, versions ON osm_place FOR EACH ROW
-    WHEN ((OLD.doc, OLD.status, OLD.name, OLD.display_name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.versions)
-        IS DISTINCT FROM (NEW.doc, NEW.status, NEW.name, NEW.display_name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.versions))
+    WHEN ((OLD.doc-'fetched_at'-'ttl_secs'-'warnings', OLD.status, OLD.name, OLD.display_name, OLD.type, OLD.type_path, OLD.category, OLD.point::bytea, OLD.versions)
+        IS DISTINCT FROM (NEW.doc-'fetched_at'-'ttl_secs'-'warnings', NEW.status, NEW.name, NEW.display_name, NEW.type, NEW.type_path, NEW.category, NEW.point::bytea, NEW.versions))
     EXECUTE FUNCTION queue_search_index_osm();
 CREATE TRIGGER reference_search_index_truncate AFTER TRUNCATE ON reference FOR EACH STATEMENT EXECUTE FUNCTION queue_search_index_all();
 CREATE TRIGGER score_search_index_truncate AFTER TRUNCATE ON resource_score FOR EACH STATEMENT EXECUTE FUNCTION queue_search_index_all();
@@ -795,6 +810,7 @@ UNION ALL
 -- to what grouping reads. A child row's change locks the resource's row FOR NO KEY UPDATE before
 -- it marks it (the bump after it takes that lock anyway): it waits for a save holding the row,
 -- which marks the resource itself, instead of marking it first and then waiting for the save.
+-- Inserts and updates only: a statement's deleted child rows are marked once (`children_deleted`).
 CREATE FUNCTION mark_group_dirty() RETURNS trigger
     LANGUAGE plpgsql
     AS $$ BEGIN
@@ -802,8 +818,8 @@ CREATE FUNCTION mark_group_dirty() RETURNS trigger
   IF TG_OP='UPDATE' AND (NEW.doc-'fetched_at'-'ttl_secs'-'warnings'-'catalogue'-'labels') IS NOT DISTINCT FROM (OLD.doc-'fetched_at'-'ttl_secs'-'warnings'-'catalogue'-'labels') THEN RETURN NULL; END IF;
   INSERT INTO group_dirty(resource_id) VALUES(NEW.id) ON CONFLICT DO NOTHING;
  ELSE
-  PERFORM 1 FROM resource WHERE id=CASE WHEN TG_OP='DELETE' THEN OLD.resource_id ELSE NEW.resource_id END FOR NO KEY UPDATE;
-  INSERT INTO group_dirty(resource_id) SELECT id FROM resource WHERE id=CASE WHEN TG_OP='DELETE' THEN OLD.resource_id ELSE NEW.resource_id END ON CONFLICT DO NOTHING;
+  PERFORM 1 FROM resource WHERE id=NEW.resource_id FOR NO KEY UPDATE;
+  INSERT INTO group_dirty(resource_id) SELECT id FROM resource WHERE id=NEW.resource_id ON CONFLICT DO NOTHING;
  END IF;
  RETURN NULL;
 END $$;
@@ -826,7 +842,7 @@ CREATE FUNCTION bump_group_child_revision() RETURNS trigger
     LANGUAGE plpgsql
     AS $$ BEGIN
  UPDATE resource SET group_revision=group_revision+1
- WHERE id IN (CASE WHEN TG_OP<>'INSERT' THEN OLD.resource_id END, CASE WHEN TG_OP<>'DELETE' THEN NEW.resource_id END);
+ WHERE id IN (CASE WHEN TG_OP<>'INSERT' THEN OLD.resource_id END, NEW.resource_id);
  RETURN NULL;
 END $$;
 -- The rows one statement deleted from `occurrence` or `resource_key` (`gone`), marked per resource
@@ -1255,12 +1271,6 @@ BEGIN
    IF NEW.doc-'fetched_at'-'ttl_secs'-'warnings' IS NOT DISTINCT FROM OLD.doc-'fetched_at'-'ttl_secs'-'warnings' THEN RETURN NULL; END IF;
   END IF;
   target:=NEW.id;
- ELSIF TG_OP='DELETE' THEN
-  -- A removed occurrence locks its feed's row before marking it, as a save does (its row, then
-  -- the mark) and as an inserted occurrence's foreign key does.
-  PERFORM 1 FROM resource WHERE id=OLD.resource_id FOR KEY SHARE;
-  IF NOT FOUND THEN RETURN NULL; END IF;
-  target:=OLD.resource_id;
  ELSE
   IF TG_OP='UPDATE' AND (NEW.name,NEW.start_at,NEW.point,NEW.venue_id,NEW.status,NEW.url) IS NOT DISTINCT FROM (OLD.name,OLD.start_at,OLD.point,OLD.venue_id,OLD.status,OLD.url) THEN
    IF NEW.doc IS NOT DISTINCT FROM OLD.doc THEN RETURN NULL; END IF;
@@ -1448,6 +1458,35 @@ CREATE FUNCTION is_catalogue(name text) RETURNS boolean
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     AS $$ SELECT name IN ('wikidata', 'musicbrainz', 'osm', 'openalex', 'podcastindex', 'tranco', 'software', 'gleif', 'openfoodfacts') $$;
 
+-- Whether `type` is a type name as cards store theirs: a bare schema.org (or Pinakes) type name
+-- (`Person`, `3DModel`; never `schema:Person`). A test holds every known type to it.
+CREATE FUNCTION is_card_type(type text) RETURNS boolean
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$ SELECT type ~ '^[A-Za-z0-9]{1,64}$' $$;
+
+-- Whether a catalogue card's texts and lists are within the caps `Card::checked` holds a card to
+-- (`catalogue.rs`, whose constants a test holds equal to these numbers): a type name, a name of 1
+-- to 512 bytes, at most 32 other names of 1 to 512 bytes, a description of 1 to 2048 bytes, at
+-- most 32 labels of 1 to 20 characters, at most 64 keys of 1 to 512 bytes and at most 32 related
+-- links of 1 to 2048 bytes. The table checks each row it inserts or whose capped columns an update
+-- names with it (`catalogue_card_caps`: a full import's stamp names none, so it pays nothing), and
+-- the importer's write leaves out a row it refuses (`catalogue::store`), so such a row never fails
+-- its part. PL/pgSQL, as it costs the least per row (a few microseconds).
+CREATE FUNCTION catalogue_card_fits(type text, name text, other_names text[], description text, labels text[], keys text[], related_uris text[]) RETURNS boolean
+    LANGUAGE plpgsql IMMUTABLE PARALLEL SAFE
+    AS $$ DECLARE x text;
+BEGIN
+    IF NOT coalesce(public.is_card_type(type) AND octet_length(name) BETWEEN 1 AND 512 AND coalesce(octet_length(description) BETWEEN 1 AND 2048, true)
+        AND cardinality(other_names) <= 32 AND cardinality(labels) <= 32 AND cardinality(keys) <= 64 AND cardinality(related_uris) <= 32, false) THEN
+        RETURN false;
+    END IF;
+    FOREACH x IN ARRAY other_names LOOP IF coalesce(octet_length(x) NOT BETWEEN 1 AND 512, true) THEN RETURN false; END IF; END LOOP;
+    FOREACH x IN ARRAY labels LOOP IF coalesce(char_length(x) NOT BETWEEN 1 AND 20, true) THEN RETURN false; END IF; END LOOP;
+    FOREACH x IN ARRAY keys LOOP IF coalesce(octet_length(x) NOT BETWEEN 1 AND 512, true) THEN RETURN false; END IF; END LOOP;
+    FOREACH x IN ARRAY related_uris LOOP IF coalesce(octet_length(x) NOT BETWEEN 1 AND 2048, true) THEN RETURN false; END IF; END LOOP;
+    RETURN true;
+END $$;
+
 -- One item a catalogue import holds (`catalogue`): Wikidata, MusicBrainz, OpenStreetMap, OpenAlex,
 -- Podcast Index, Tranco, software packages, GLEIF or Open Food Facts. The catalogue's importer is its only writer; the
 -- fetch queue, the refresh times and the change journal never touch these rows. `source` is the
@@ -1489,23 +1528,36 @@ CREATE TABLE catalogue_card (
 -- index) that finds room on its page is a heap-only update, with no new index entries (about one
 -- stamp in four when a whole catalogue is stamped).
 WITH (fillfactor = 80);
+-- A row over a cap is refused as a check refuses it (`catalogue_card_fits`).
+CREATE FUNCTION check_catalogue_card_caps() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$ BEGIN
+    IF NOT catalogue_card_fits(NEW.type, NEW.name, NEW.other_names, NEW.description, NEW.labels, NEW.keys, NEW.related_uris) THEN
+        RAISE EXCEPTION 'new row for relation "catalogue_card" violates check constraint "catalogue_card_caps_check"'
+            USING ERRCODE = 'check_violation', CONSTRAINT = 'catalogue_card_caps_check', TABLE = 'catalogue_card';
+    END IF;
+    RETURN NEW;
+END $$;
+CREATE TRIGGER catalogue_card_caps BEFORE INSERT OR UPDATE OF type, name, other_names, description, labels, keys, related_uris ON catalogue_card FOR EACH ROW EXECUTE FUNCTION check_catalogue_card_caps();
 -- Searches without text read each catalogue that is on in fame order, by type and by host too, so
 -- the cards of one switched off but not dropped are never read.
 CREATE INDEX catalogue_card_fame_idx ON catalogue_card USING btree (catalogue, fame DESC, id);
 CREATE INDEX catalogue_card_keys_idx ON catalogue_card USING gin (keys);
 CREATE INDEX catalogue_card_labels_idx ON catalogue_card USING gin (labels);
 -- One `point` index per catalogue (partial): a search near a place reads only the catalogues that
--- are on, nearest first in each, never the points of one switched off but not dropped. A new
--- catalogue adds its own two.
-CREATE INDEX catalogue_card_point_wikidata_idx ON catalogue_card USING gist (point) WHERE catalogue = 'wikidata';
-CREATE INDEX catalogue_card_point_musicbrainz_idx ON catalogue_card USING gist (point) WHERE catalogue = 'musicbrainz';
-CREATE INDEX catalogue_card_point_osm_idx ON catalogue_card USING gist (point) WHERE catalogue = 'osm';
-CREATE INDEX catalogue_card_point_openalex_idx ON catalogue_card USING gist (point) WHERE catalogue = 'openalex';
-CREATE INDEX catalogue_card_point_podcastindex_idx ON catalogue_card USING gist (point) WHERE catalogue = 'podcastindex';
-CREATE INDEX catalogue_card_point_tranco_idx ON catalogue_card USING gist (point) WHERE catalogue = 'tranco';
-CREATE INDEX catalogue_card_point_software_idx ON catalogue_card USING gist (point) WHERE catalogue = 'software';
-CREATE INDEX catalogue_card_point_gleif_idx ON catalogue_card USING gist (point) WHERE catalogue = 'gleif';
-CREATE INDEX catalogue_card_point_openfoodfacts_idx ON catalogue_card USING gist (point) WHERE catalogue = 'openfoodfacts';
+-- are on, nearest first in each, never the points of one switched off but not dropped. Only cards
+-- with a point are in them (a GiST index keeps an entry for a NULL; every reader's place test is
+-- strict, so it implies `point IS NOT NULL`), so a catalogue whose cards have none keeps an empty
+-- index. A new catalogue adds its own two.
+CREATE INDEX catalogue_card_point_wikidata_idx ON catalogue_card USING gist (point) WHERE catalogue = 'wikidata' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_point_musicbrainz_idx ON catalogue_card USING gist (point) WHERE catalogue = 'musicbrainz' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_point_osm_idx ON catalogue_card USING gist (point) WHERE catalogue = 'osm' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_point_openalex_idx ON catalogue_card USING gist (point) WHERE catalogue = 'openalex' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_point_podcastindex_idx ON catalogue_card USING gist (point) WHERE catalogue = 'podcastindex' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_point_tranco_idx ON catalogue_card USING gist (point) WHERE catalogue = 'tranco' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_point_software_idx ON catalogue_card USING gist (point) WHERE catalogue = 'software' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_point_gleif_idx ON catalogue_card USING gist (point) WHERE catalogue = 'gleif' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_point_openfoodfacts_idx ON catalogue_card USING gist (point) WHERE catalogue = 'openfoodfacts' AND point IS NOT NULL;
 CREATE INDEX catalogue_card_related_uris_idx ON catalogue_card USING gin (related_uris);
 CREATE INDEX catalogue_card_type_fame_idx ON catalogue_card USING btree (catalogue, type, fame DESC, id);
 CREATE INDEX catalogue_card_uri_idx ON catalogue_card USING btree (uri);
@@ -1604,86 +1656,104 @@ CREATE FUNCTION catalogue_card_host(uri text) RETURNS text
     LANGUAGE sql IMMUTABLE PARALLEL SAFE
     AS $$ SELECT coalesce(substring(uri FROM '^[a-z][a-z0-9+.-]*://(\[[^]]*\]|[^/?#:]+)'), CASE lower(split_part(uri, ':', 1)) WHEN 'artic' THEN 'www.artic.edu' WHEN 'btc' THEN 'mempool.space' WHEN 'btc-signet' THEN 'mempool.space' WHEN 'btc-testnet' THEN 'mempool.space' WHEN 'btc-testnet4' THEN 'mempool.space' WHEN 'cleveland' THEN 'www.clevelandart.org' WHEN 'commons' THEN 'commons.wikimedia.org' WHEN 'docker' THEN 'hub.docker.com' WHEN 'doi' THEN 'doi.org' WHEN 'figshare' THEN 'figshare.com' WHEN 'fr' THEN 'www.federalregister.gov' WHEN 'gbif' THEN 'www.gbif.org' WHEN 'hf' THEN 'huggingface.co' WHEN 'ia' THEN 'archive.org' WHEN 'inat' THEN 'www.inaturalist.org' WHEN 'isbn' THEN 'openlibrary.org' WHEN 'isrc' THEN 'musicbrainz.org' WHEN 'lei' THEN 'www.gleif.org' WHEN 'ln' THEN 'mempool.space' WHEN 'ln-testnet' THEN 'mempool.space' WHEN 'mb' THEN 'musicbrainz.org' WHEN 'met' THEN 'www.metmuseum.org' WHEN 'nct' THEN 'clinicaltrials.gov' WHEN 'osm' THEN 'www.openstreetmap.org' WHEN 'pdb' THEN 'www.rcsb.org' WHEN 'pubchem' THEN 'pubchem.ncbi.nlm.nih.gov' WHEN 'ror' THEN 'ror.org' WHEN 'uniprot' THEN 'www.uniprot.org' WHEN 'usgs' THEN 'earthquake.usgs.gov' WHEN 'wikidata' THEN 'www.wikidata.org' WHEN 'zenodo' THEN 'zenodo.org' END) $$;
 -- Searches without text read the cards near a point and on a host through these.
-CREATE INDEX catalogue_card_geography_wikidata_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'wikidata';
-CREATE INDEX catalogue_card_geography_musicbrainz_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'musicbrainz';
-CREATE INDEX catalogue_card_geography_osm_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'osm';
-CREATE INDEX catalogue_card_geography_openalex_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'openalex';
-CREATE INDEX catalogue_card_geography_podcastindex_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'podcastindex';
-CREATE INDEX catalogue_card_geography_tranco_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'tranco';
-CREATE INDEX catalogue_card_geography_software_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'software';
-CREATE INDEX catalogue_card_geography_gleif_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'gleif';
-CREATE INDEX catalogue_card_geography_openfoodfacts_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'openfoodfacts';
+CREATE INDEX catalogue_card_geography_wikidata_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'wikidata' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_geography_musicbrainz_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'musicbrainz' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_geography_osm_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'osm' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_geography_openalex_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'openalex' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_geography_podcastindex_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'podcastindex' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_geography_tranco_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'tranco' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_geography_software_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'software' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_geography_gleif_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'gleif' AND point IS NOT NULL;
+CREATE INDEX catalogue_card_geography_openfoodfacts_idx ON catalogue_card USING gist ((point::geography)) WHERE catalogue = 'openfoodfacts' AND point IS NOT NULL;
 CREATE INDEX catalogue_card_host_idx ON catalogue_card USING btree (catalogue, catalogue_card_host(uri), fame DESC, id);
 -- Catalogue cards with a point, counted per map cell and type at five levels (cells of
 -- 360/2^(level+2) degrees: zooms 4, 6, 8, 10 and 12 of `GET /v1/map/clusters`), with the sums of their
 -- coordinates: a map view at zoom 12 or less adds up the cells of the coarsest level that fits
--- its own cells instead of reading each card. Kept by the card table's triggers: a statement
--- whose cards have points takes one transaction-wide lock first, so two importers' transactions
--- touch the cells one after the other and never deadlock on them (and each touches them in key
--- order).
+-- its own cells instead of reading each card. Kept by the card table's triggers, and only cells
+-- that hold a card are kept. A write whose cards have points takes one transaction-wide lock first
+-- (`locks::MAP_CELLS`), so two importers' transactions touch the cells one after the other and never
+-- deadlock on them.
 CREATE TABLE catalogue_map_cell (
     level smallint NOT NULL CONSTRAINT catalogue_map_cell_level_check CHECK (level IN (4, 6, 8, 10, 12)),
     cx integer NOT NULL,
     cy integer NOT NULL,
     catalogue text NOT NULL CONSTRAINT catalogue_map_cell_catalogue_check CHECK (is_catalogue(catalogue)),
-    type text NOT NULL,
+    type text NOT NULL CONSTRAINT catalogue_map_cell_type_check CHECK (is_card_type(type)),
     cards bigint NOT NULL,
     sum_lon double precision NOT NULL,
     sum_lat double precision NOT NULL,
     PRIMARY KEY (level, cx, cy, catalogue, type)
 );
 
--- The cells' counts follow the cards: a statement's removed and moved cards leave their old cells,
--- its new and moved cards join theirs. A point is compared as bytes (a dump restores the trigger
--- under an empty search path, where `geometry = geometry` does not resolve).
+-- The cells' counts follow the cards: a statement's new cards join their cells and its removed
+-- cards leave theirs; a cell left with no card is deleted. A card whose point, type or catalogue
+-- changes moves when its transaction commits (`move_catalogue_cells`, a deferred row trigger): a
+-- full import's stamp (`seen_generation`) names none of these columns, so it fires nothing, copies
+-- no row and takes no lock, and a transaction that takes the lock for a move has made all its
+-- other writes (its marks for the catalogue join among them), so it never waits for another
+-- importer while holding it (each statement's own triggers mark before they take it; nothing sets
+-- the trigger immediate). The counts add up in any order (within a transaction a cell may hold a
+-- negative count), and a cell is deleted as soon as its count is zero: what its sums hold then is
+-- rounding (only a card moved and removed in one transaction, which no writer does, moves a
+-- coarse cell's sums by the distance it moved). Every writer holds the lock, so no other
+-- transaction writes a cell meanwhile. `pinakesd catalogue drop` deletes the catalogue's cells
+-- after its cards (`catalogue::store::drop_catalogue`).
 CREATE FUNCTION count_catalogue_cells() RETURNS trigger
     LANGUAGE plpgsql
     AS $$ BEGIN
     IF TG_OP = 'INSERT' THEN
-        IF EXISTS (SELECT 1 FROM new_cards WHERE point IS NOT NULL) THEN
-            PERFORM pg_advisory_xact_lock(1415, 1);
-        END IF;
-        INSERT INTO catalogue_map_cell AS m (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat)
-            SELECT l.level, floor((public.ST_X(n.point) + 180) / (360.0 / (4 << l.level)))::integer, floor((public.ST_Y(n.point) + 90) / (360.0 / (4 << l.level)))::integer,
-                n.catalogue, n.type, count(*), sum(public.ST_X(n.point)), sum(public.ST_Y(n.point))
-            FROM new_cards n CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
-            WHERE n.point IS NOT NULL
-            GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2, 3, 4, 5
-        ON CONFLICT (level, cx, cy, catalogue, type) DO UPDATE SET cards = m.cards + excluded.cards, sum_lon = m.sum_lon + excluded.sum_lon, sum_lat = m.sum_lat + excluded.sum_lat;
-    ELSIF TG_OP = 'DELETE' THEN
-        IF EXISTS (SELECT 1 FROM old_cards WHERE point IS NOT NULL) THEN
-            PERFORM pg_advisory_xact_lock(1415, 1);
-        END IF;
-        INSERT INTO catalogue_map_cell AS m (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat)
-            SELECT l.level, floor((public.ST_X(o.point) + 180) / (360.0 / (4 << l.level)))::integer, floor((public.ST_Y(o.point) + 90) / (360.0 / (4 << l.level)))::integer,
-                o.catalogue, o.type, -count(*), -sum(public.ST_X(o.point)), -sum(public.ST_Y(o.point))
-            FROM old_cards o CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
-            WHERE o.point IS NOT NULL
-            GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2, 3, 4, 5
-        ON CONFLICT (level, cx, cy, catalogue, type) DO UPDATE SET cards = m.cards + excluded.cards, sum_lon = m.sum_lon + excluded.sum_lon, sum_lat = m.sum_lat + excluded.sum_lat;
+        IF NOT EXISTS (SELECT 1 FROM new_cards WHERE point IS NOT NULL) THEN RETURN NULL; END IF;
+        PERFORM pg_advisory_xact_lock(73822924);
+        MERGE INTO catalogue_map_cell m
+            USING (SELECT l.level, floor((public.ST_X(n.point) + 180) / (360.0 / (4 << l.level)))::integer AS cx, floor((public.ST_Y(n.point) + 90) / (360.0 / (4 << l.level)))::integer AS cy,
+                    n.catalogue, n.type, count(*) AS cards, sum(public.ST_X(n.point)) AS sum_lon, sum(public.ST_Y(n.point)) AS sum_lat
+                FROM new_cards n CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
+                WHERE n.point IS NOT NULL
+                GROUP BY 1, 2, 3, 4, 5) d
+            ON m.level = d.level AND m.cx = d.cx AND m.cy = d.cy AND m.catalogue = d.catalogue AND m.type = d.type
+        WHEN MATCHED AND m.cards + d.cards = 0 THEN DELETE
+        WHEN MATCHED THEN UPDATE SET cards = m.cards + d.cards, sum_lon = m.sum_lon + d.sum_lon, sum_lat = m.sum_lat + d.sum_lat
+        WHEN NOT MATCHED AND d.cards <> 0 THEN INSERT (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat) VALUES (d.level, d.cx, d.cy, d.catalogue, d.type, d.cards, d.sum_lon, d.sum_lat);
     ELSE
-        IF EXISTS (SELECT 1 FROM old_cards WHERE point IS NOT NULL) OR EXISTS (SELECT 1 FROM new_cards WHERE point IS NOT NULL) THEN
-            PERFORM pg_advisory_xact_lock(1415, 1);
-        END IF;
-        INSERT INTO catalogue_map_cell AS m (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat)
-            SELECT l.level, floor((public.ST_X(o.point) + 180) / (360.0 / (4 << l.level)))::integer, floor((public.ST_Y(o.point) + 90) / (360.0 / (4 << l.level)))::integer,
-                o.catalogue, o.type, -count(*), -sum(public.ST_X(o.point)), -sum(public.ST_Y(o.point))
-            FROM old_cards o JOIN new_cards n ON n.id = o.id CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
-            WHERE o.point IS NOT NULL AND (public.ST_AsBinary(n.point) IS DISTINCT FROM public.ST_AsBinary(o.point) OR n.type <> o.type OR n.catalogue <> o.catalogue)
-            GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2, 3, 4, 5
-        ON CONFLICT (level, cx, cy, catalogue, type) DO UPDATE SET cards = m.cards + excluded.cards, sum_lon = m.sum_lon + excluded.sum_lon, sum_lat = m.sum_lat + excluded.sum_lat;
-        INSERT INTO catalogue_map_cell AS m (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat)
-            SELECT l.level, floor((public.ST_X(n.point) + 180) / (360.0 / (4 << l.level)))::integer, floor((public.ST_Y(n.point) + 90) / (360.0 / (4 << l.level)))::integer,
-                n.catalogue, n.type, count(*), sum(public.ST_X(n.point)), sum(public.ST_Y(n.point))
-            FROM new_cards n JOIN old_cards o ON o.id = n.id CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
-            WHERE n.point IS NOT NULL AND (public.ST_AsBinary(n.point) IS DISTINCT FROM public.ST_AsBinary(o.point) OR n.type <> o.type OR n.catalogue <> o.catalogue)
-            GROUP BY 1, 2, 3, 4, 5 ORDER BY 1, 2, 3, 4, 5
-        ON CONFLICT (level, cx, cy, catalogue, type) DO UPDATE SET cards = m.cards + excluded.cards, sum_lon = m.sum_lon + excluded.sum_lon, sum_lat = m.sum_lat + excluded.sum_lat;
+        IF NOT EXISTS (SELECT 1 FROM old_cards WHERE point IS NOT NULL) THEN RETURN NULL; END IF;
+        PERFORM pg_advisory_xact_lock(73822924);
+        MERGE INTO catalogue_map_cell m
+            USING (SELECT l.level, floor((public.ST_X(o.point) + 180) / (360.0 / (4 << l.level)))::integer AS cx, floor((public.ST_Y(o.point) + 90) / (360.0 / (4 << l.level)))::integer AS cy,
+                    o.catalogue, o.type, -count(*) AS cards, -sum(public.ST_X(o.point)) AS sum_lon, -sum(public.ST_Y(o.point)) AS sum_lat
+                FROM old_cards o CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
+                WHERE o.point IS NOT NULL
+                GROUP BY 1, 2, 3, 4, 5) d
+            ON m.level = d.level AND m.cx = d.cx AND m.cy = d.cy AND m.catalogue = d.catalogue AND m.type = d.type
+        WHEN MATCHED AND m.cards + d.cards = 0 THEN DELETE
+        WHEN MATCHED THEN UPDATE SET cards = m.cards + d.cards, sum_lon = m.sum_lon + d.sum_lon, sum_lat = m.sum_lat + d.sum_lat
+        WHEN NOT MATCHED AND d.cards <> 0 THEN INSERT (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat) VALUES (d.level, d.cx, d.cy, d.catalogue, d.type, d.cards, d.sum_lon, d.sum_lat);
     END IF;
     RETURN NULL;
 END $$;
+-- One card that moved: it leaves its old cells and joins its new ones (a cell both hold, at a
+-- coarse level, only has its sums moved).
+CREATE FUNCTION move_catalogue_cells() RETURNS trigger
+    LANGUAGE plpgsql
+    AS $$ BEGIN
+    PERFORM pg_advisory_xact_lock(73822924);
+    MERGE INTO catalogue_map_cell m
+        USING (SELECT level, cx, cy, catalogue, type, sum(cards) AS cards, sum(lon) AS sum_lon, sum(lat) AS sum_lat FROM (
+                SELECT l.level, floor((public.ST_X(c.point) + 180) / (360.0 / (4 << l.level)))::integer AS cx, floor((public.ST_Y(c.point) + 90) / (360.0 / (4 << l.level)))::integer AS cy,
+                    c.catalogue, c.type, c.cards, c.cards * public.ST_X(c.point) AS lon, c.cards * public.ST_Y(c.point) AS lat
+                FROM (VALUES (OLD.point, OLD.catalogue, OLD.type, -1), (NEW.point, NEW.catalogue, NEW.type, 1)) c(point, catalogue, type, cards)
+                    CROSS JOIN (VALUES (4), (6), (8), (10), (12)) l(level)
+                WHERE c.point IS NOT NULL) x
+            GROUP BY 1, 2, 3, 4, 5) d
+        ON m.level = d.level AND m.cx = d.cx AND m.cy = d.cy AND m.catalogue = d.catalogue AND m.type = d.type
+        WHEN MATCHED AND m.cards + d.cards = 0 THEN DELETE
+        WHEN MATCHED THEN UPDATE SET cards = m.cards + d.cards, sum_lon = m.sum_lon + d.sum_lon, sum_lat = m.sum_lat + d.sum_lat
+        WHEN NOT MATCHED AND d.cards <> 0 THEN INSERT (level, cx, cy, catalogue, type, cards, sum_lon, sum_lat) VALUES (d.level, d.cx, d.cy, d.catalogue, d.type, d.cards, d.sum_lon, d.sum_lat);
+    RETURN NULL;
+END $$;
 CREATE TRIGGER catalogue_cells_inserted AFTER INSERT ON catalogue_card REFERENCING NEW TABLE AS new_cards FOR EACH STATEMENT EXECUTE FUNCTION count_catalogue_cells();
-CREATE TRIGGER catalogue_cells_updated AFTER UPDATE ON catalogue_card REFERENCING OLD TABLE AS old_cards NEW TABLE AS new_cards FOR EACH STATEMENT EXECUTE FUNCTION count_catalogue_cells();
+CREATE CONSTRAINT TRIGGER catalogue_cells_moved AFTER UPDATE OF point, type, catalogue ON catalogue_card DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
+    WHEN ((OLD.point IS NOT NULL OR NEW.point IS NOT NULL) AND (OLD.point::bytea IS DISTINCT FROM NEW.point::bytea OR OLD.type IS DISTINCT FROM NEW.type OR OLD.catalogue IS DISTINCT FROM NEW.catalogue))
+    EXECUTE FUNCTION move_catalogue_cells();
 CREATE TRIGGER catalogue_cells_deleted AFTER DELETE ON catalogue_card REFERENCING OLD TABLE AS old_cards FOR EACH STATEMENT EXECUTE FUNCTION count_catalogue_cells();
 CREATE FUNCTION clear_catalogue_cells() RETURNS trigger
     LANGUAGE plpgsql
@@ -1792,10 +1862,20 @@ CREATE FUNCTION catalogue_key_links(key text) RETURNS text[]
   WHEN 'homepage' THEN ARRAY['https://'||substr(key,10)||'/','https://www.'||substr(key,10)||'/','http://'||substr(key,10)||'/','http://www.'||substr(key,10)||'/']
  END
 $$;
--- The resources new or changed cards name: the row of each card's link, of each `url:` key, of
--- the canonical links its keys name, and of each related link; and the rows built from a changed
--- or removed card. Each statement marks its rows in ID order, so two importers rarely wait on each
--- other. The generic plan is kept (a plan made for each row would cost more than the work).
+-- A card's group key as `catalogue::join::card_key` spells it (`catalogue:<catalogue>:<source
+-- id>`, a `%` or `:` in the ID percent-encoded; a test holds the two equal): the key every row
+-- built from the card or related to it holds (`resource_key`, source `catalogue`).
+CREATE FUNCTION catalogue_card_key(catalogue text, source_id text) RETURNS text
+    LANGUAGE sql IMMUTABLE PARALLEL SAFE
+    AS $$ SELECT 'catalogue:' || catalogue || ':' || replace(replace(source_id, '%', '%25'), ':', '%3A') $$;
+-- The resources new, changed or removed cards name: the row of each card's link, of each `url:`
+-- key, of the canonical links its keys name, and of each related link (a changed card's old and
+-- new ones); and the rows built from a changed or removed card or holding its group key, whatever
+-- spelling of a link gave it to them (an Apple Podcasts link with a show's name or a country in
+-- it). So a fetched card's group key (Podcast Index's) leaves every row it was given to when the
+-- card goes or drops the key, and a link two cards named, which joined neither, joins the one
+-- left. Each statement marks its rows in ID order, so two importers rarely wait on each other. The
+-- generic plan is kept (a plan made for each row would cost more than the work).
 CREATE FUNCTION catalogue_cards_inserted() RETURNS trigger
     LANGUAGE plpgsql
     SET plan_cache_mode TO 'force_generic_plan'
@@ -1818,9 +1898,10 @@ CREATE FUNCTION catalogue_card_changed() RETURNS trigger
  INSERT INTO catalogue_join_due(resource_id)
   SELECT id FROM (
    SELECT r.id FROM resource r WHERE r.catalogue_card=NEW.id
+   UNION SELECT k.resource_id FROM resource_key k WHERE k.source='catalogue' AND k.key COLLATE "C"=catalogue_card_key(OLD.catalogue,OLD.source_id)
    UNION SELECT r.id FROM resource r WHERE r.uri IN (NEW.uri,OLD.uri)
    UNION SELECT r.id FROM unnest(NEW.keys||OLD.keys) k JOIN resource r ON k LIKE 'url:%' AND r.id=substr(k,5)
-   UNION SELECT r.id FROM unnest(NEW.keys) k CROSS JOIN LATERAL unnest(catalogue_key_links(k)) l JOIN resource r ON r.uri=l
+   UNION SELECT r.id FROM unnest(NEW.keys||OLD.keys) k CROSS JOIN LATERAL unnest(catalogue_key_links(k)) l JOIN resource r ON r.uri=l
    UNION SELECT r.id FROM unnest(NEW.related_uris||OLD.related_uris) u JOIN resource r ON r.uri=u) x
   ORDER BY id
   ON CONFLICT (resource_id) DO UPDATE SET marked_at=clock_timestamp(),due_at=least(catalogue_join_due.due_at,now()),attempts=0;
@@ -1833,6 +1914,10 @@ CREATE FUNCTION catalogue_cards_deleted() RETURNS trigger
  INSERT INTO catalogue_join_due(resource_id)
   SELECT id FROM (
    SELECT r.id FROM old_cards o JOIN resource r ON r.catalogue_card=o.id
+   UNION SELECT k.resource_id FROM old_cards o JOIN resource_key k ON k.source='catalogue' AND k.key COLLATE "C"=catalogue_card_key(o.catalogue,o.source_id)
+   UNION SELECT r.id FROM old_cards o JOIN resource r ON r.uri=o.uri
+   UNION SELECT r.id FROM old_cards o CROSS JOIN LATERAL unnest(o.keys) k JOIN resource r ON k LIKE 'url:%' AND r.id=substr(k,5)
+   UNION SELECT r.id FROM old_cards o CROSS JOIN LATERAL unnest(o.keys) k CROSS JOIN LATERAL unnest(catalogue_key_links(k)) l JOIN resource r ON r.uri=l WHERE k NOT LIKE 'url:%'
    UNION SELECT r.id FROM old_cards o CROSS JOIN LATERAL unnest(o.related_uris) u JOIN resource r ON r.uri=u) x
   ORDER BY id
   ON CONFLICT (resource_id) DO UPDATE SET marked_at=clock_timestamp(),due_at=least(catalogue_join_due.due_at,now()),attempts=0;

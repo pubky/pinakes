@@ -1,4 +1,5 @@
-//! The database's fixed advisory lock keys, in one place. A database has one key space, so two
+//! The database's fixed advisory lock keys, in one place, the schema's too (its triggers take
+//! them by these numbers; a test holds the two equal). A database has one key space, so two
 //! locks that share a key are one lock: every key here must differ from every other. The keys
 //! per adapter (`store`) are 64-bit hashes of its name, so they don't collide with these in
 //! practice.
@@ -34,8 +35,14 @@ pub const CATALOGUE_LARGE_IMPORT: i64 = 73822921;
 pub const CATALOGUE: [i64; 9] = [
     73822930, 73822931, 73822932, 73822933, 73822934, 73822935, 73822936, 73822937, 73822938,
 ];
+/// The catalogue map cells (`catalogue_map_cell`), taken by the schema's card triggers for the
+/// rest of the transaction before a write whose cards have points touches a cell (a move's as the
+/// transaction commits), and by `pinakesd catalogue drop` before it deletes the catalogue's cells:
+/// two importers' transactions touch the cells one after the other. A stamp of unchanged cards
+/// never takes it.
+pub const MAP_CELLS: i64 = 73822924;
 /// Every key above, with the name `scripts/lock-waits` reports it by.
-pub const ALL: [(i64, &str); 18] = [
+pub const ALL: [(i64, &str); 19] = [
     (INSTANCE, "instance"),
     (WRITE_ORDER, "write order"),
     (INGEST, "ingest"),
@@ -45,6 +52,7 @@ pub const ALL: [(i64, &str); 18] = [
     (SAME_RECORDING, "same-recording writes"),
     (SAME_EVENT, "same-event writes"),
     (CATALOGUE_LARGE_IMPORT, "large catalogue import"),
+    (MAP_CELLS, "map cells"),
     (CATALOGUE[0], "catalogue wikidata"),
     (CATALOGUE[1], "catalogue musicbrainz"),
     (CATALOGUE[2], "catalogue osm"),
@@ -170,7 +178,7 @@ where
 
 #[cfg(test)]
 mod tests {
-    use super::{failed_check, watch_checks, Check, InstanceLock, ALL};
+    use super::{failed_check, watch_checks, Check, InstanceLock, ALL, MAP_CELLS};
 
     /// A database's error with SQLSTATE `0`, or none.
     #[derive(Debug)]
@@ -337,6 +345,27 @@ mod tests {
                 "scripts/lock-waits names {key} {name}"
             );
         }
+    }
+
+    /// The schema takes only keys listed here, each by its number: every advisory lock its
+    /// functions take is one of [`ALL`], and the map cells' key is taken there.
+    #[test]
+    fn the_schema_takes_only_these_keys() {
+        let schema = include_str!("../../../migrations/0001_schema.sql");
+        let mut taken = vec![];
+        for (_, call) in schema
+            .split("advisory_")
+            .skip(1)
+            .map(|s| s.split_once('(').unwrap())
+        {
+            let args = call.split_once(')').unwrap().0;
+            let key: i64 = args
+                .parse()
+                .unwrap_or_else(|_| panic!("a lock key the schema takes is one number: {args}"));
+            assert!(ALL.iter().any(|(k, _)| *k == key), "unlisted key {key}");
+            taken.push(key);
+        }
+        assert!(taken.contains(&MAP_CELLS), "{taken:?}");
     }
 
     /// `scripts/lock-waits` never repeats any part of `DATABASE_URL` when it cannot sample:
