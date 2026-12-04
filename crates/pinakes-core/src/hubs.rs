@@ -2440,9 +2440,9 @@ mod tests {
     }
 
     /// No code but `wikidata::best` and `wikidata::datatype` reads a Wikidata statement (its
-    /// rank, its main snak): every reader takes its best-rank values from there. Test modules may
-    /// build statements. The other `rank` and `preferred` fields read are other services' (a
-    /// taxon's rank, a search row's, ROR's preferred ID).
+    /// rank, its main snak), by a field or by a JSON pointer: every reader takes its best-rank
+    /// values from there. Test modules may build statements. The other `rank` and `preferred`
+    /// fields read are other services' (a taxon's rank, a search row's, ROR's preferred ID).
     #[test]
     fn only_best_reads_a_statement() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -2452,6 +2452,10 @@ mod tests {
             r#""preferred""#,
             r#""deprecated""#,
             r#""mainsnak""#,
+            // JSON pointers (`pointer("/claims/P1/0/mainsnak/datavalue")`, `pointer("/rank")`).
+            "/mainsnak",
+            r#"/rank""#,
+            "/rank/",
         ];
         let others: &[(&str, &str)] = &[
             ("src/api/mod.rs", r#"["rank"]"#),

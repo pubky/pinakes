@@ -3616,6 +3616,43 @@ async fn a_gone_social_post_gets_no_also_on_results(pool: PgPool) {
     assert!(!queued(id).await);
 }
 
+/// A lookup recorded after its social post was found gone writes nothing and leaves none of the
+/// source's rows, the facts it asked to keep included (`Found::keep_facts`, a genre read that
+/// failed): a gone post keeps nothing derived.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_gone_social_post_keeps_no_fact_a_failed_read_asked_to_keep(pool: PgPool) {
+    let uri = "https://example.social/@alice/1";
+    let id = social_post(&pool, uri).await;
+    let ttl = std::time::Duration::from_secs(3600);
+    let genre = Found {
+        facts: vec![also_on::Fact::new("genre", "jazz")],
+        ..Default::default()
+    };
+    also_on::record(&pool, &id, "music", genre, ttl, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(derived(&pool, &id).await, 1);
+    // The post is found gone (its row only: the rows derived from it are still there).
+    let mut gone = ResourceMeta::new(uri, "activitypub", 3600);
+    gone.set_type(pinakes_core::changes::GONE_POST_TYPE);
+    gone.status = pinakes_core::model::Status::Missing;
+    sqlx::query("UPDATE resource SET doc=$2 WHERE id=$1")
+        .bind(&id)
+        .bind(serde_json::to_value(&gone).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let failed = Found {
+        keep_facts: vec!["genre".into()],
+        retry_after: Some(std::time::Duration::from_secs(900)),
+        ..Default::default()
+    };
+    also_on::record(&pool, &id, "music", failed, ttl, &Default::default())
+        .await
+        .unwrap();
+    assert_eq!(derived(&pool, &id).await, 0);
+}
+
 /// A gone post queued again (a failed refresh moves its row's status, which queues it) gets no
 /// lookups: the worker skips every source and drops its queue row.
 #[sqlx::test(migrations = "../../migrations")]

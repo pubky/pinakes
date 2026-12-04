@@ -107,6 +107,8 @@ impl Sources {
     }
 }
 
+/// A registry's file version and when its file was published ([`Software::version`]).
+type Version = (String, Option<chrono::DateTime<chrono::Utc>>);
 /// The importer.
 pub struct Software {
     client: fetch::Client,
@@ -120,10 +122,7 @@ impl Software {
         })
     }
     /// The version of a registry's file, and the time it names.
-    async fn version(
-        &self,
-        registry: Registry,
-    ) -> Result<(String, Option<chrono::DateTime<chrono::Utc>>)> {
+    async fn version(&self, registry: Registry) -> Result<Version> {
         let input = self.sources.of(registry);
         match registry {
             // The entry names the index's own time and digest.
@@ -251,6 +250,11 @@ impl Software {
         // file could be newer than the one the cut-off attempt read): it fails, and the others
         // go on.
         let mut unreachable: BTreeMap<String, anyhow::Error> = BTreeMap::new();
+        // Each registry's version, read once in a run: the check of a cut-off import, the check
+        // of a file refused before and the read compare and keep the same value. A file
+        // published in between may be the one read now; it is kept under the version compared,
+        // so the next run reads it again.
+        let mut read_versions: BTreeMap<String, Version> = BTreeMap::new();
         if import {
             let read = Self::read_in_cursor(job);
             if !read.is_empty() {
@@ -260,8 +264,9 @@ impl Software {
                         continue;
                     };
                     match self.version(registry).await {
-                        Ok((version, _)) => {
-                            now.insert(name.clone(), version);
+                        Ok(version) => {
+                            now.insert(name.clone(), version.0.clone());
+                            read_versions.insert(name.clone(), version);
                         }
                         Err(error) => {
                             unreachable.insert(name.clone(), error);
@@ -299,7 +304,14 @@ impl Software {
                 let Some(registry) = Registry::parse(name) else {
                     continue;
                 };
-                let (newest, _) = self.version(registry).await?;
+                let (newest, _) = match read_versions.get(name) {
+                    Some(read) => read.clone(),
+                    None => {
+                        let read = self.version(registry).await?;
+                        read_versions.insert(name.clone(), read.clone());
+                        read
+                    }
+                };
                 if version.as_str() == Some(newest.as_str()) {
                     let shown = run::shown_version(&json!(newest));
                     return Err(job.still_refused(format!("the {name} file {shown}")));
@@ -343,7 +355,10 @@ impl Software {
                 continue;
             }
             let ran: Result<()> = async {
-                let (version, at) = self.version(registry).await?;
+                let (version, at) = match read_versions.get(name) {
+                    Some(read) => read.clone(),
+                    None => self.version(registry).await?,
+                };
                 let entry = json!({"version": version, "at": at});
                 let same = |v: Option<&Value>| {
                     v.and_then(|v| v.get("version").or(Some(v)))

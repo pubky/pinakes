@@ -190,13 +190,17 @@ impl MusicBrainzSource {
         // The card's genres, as the entity's own MusicBrainz page shows them (an album's: its
         // release group's), within the enrichment's time (`limits.music_enrichment_timeout_ms`).
         // A MusicBrainz or Wikidata read that fails for now, or runs out of time, is logged and
-        // counted as the page's enrichment logs it; the genres this source recorded before stay
-        // (`Found::keep_facts`) while the keys and links found replace theirs, and the run comes
-        // back after the service's wait. Boxed: their state machines stay off the lookup's stack.
+        // counted (a read that runs out of time for the service it was waiting on) as the page's
+        // enrichment logs it; the genres this source recorded before stay (`Found::keep_facts`)
+        // while the keys and links found replace theirs, and the run comes back after the
+        // service's wait, unless asking again would end the same way (`media::lasting`). Boxed:
+        // their state machines stay off the lookup's stack.
         if !found.keys.is_empty() {
             let mbid = ids.first().cloned().unwrap_or_default();
             let budget =
                 std::time::Duration::from_millis(cx.config.web.music_enrichment_timeout_ms);
+            // Set once MusicBrainz's entity is read and Wikidata's reads begin.
+            let at_wikidata = std::sync::atomic::AtomicBool::new(false);
             let genres = tokio::time::timeout(
                 budget,
                 Box::pin(async {
@@ -204,14 +208,18 @@ impl MusicBrainzSource {
                         .await
                         .map_err(|error| ("musicbrainz", "musicbrainz_genres", error))?
                     {
-                        Some(entity) => genre_facts(cx, &entity)
-                            .await
-                            .map_err(|(step, error)| ("wikidata", step, error)),
+                        Some(entity) => {
+                            at_wikidata.store(true, std::sync::atomic::Ordering::Relaxed);
+                            genre_facts(cx, &entity)
+                                .await
+                                .map_err(|(step, error)| ("wikidata", step, error))
+                        }
                         None => Ok(vec![]),
                     }
                 }),
             )
             .await;
+            // `Some` when the genres were not read: with the wait after which the run comes back.
             let failed = match genres {
                 Ok(Ok(facts)) => {
                     found.facts.extend(facts);
@@ -223,18 +231,28 @@ impl MusicBrainzSource {
                         service,
                         crate::resolver::error_class(&error),
                     );
-                    Some(crate::also_on::media::retry_wait(&error))
+                    Some(
+                        (!crate::also_on::media::lasting(&error))
+                            .then(|| crate::also_on::media::retry_wait(&error)),
+                    )
                 }
                 Err(_) => {
+                    let service = if at_wikidata.load(std::sync::atomic::Ordering::Relaxed) {
+                        "wikidata"
+                    } else {
+                        "musicbrainz"
+                    };
                     crate::music_enrichment::timed_out(&mbid, "genres");
-                    crate::telemetry::also_on_service_error("wikidata", "timeout");
-                    Some(crate::also_on::media::retry_wait(&anyhow::anyhow!(
+                    crate::telemetry::also_on_service_error(service, "timeout");
+                    Some(Some(crate::also_on::media::retry_wait(&anyhow::anyhow!(
                         "timed out"
-                    )))
+                    ))))
                 }
             };
             if let Some(wait) = failed {
-                found.retry_after = Some(std::time::Duration::from_secs(wait));
+                if let Some(wait) = wait {
+                    found.retry_after = Some(std::time::Duration::from_secs(wait));
+                }
                 found.keep_facts = vec![
                     "genre".into(),
                     crate::music_sources::GENRE_CREDIT_FACT.into(),

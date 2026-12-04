@@ -1756,11 +1756,11 @@ failure ([failures and retries](operations.md#failures-and-retries)):
 - A timeout is charged only past `limits.timeout_grace` in a row (by default from the fourth).
   From then on the status is `error`.
 - Some answers are a wait, not a charged failure: an official source, an ISBN or DOI card or an
-  event platform that answers 5xx, 408 or 429, Nominatim's 5xx, and a 429 on any other request.
-  The link waits the longer of the answer's `Retry-After` and the backoff, which grows while the
-  answers last. An accepted card keeps its status, and a link with no card yet shows `error`
-  after `limits.max_failures` in a row. Such a link dead-letters, and turns `error`, only once
-  the failures have lasted three days.
+  event platform that answers 5xx, 408 or 429, Nominatim's 5xx, a 429 on any other request, and
+  a host's name that does not resolve. The link waits the longer of the answer's `Retry-After`
+  and the backoff, which grows while the answers last. An accepted card keeps its status, and a
+  link with no card yet shows `error` after `limits.max_failures` in a row. Such a link
+  dead-letters, and turns `error`, only once the failures have lasted three days.
 - A rate limit on the operator's own quota (GitHub's token, the operator's Nominatim) is no
   failure of the link.
 - A request that never got an answer from the upstream (the connection refused, reset or

@@ -452,8 +452,9 @@ impl std::fmt::Display for Unresolved {
 impl std::error::Error for Unresolved {}
 
 /// Whether a fetch failed at its host's name lookup ([`Unresolved`]): like a connection that
-/// never reached the upstream (`unreached`), it says nothing about the link, so the queue never
-/// dead-letters on it.
+/// never reached the upstream (`unreached`), it says nothing about the link. A name may be gone
+/// for good, though, so the queue waits on it as on an upstream outage: a stored card stays, and a
+/// name that has not resolved for three days dead-letters.
 pub fn unresolved(error: &anyhow::Error) -> bool {
     error.downcast_ref::<Unresolved>().is_some()
 }

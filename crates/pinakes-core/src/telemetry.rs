@@ -808,6 +808,29 @@ pub fn also_on_service_error(service: &'static str, class: &'static str) {
     ALSO_ON_SERVICE_ERRORS
         .with_label_values(&[service, class])
         .inc();
+    #[cfg(any(test, feature = "test-util"))]
+    let _ = SERVICE_ERRORS_SEEN.try_with(|seen| {
+        seen.lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((service, class))
+    });
+}
+#[cfg(any(test, feature = "test-util"))]
+tokio::task_local! {
+    /// The service errors counted on this task while a test watches ([`service_errors_in`]).
+    static SERVICE_ERRORS_SEEN: Arc<Mutex<Vec<(&'static str, &'static str)>>>;
+}
+/// Tests: what `future` gives, and the also-on service errors ([`also_on_service_error`]) counted
+/// while it ran on this task, in order. Other tests counting at the same time are not seen, as
+/// they are in the process-wide counter.
+#[cfg(any(test, feature = "test-util"))]
+pub async fn service_errors_in<T>(
+    future: impl Future<Output = T>,
+) -> (T, Vec<(&'static str, &'static str)>) {
+    let seen = Arc::new(Mutex::new(vec![]));
+    let out = SERVICE_ERRORS_SEEN.scope(seen.clone(), future).await;
+    let seen = std::mem::take(&mut *seen.lock().unwrap_or_else(|e| e.into_inner()));
+    (out, seen)
 }
 /// The failed requests counted for `service` and `class` so far ([`also_on_service_error`]).
 #[cfg(any(test, feature = "test-util"))]
