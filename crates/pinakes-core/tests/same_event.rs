@@ -2241,11 +2241,10 @@ async fn a_changed_event_and_the_orphan_cleanup_never_deadlock_over_its_pairs(po
         tokio::spawn(async move { same_event::read(&reader, &me).await })
     };
     common::lock_waiters_reach(&pool, 1, "the pass").await;
-    // The cleanup waits for the pass's transaction (the hint's write lock), then goes on.
-    let deleting = {
-        let pool = pool.clone();
-        tokio::spawn(async move { changes::delete_orphans(&pool, 7).await })
-    };
+    // The cleanup waits for the pass's transaction (the hint's write lock), then goes on. It
+    // looks for a deadlock only after a minute: a cycle is the pass's to find, and fails it.
+    let cleanup = common::deadlock_check_after(&pool, "60s").await;
+    let deleting = tokio::spawn(async move { changes::delete_orphans(&cleanup, 7).await });
     common::lock_waiters_reach(&pool, 2, "the cleanup").await;
     sqlx::query("SELECT pg_advisory_unlock($1)")
         .bind(PAUSE)
@@ -2267,6 +2266,79 @@ async fn a_changed_event_and_the_orphan_cleanup_never_deadlock_over_its_pairs(po
     let now = stored(&pool, me).await;
     assert_eq!(now.len(), 2, "{now:?}");
     assert!(!now.contains(orphan));
+}
+
+/// A transaction holding an event's unit (written with other values) and the orphan cleanup
+/// deleting the event it was paired with both ways never deadlock through the cleanup's refill:
+/// the refill passes over the held unit, marking it in `same_event_refill`, so the cleanup ends
+/// and the writer then takes the hint's write lock. (A pass takes that lock before it writes;
+/// the writer here takes it after, so a refill that waited would close a cycle.) (Waiting for the held unit
+/// while holding that lock, the cleanup closed a cycle with the writer.) The cleanup looks for a
+/// deadlock only after a minute, so a cycle is always the writer's to find and fails it: the
+/// cleanup's retry of a deadlocked batch never hides one.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_changed_event_and_the_orphan_cleanup_never_deadlock_through_refill(pool: PgPool) {
+    let crowd = crowd(&pool, "Bitcoin Meetup Wattwil", soon(), &WATTWIL, 2).await;
+    pass(&pool, &Config::default()).await;
+    let (me, orphan) = (&crowd[0], &crowd[1]);
+    assert_eq!(stored(&pool, me).await, vec![orphan.clone()]);
+    assert_eq!(stored(&pool, orphan).await, vec![me.clone()]);
+    sqlx::query("DELETE FROM reference WHERE resource_id=$1")
+        .bind(orphan)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE resource SET orphaned_at=now()-interval '30 days' WHERE id=$1")
+        .bind(orphan)
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The writer holds the unit, written with other values.
+    let mut writing = pool.begin().await.unwrap();
+    sqlx::query("UPDATE same_event_unit SET fingerprint='before' WHERE unit_id=$1")
+        .bind(me)
+        .execute(&mut *writing)
+        .await
+        .unwrap();
+    // The cleanup: it deletes the orphan, then refills the unit that named it.
+    let cleanup = common::deadlock_check_after(&pool, "60s").await;
+    let deleting = tokio::spawn(async move { changes::delete_orphans(&cleanup, 7).await });
+    tokio::time::timeout(std::time::Duration::from_secs(20), async {
+        while !deleting.is_finished() && common::lock_waiters(&pool).await < 1 {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the cleanup neither ends nor waits");
+    // The writer goes on to the hint's write lock (`hints::lock`).
+    tokio::time::timeout(
+        std::time::Duration::from_secs(20),
+        sqlx::query("SELECT pg_advisory_xact_lock($1)")
+            .bind(pinakes_core::locks::SAME_EVENT)
+            .execute(&mut *writing),
+    )
+    .await
+    .expect("the writer gets the lock")
+    .expect("the writer is no deadlock's victim");
+    writing.commit().await.unwrap();
+    let deleted = tokio::time::timeout(std::time::Duration::from_secs(20), deleting)
+        .await
+        .expect("the cleanup ends")
+        .unwrap()
+        .unwrap();
+    assert_eq!(deleted, 1);
+    let marked: i64 = sqlx::query_scalar("SELECT count(*) FROM same_event_refill WHERE unit_id=$1")
+        .bind(me)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(marked, 1, "the held unit is marked for its next read");
+    assert!(stored(&pool, me).await.is_empty());
+    pass(&pool, &Config::default()).await;
+    assert!(
+        stored(&pool, me).await.is_empty(),
+        "nothing left to pair with"
+    );
 }
 
 /// A refill that finds a unit held passes it over and leaves a mark in `same_event_refill`,

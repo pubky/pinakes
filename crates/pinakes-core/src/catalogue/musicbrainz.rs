@@ -2876,4 +2876,58 @@ mod tests {
         // Again: nothing new, it fits.
         assert!(subset.take(&arovane));
     }
+
+    /// Spill runs of `n` stored artist cards with no record left: an update's stored cards the
+    /// dump no longer has.
+    fn stored_runs(dir: &Path, n: usize) -> Vec<PathBuf> {
+        let mut spill = Spill::new(dir, 64 << 20, Room::new(u64::MAX, 0)).unwrap();
+        let stored = postcard::to_allocvec(&Rec::Stored(vec![1])).unwrap();
+        for i in 0..n {
+            spill
+                .push(format!("artist/{i:08}").as_bytes(), &stored)
+                .unwrap();
+        }
+        spill.finish().unwrap()
+    }
+    fn class(error: &anyhow::Error) -> &'static str {
+        error.downcast_ref::<Failure>().unwrap().class
+    }
+
+    /// A run stopped while an update lists the stored cards gone ends as stopped, with no list
+    /// put in place; the same listing not stopped lists them all.
+    #[test]
+    fn a_stop_ends_the_listing_of_what_is_gone() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = stored_runs(&dir.path().join("runs"), 65_536);
+        let (list, tally) = (dir.path().join("removals"), dir.path().join("tally.json"));
+        let stopped = list_gone(&runs, &list, &tally, &AtomicBool::new(true)).unwrap_err();
+        assert_eq!(class(&stopped), "stopped");
+        assert!(!list.exists());
+        let listed = list_gone(&runs, &list, &tally, &AtomicBool::new(false)).unwrap();
+        assert_eq!(listed.gone(), 65_536);
+        assert!(list.exists());
+    }
+
+    /// A run stopped during the merge ends as stopped, before its last part is sent; the same
+    /// merge not stopped sends it.
+    #[test]
+    fn a_stop_ends_the_merge() {
+        let dir = tempfile::tempdir().unwrap();
+        let runs = stored_runs(dir.path(), 4096);
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        let stopped = merge(
+            runs.clone(),
+            Run::Update,
+            None,
+            false,
+            tx,
+            &AtomicBool::new(true),
+        )
+        .unwrap_err();
+        assert_eq!(class(&stopped), "stopped");
+        assert!(rx.try_recv().is_err(), "no part sent");
+        let (tx, mut rx) = tokio::sync::mpsc::channel(16);
+        merge(runs, Run::Update, None, false, tx, &AtomicBool::new(false)).unwrap();
+        assert_eq!(rx.try_recv().unwrap().last, "artist/00004095");
+    }
 }
