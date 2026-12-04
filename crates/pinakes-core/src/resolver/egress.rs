@@ -1868,10 +1868,11 @@ fn host_matches(host: &str, rule: &str) -> bool {
     }
 }
 
-/// The rustls provider every TLS connection of this process uses (ring). The build links a
-/// second one (aws-lc-rs, through other crates' features), so rustls cannot pick one by itself:
-/// `pinakesd` and the examples install this one first ([`install_crypto_provider`]), and the
-/// relay connection names it in its own configuration ([`relay_tls_with`]).
+/// The rustls provider every TLS connection of this process uses (ring). With a second provider
+/// linked (aws-lc-rs, through another crate's features, as pubky-social-specs' client brought
+/// before 1.0.0) rustls cannot pick one by itself, so `pinakesd` and the examples install this one
+/// first ([`install_crypto_provider`]), and the relay connection names it in its own configuration
+/// ([`relay_tls_with`]).
 fn crypto_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
@@ -4806,9 +4807,9 @@ mod relay_protocol_tests {
 
     /// A relay over TLS: the relay session `nostr_request` runs once its policy checks pass
     /// (connection, handshake, subscription) completes against a loopback relay with a
-    /// test certificate, in a process with no rustls provider installed and two linked (ring and
-    /// aws-lc-rs). A TLS configuration taken from the process default panics here ("Could not
-    /// automatically determine the process-level CryptoProvider").
+    /// test certificate, in a process with no rustls provider installed. A TLS configuration taken
+    /// from the process default panics here whenever the build links a second provider beside ring
+    /// ("Could not automatically determine the process-level CryptoProvider").
     #[tokio::test]
     async fn a_tls_relay_answers_without_a_process_provider() {
         use rustls::pki_types::{pem::PemObject, CertificateDer, PrivateKeyDer};

@@ -59,8 +59,9 @@ tzf-rs = { version = "=1.1.4", default-features = false }
 nostr = { version = "0.45.5", default-features = false, features = ["std"] }
 tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-webpki-roots"] }
 # The relay connections' TLS configuration names its provider (ring) and roots itself
-# (`resolver::egress`): the build links two providers, so rustls has no default of its own.
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+# (`resolver::egress`), so it holds if another crate's features link a second provider. Its `log`
+# records reach the daemon's log filter (`RUST_LOG`).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 webpki-roots = "1"
 psl = "2.1.241"
 tower-http = { version = "0.7.1", default-features = false, features = ["catch-panic"] }
@@ -72,8 +73,10 @@ rmcp = { version = "3.7.0", default-features = false, features = ["server", "tra
 tower = { version = "0.5", features = ["util"] }
 
 # The post envelope app posts are written on (`resolver::pubky_apps::posts`). Exact version: the
-# pre-release Nexus and the music node use.
-pubky-social-specs = "=1.0.0-rc.1"
+# 1.0.0 commit on the specs' `v1` branch, the first with the Pubky client behind its `sdk`
+# feature, until 1.0.0 is on crates.io. Without default features: Pinakes parses and checks
+# envelopes and never calls the client, so it does not build it.
+pubky-social-specs = { git = "https://github.com/pubky/pubky-social-specs", rev = "4854debb7c152501e9703884d863058f32365801", default-features = false }
 # The text index (`search_index`): pure Rust, without its zstd (C) and stemmer features.
 tantivy = { version = "0.27.0", default-features = false, features = ["mmap", "lz4-compression"] }
 # The Wikidata dump (`catalogue::wikidata::bz2`): bzip2 blocks decoded one by one, in pure Rust

@@ -111,6 +111,10 @@ def licence_texts(package):
 def source(package):
     if (package.get('source') or '').startswith('registry+'):
         return f"https://crates.io/crates/{package['name']}/{package['version']}"
+    # A git dependency: the repository and the commit Cargo.lock pins.
+    git = re.fullmatch(r'git\+([^?#]+)(?:\?[^#]*)?#([0-9a-f]{40})', package.get('source') or '')
+    if git:
+        return f'{git[1]} at commit {git[2]}'
     return package.get('repository') or package.get('source') or 'this repository'
 
 
