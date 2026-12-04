@@ -57,7 +57,7 @@ sha2 = "0.10.9"
 # data/README.md and data/LICENSE.tzf-rel.md name. Move them together.
 tzf-rs = { version = "=1.1.4", default-features = false }
 nostr = { version = "0.45.9", default-features = false, features = ["std"] }
-tokio-tungstenite = { version = "0.28.0", features = ["rustls-tls-webpki-roots"] }
+tokio-tungstenite = { version = "0.30.0", features = ["rustls-tls-webpki-roots"] }
 # The relay connections' TLS configuration names its provider (ring) and roots itself
 # (`resolver::egress`): the build links two providers, so rustls has no default of its own.
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
