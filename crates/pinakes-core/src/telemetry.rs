@@ -810,6 +810,7 @@ pub fn also_on_service_error(service: &'static str, class: &'static str) {
         .inc();
 }
 /// The failed requests counted for `service` and `class` so far ([`also_on_service_error`]).
+#[cfg(any(test, feature = "test-util"))]
 pub fn also_on_service_errors(service: &str, class: &str) -> u64 {
     ALSO_ON_SERVICE_ERRORS
         .with_label_values(&[service, class])
@@ -895,7 +896,7 @@ pub fn catalogue_items_skipped(catalogue: &'static str, reason: &'static str, n:
 /// How long each catalogue's importer task has waited for one reason, in seconds: the large-import
 /// turn (`turn`), free disk under `catalogues.dir` (`disk`) or anything else its run needs (`other`,
 /// a setting). Set by the task at each step (`catalogue::run::run`), from when it began waiting for
-/// that reason as its state row keeps it (`catalogue::store::WAITING_SINCE`: across restarts; a
+/// that reason as its state row keeps it (`position->'waiting_since'`: across restarts; a
 /// step that fails before its run starts keeps it going; a run that starts ends it); 0 while it
 /// doesn't wait.
 static CATALOGUE_WAITING: std::sync::LazyLock<IntGaugeVec> = std::sync::LazyLock::new(|| {
@@ -916,6 +917,7 @@ pub fn catalogue_waiting(catalogue: &str, reason: &str, seconds: u64) {
         .set(i64::try_from(seconds).unwrap_or(i64::MAX));
 }
 /// What [`catalogue_waiting`] last set.
+#[cfg(any(test, feature = "test-util"))]
 pub fn catalogue_waiting_seconds(catalogue: &str, reason: &str) -> i64 {
     CATALOGUE_WAITING
         .with_label_values(&[catalogue, reason])
@@ -1021,6 +1023,7 @@ pub fn search_plain_busy(reason: &'static str) {
     SEARCH_PLAIN_BUSY.with_label_values(&[reason]).inc();
 }
 /// The plain-read 503s counted for `reason` so far.
+#[cfg(any(test, feature = "test-util"))]
 pub fn search_plain_busy_count(reason: &'static str) -> u64 {
     SEARCH_PLAIN_BUSY.with_label_values(&[reason]).get()
 }
@@ -1041,6 +1044,7 @@ pub fn search_prefix(result: &'static str) {
     SEARCH_PREFIX.with_label_values(&[result]).inc();
 }
 /// The search pages counted for `result` so far.
+#[cfg(any(test, feature = "test-util"))]
 pub fn search_prefix_count(result: &'static str) -> u64 {
     SEARCH_PREFIX.with_label_values(&[result]).get()
 }
@@ -1048,6 +1052,7 @@ pub fn search_heavy_busy(reason: &'static str) {
     SEARCH_HEAVY_BUSY.with_label_values(&[reason]).inc();
 }
 /// The heavy searches answered 503 for `reason` so far.
+#[cfg(any(test, feature = "test-util"))]
 pub fn search_heavy_busy_count(reason: &'static str) -> u64 {
     SEARCH_HEAVY_BUSY.with_label_values(&[reason]).get()
 }
@@ -1067,6 +1072,7 @@ pub fn map_clusters_busy(reason: &'static str) {
     MAP_CLUSTERS_BUSY.with_label_values(&[reason]).inc();
 }
 /// The busy map cluster counts for `reason` so far.
+#[cfg(any(test, feature = "test-util"))]
 pub fn map_clusters_busy_count(reason: &'static str) -> u64 {
     MAP_CLUSTERS_BUSY.with_label_values(&[reason]).get()
 }
@@ -1074,6 +1080,7 @@ pub fn search_index_busy(reason: &'static str) {
     SEARCH_INDEX_BUSY.with_label_values(&[reason]).inc();
 }
 /// The busy searches counted for `reason` so far.
+#[cfg(any(test, feature = "test-util"))]
 pub fn search_index_busy_count(reason: &'static str) -> u64 {
     SEARCH_INDEX_BUSY.with_label_values(&[reason]).get()
 }
@@ -1110,6 +1117,7 @@ pub fn catalogue_cards(catalogue: &str, report: crate::catalogue::store::WriteRe
     }
 }
 /// The cards counted for `catalogue` and `outcome` so far.
+#[cfg(any(test, feature = "test-util"))]
 pub fn catalogue_cards_counted(catalogue: &str, outcome: &'static str) -> u64 {
     CATALOGUE_CARDS
         .with_label_values(&[catalogue, outcome])
@@ -1131,10 +1139,12 @@ pub fn catalogue_join_error(stage: &'static str) {
     CATALOGUE_JOIN_ERRORS.with_label_values(&[stage]).inc();
 }
 /// The failed joins counted for `stage` so far.
+#[cfg(any(test, feature = "test-util"))]
 pub fn catalogue_join_errors(stage: &'static str) -> u64 {
     CATALOGUE_JOIN_ERRORS.with_label_values(&[stage]).get()
 }
 /// The joins counted for `catalogue` and `outcome` so far.
+#[cfg(any(test, feature = "test-util"))]
 pub fn catalogue_joins(catalogue: &str, outcome: &'static str) -> u64 {
     CATALOGUE_JOINS
         .with_label_values(&[catalogue, outcome])
@@ -1201,10 +1211,12 @@ pub fn background_pass<T, E>(name: &'static str, result: &std::result::Result<T,
     }
 }
 /// The failed passes counted for background loop `name` so far.
+#[cfg(any(test, feature = "test-util"))]
 pub fn background_failures(name: &str) -> u64 {
     BACKGROUND_FAILURES.with_label_values(&[name]).get()
 }
 /// When background loop `name` last finished a pass without an error (0 before it has).
+#[cfg(any(test, feature = "test-util"))]
 pub fn background_success(name: &str) -> i64 {
     BACKGROUND_SUCCESS.with_label_values(&[name]).get()
 }
@@ -1240,6 +1252,7 @@ pub fn homepage_read(outcome: &'static str) {
     CATALOGUE_HOMEPAGE_READS.with_label_values(&[outcome]).inc();
 }
 /// The homepage reads counted for `result` so far.
+#[cfg(any(test, feature = "test-util"))]
 pub fn homepage_reads(result: &'static str) -> u64 {
     CATALOGUE_HOMEPAGE_READS.with_label_values(&[result]).get()
 }
@@ -1255,10 +1268,6 @@ static CATALOGUE_HOMEPAGE_WAITING: std::sync::LazyLock<IntGauge> = std::sync::La
 });
 pub fn homepage_reads_waiting(waiting: bool) {
     CATALOGUE_HOMEPAGE_WAITING.set(i64::from(waiting));
-}
-/// What [`homepage_reads_waiting`] last set.
-pub fn homepage_reads_waiting_now() -> i64 {
-    CATALOGUE_HOMEPAGE_WAITING.get()
 }
 pub fn after_save_failure(resolver: &str) {
     AFTER_SAVE_FAILURES.with_label_values(&[resolver]).inc();

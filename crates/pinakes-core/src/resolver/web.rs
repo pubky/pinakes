@@ -133,6 +133,7 @@ impl Resolver for WebResolver {
         }
         sources
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn matches(&self, uri: &str) -> bool {
         super::classify(uri).is_some_and(|source| self.queue_sources().contains(&source))
     }

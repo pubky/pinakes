@@ -2,9 +2,9 @@
 //! within a size cap ([`Lines`]), an `.xz` stream ([`xz`]), a download that picks up again where a
 //! broken connection left it ([`Download`]), and the SHA-256 of what was read ([`Hashed`]).
 //!
-//! Nothing here holds more than one line (at most [`Lines::cap`] bytes) or one tar header in
-//! memory, and nothing trusts a size the file states beyond what it reads: a malformed archive is
-//! an error, never a panic.
+//! Nothing here holds more than one line (at most the cap given to [`Lines::new`], in bytes) or
+//! one tar header in memory, and nothing trusts a size the file states beyond what it reads: a
+//! malformed archive is an error, never a panic.
 use super::{failure::Failure, fetch};
 use anyhow::{bail, Result};
 use std::io::{self, BufRead, Read};
@@ -277,10 +277,6 @@ impl<R: BufRead> Lines<R> {
             cap,
             too_long: 0,
         }
-    }
-    /// The longest line kept.
-    pub fn cap(&self) -> usize {
-        self.cap
     }
     /// The lines skipped for being longer than the cap.
     pub fn too_long(&self) -> u64 {
@@ -1073,12 +1069,15 @@ pub fn read_ahead<R: Read + Send + 'static>(
     stop: Arc<AtomicBool>,
 ) -> ReadAhead {
     let (tx, rx) = std::sync::mpsc::sync_channel::<Ahead>(depth.max(1));
+    #[cfg(any(test, feature = "test-util"))]
     let finished = Arc::new(AtomicBool::new(false));
+    #[cfg(any(test, feature = "test-util"))]
     let done = StopOnDrop(finished.clone());
     let spawned = std::thread::Builder::new()
         .name("catalogue-read-ahead".into())
         .spawn(move || {
             // Set however the thread ends, a panic included.
+            #[cfg(any(test, feature = "test-util"))]
             let _done = done;
             let mut body = reader;
             loop {
@@ -1110,6 +1109,7 @@ pub fn read_ahead<R: Read + Send + 'static>(
         at: 0,
         ended: false,
         failed,
+        #[cfg(any(test, feature = "test-util"))]
         finished,
         _stop: StopOnDrop(stop),
     }
@@ -1124,11 +1124,13 @@ pub struct ReadAhead {
     /// The thread could not start.
     failed: Option<io::Error>,
     /// Set once the thread has ended.
+    #[cfg(any(test, feature = "test-util"))]
     finished: Arc<AtomicBool>,
     _stop: StopOnDrop,
 }
 impl ReadAhead {
     /// Set once the reading thread has ended (also after this reader is dropped).
+    #[cfg(any(test, feature = "test-util"))]
     pub fn finished(&self) -> Arc<AtomicBool> {
         self.finished.clone()
     }

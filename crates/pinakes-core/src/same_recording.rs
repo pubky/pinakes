@@ -798,6 +798,7 @@ async fn refill(tx: &mut sqlx::Transaction<'_, sqlx::Postgres>, ids: &[String]) 
 }
 
 /// Reads one resource's recording now, as a pass does (without its claim). Exposed for tests.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn read(pool: &PgPool, id: &str) -> Result<Read> {
     resource(pool, id).await
 }

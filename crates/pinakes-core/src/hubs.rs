@@ -1216,13 +1216,14 @@ pub mod wikidata {
     }
     /// The most items one `haswbstatement` search returns (and `item_with` reads back).
     pub const SEARCH_LIMIT: usize = 5;
+    #[cfg(any(test, feature = "test-util"))]
     pub fn search_lookup(property: &str, value: &str) -> Option<String> {
         search_lookup_any(&[(property, value)])
     }
     /// The most statements one search asks for at once ([`search_lookup_any`]).
     pub const SEARCH_ANY_MAX: usize = 64;
     /// One search for items carrying any of `statements` (property and value), in the search's
-    /// own alternatives (`haswbstatement:P212=a|P957=b`); one statement is [`search_lookup`]'s.
+    /// own alternatives (`haswbstatement:P212=a|P957=b`); one statement is `search_lookup`'s.
     /// `None` when there are none, more than [`SEARCH_ANY_MAX`], or one the syntax can't carry.
     pub fn search_lookup_any(statements: &[(&str, &str)]) -> Option<String> {
         if statements.is_empty() || statements.len() > SEARCH_ANY_MAX {
@@ -1523,10 +1524,11 @@ pub mod wikidata {
     /// The verification step of [`item_with`]. Of several items carrying the ID, one that
     /// another of them replaces (its "replaced by", or the other's "replaces": TextSecure and
     /// Signal share Signal's Android package) is the past and gives way to its successor.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn verified(items: Vec<Item>, property: &str, value: &str) -> Found {
         verified_any(items, &[(property, value)])
     }
-    /// [`verified`] for an item carrying any of `statements`.
+    /// `verified` for an item carrying any of `statements`.
     pub fn verified_any(items: Vec<Item>, statements: &[(&str, &str)]) -> Found {
         let mut matching: Vec<Item> = items
             .into_iter()

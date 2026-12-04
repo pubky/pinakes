@@ -70,6 +70,7 @@ pub fn parse_wayback(
 /// This family in the lookups' table ([`super::FAMILIES`]).
 pub struct Lookups;
 impl super::Family for Lookups {
+    #[cfg(any(test, feature = "test-util"))]
     fn name(&self) -> &'static str {
         "archive"
     }

@@ -56,6 +56,7 @@ pub trait Resolver: Send + Sync {
     fn queue_sources(&self) -> Vec<&'static str> {
         vec![self.name()]
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn matches(&self, uri: &str) -> bool;
     fn canary_allowed(&self) -> bool {
         true

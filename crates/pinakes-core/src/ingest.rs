@@ -145,6 +145,7 @@ enum Applied {
 /// counted as rejected (`panic`) and logged by feed position only, and the cursor moves past it.
 /// A panic in the batch's own work after the lines is an error (`pinakes_ingest_panics_total`):
 /// the batch rolls back and the cursor holds.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn apply(
     pool: &PgPool,
     nexus: &str,
@@ -538,6 +539,7 @@ pub struct Poll {
 }
 /// One read of the feed, applied. An answer that starts the feed over resets the references
 /// only when `resets` confirms it ([`Resets`]); until then nothing is written.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn poll_once(
     pool: &PgPool,
     nexus_url: &str,

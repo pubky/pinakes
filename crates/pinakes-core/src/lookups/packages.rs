@@ -701,6 +701,7 @@ pub fn parse_software_heritage(status: u16, raw: &[u8], repo: &Repo) -> Result<O
 /// This family in the lookups' table ([`super::FAMILIES`]).
 pub struct Lookups;
 impl super::Family for Lookups {
+    #[cfg(any(test, feature = "test-util"))]
     fn name(&self) -> &'static str {
         "packages"
     }

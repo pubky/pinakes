@@ -123,12 +123,14 @@ impl AppState {
     /// Take one turn of the heavy searches now and keep it until the guard is dropped (tests: a
     /// busy instance).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn hold_heavy_search(&self) -> Option<crate::search_index::Turn> {
         self.heavy_searches.hold(None)
     }
     /// Take one turn of the plain reads now and keep it until the guard is dropped (tests: a
     /// busy instance).
     #[doc(hidden)]
+    #[cfg(any(test, feature = "test-util"))]
     pub fn hold_plain_read(&self) -> Option<crate::search_index::Turn> {
         self.plain_reads.hold(None)
     }

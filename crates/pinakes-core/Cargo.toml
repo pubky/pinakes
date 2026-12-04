@@ -105,6 +105,9 @@ rusqlite = { version = "0.32", features = ["bundled", "limits", "hooks"] }
 name = "e2e_stack"
 # Its unit tests (the live sample selection) run with the workspace's tests.
 test = true
+# It drives the queue and the feed by hand and answers the sources' recorded requests, through
+# test hooks the daemon is built without.
+required-features = ["test-util"]
 
 [[example]]
 name = "adapter_probe"

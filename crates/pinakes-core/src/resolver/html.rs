@@ -304,6 +304,7 @@ thread_local! {
 }
 
 /// The page parses running now.
+#[cfg(any(test, feature = "test-util"))]
 pub fn running() -> usize {
     *PERMITS - PARSES.available_permits()
 }
@@ -391,6 +392,7 @@ async fn permit(parses: &Arc<Semaphore>) -> anyhow::Result<OwnedSemaphorePermit>
 /// and wait for it: for tests and tools that parse from async code. Daemon code uses `blocking`;
 /// a test checks no code in `src` calls this.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn off_runtime<T: Send>(parse: impl FnOnce() -> T + Send) -> T {
     std::thread::scope(|scope| {
         scope
@@ -525,6 +527,7 @@ pub fn fragment(text: &str) -> anyhow::Result<scraper::Html> {
 /// `text` parsed as a document with the scan's cut skipped: for the tests of the limits
 /// themselves. Outside a job, it runs as a job of its own with `budget`.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn document_unscanned(text: &str, budget: Duration) -> anyhow::Result<scraper::Html> {
     check_slot();
     parse(Kind::Document, text, budget)

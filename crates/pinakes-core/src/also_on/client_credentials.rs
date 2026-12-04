@@ -239,6 +239,7 @@ static WAITING: LazyLock<std::sync::Mutex<HashMap<[u8; 32], usize>>> =
     LazyLock::new(Default::default);
 /// How many lookups wait for `slot` now: a test hook (`tidal::lookups_waiting`).
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn waiting(slot: &[u8; 32]) -> usize {
     WAITING.lock().unwrap().get(slot).copied().unwrap_or(0)
 }

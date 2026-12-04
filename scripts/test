@@ -14,6 +14,9 @@ if [ -n "$missing" ]; then
 fi
 cargo fmt --all -- --check
 cargo clippy --all-targets -- -D warnings
+# The daemon's own build: pinakes-core without `test-util`, which only the tests turn on, so code
+# that only a test hook used shows as unused here.
+cargo clippy -p pinakes-core --lib --bins -p pinakesd -- -D warnings
 cargo test --workspace
 # The e2e driver's own tests (sample selection, preflight, Nexus hydration): Node alone.
 if [[ ! -d e2e/node_modules ]]; then npm ci --prefix e2e; fi

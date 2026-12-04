@@ -2254,6 +2254,7 @@ pub const NEAREST_CARDS: usize = 2;
 /// The most branches (a catalogue's type or host) one card read without text reads, each in its
 /// index's order ([`best_known_cards`]): more go in several reads.
 const CARD_BRANCHES: usize = 64;
+#[cfg(any(test, feature = "test-util"))]
 thread_local! {
     /// Tests: the plans of the card reads without text this thread ran, while recorded.
     static CARD_READ_PLANS: std::cell::RefCell<Option<Vec<Value>>> = const { std::cell::RefCell::new(None) };
@@ -2308,11 +2309,13 @@ fn keep_page_plan(_: Value) {}
 /// Tests: record the plan (`EXPLAIN (ANALYZE, FORMAT JSON)`) of each card read without text this
 /// thread runs from now on, until [`card_read_plans`] takes them.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn record_card_read_plans() {
     CARD_READ_PLANS.with(|p| *p.borrow_mut() = Some(vec![]));
 }
 /// Tests: the plans recorded since [`record_card_read_plans`]; recording stops.
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn card_read_plans() -> Vec<Value> {
     CARD_READ_PLANS.with(|p| p.borrow_mut().take().unwrap_or_default())
 }
@@ -2334,7 +2337,7 @@ enum Plan {
 }
 /// The rows the statement `build` writes reads, in a transaction of its own planned as `plan`
 /// says, never with parallel workers (they take longer to start than a bounded read takes); its
-/// plan recorded first while a test asks ([`record_card_read_plans`]).
+/// plan recorded first while a test asks (`record_card_read_plans`).
 async fn read_cards<T>(
     pool: &PgPool,
     plan: Plan,
@@ -2354,6 +2357,7 @@ where
     .execute(&mut *tx)
     .await
     .map_err(|e| card_read_error(e, deadline))?;
+    #[cfg(any(test, feature = "test-util"))]
     if CARD_READ_PLANS.with(|p| p.borrow().is_some()) {
         let mut sql = QueryBuilder::<Postgres>::new("EXPLAIN (ANALYZE, FORMAT JSON) ");
         build(&mut sql);
