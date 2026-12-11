@@ -30,11 +30,11 @@ getrandom = "0.4"
 hmac = "0.13"
 # Page cursors as bytes (`collections`); already built for pubky-common.
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
-scraper = "0.24"
+scraper = "0.29"
 # The HTML named character references (the same table scraper's parser uses).
-markup5ever = "0.35.0"
+markup5ever = "0.40.0"
 # scraper's own parser and tree, fed in pieces under a CPU budget (`resolver::html`).
-html5ever = "0.35.0"
+html5ever = "0.40.1"
 # The parse budget is the parsing thread's CPU time (`clock_gettime`).
 libc = "0.2"
 toml = "1.2"
@@ -119,7 +119,7 @@ test-util = []
 [dev-dependencies]
 pinakes-core = { path = ".", features = ["test-util"] }
 # scraper's tree nodes, named by a test of the rebuilt tree (`resolver::html`).
-ego-tree = "0.10.0"
+ego-tree = "0.11.1"
 secp256k1 = "0.30.0"
 serde_yaml_ng = "0.10"
 tokio = { workspace = true, features = ["test-util"] }
