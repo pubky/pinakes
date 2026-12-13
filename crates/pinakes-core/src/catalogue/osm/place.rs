@@ -228,11 +228,6 @@ pub fn rank_fame(category: &str, tags: &Tags<'_>) -> f32 {
     base.max(by_population.min(0.9)).max(notable)
 }
 
-/// The Q-id of the object's `wikidata` tag, when it names one item.
-pub fn wikidata(tags: &Tags<'_>) -> Option<String> {
-    crate::lookups::places::wikidata_tag(tags.get("wikidata")?).map(str::to_owned)
-}
-
 /// The card of a kept object (`kind` `node`, `way` or `relation`).
 pub fn card(kind: &str, id: i64, tags: &Tags<'_>, kept: &Kept, geometry: Geometry) -> Card {
     let category = kept.category();

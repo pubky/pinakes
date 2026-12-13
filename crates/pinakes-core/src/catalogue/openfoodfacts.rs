@@ -116,6 +116,7 @@ impl OpenFoodFacts {
         })
     }
     /// The importer of the files as another server holds them (a test's server).
+    #[cfg(any(test, feature = "test-util"))]
     pub fn with_files(mut self, export: &str, deltas: &str, taxonomies: &str) -> Self {
         self.export = export.into();
         self.deltas = deltas.into();
@@ -521,9 +522,11 @@ impl Taxonomies {
             }
         }
     }
+    #[cfg(any(test, feature = "test-util"))]
     pub fn len(&self) -> usize {
         self.brands.len() + self.categories.len() + self.labels.len()
     }
+    #[cfg(any(test, feature = "test-util"))]
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }

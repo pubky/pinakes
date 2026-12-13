@@ -30,8 +30,18 @@ struct Files {
     files: Arc<Mutex<Served>>,
     gets: Arc<Mutex<HashMap<String, usize>>>,
     heads: Arc<Mutex<HashMap<String, usize>>>,
+    /// A newer file each path serves from right after its next HEAD ([`Files::after_head`]).
+    after_head: Arc<Mutex<Served>>,
 }
 impl Files {
+    /// Serve `body` with `etag` at `path` once the next HEAD of `path` has been answered: a file
+    /// published between two reads of its version.
+    fn after_head(&self, path: &str, body: Vec<u8>, etag: &str) {
+        self.after_head
+            .lock()
+            .unwrap()
+            .insert(path.to_owned(), (body, format!("\"{etag}\"")));
+    }
     fn put(&self, path: &str, body: Vec<u8>, etag: &str) {
         self.files
             .lock()
@@ -66,7 +76,10 @@ impl Files {
                     if method == axum::http::Method::GET {
                         *files.gets.lock().unwrap().entry(path).or_default() += 1;
                     } else if method == axum::http::Method::HEAD {
-                        *files.heads.lock().unwrap().entry(path).or_default() += 1;
+                        *files.heads.lock().unwrap().entry(path.clone()).or_default() += 1;
+                        if let Some(newer) = files.after_head.lock().unwrap().remove(&path) {
+                            files.files.lock().unwrap().insert(path, newer);
+                        }
                     }
                     let body = if method == axum::http::Method::HEAD {
                         vec![]
@@ -460,6 +473,64 @@ async fn a_cut_off_software_import_taken_up_on_a_new_file_removes_the_gone_cards
         "crates.io is not read again"
     );
     assert_eq!(state.cards, 12);
+}
+
+/// A file published while a cut-off import is taken up, after the check that compares the
+/// cursor's versions and before the registry is read, is read again by the next run: the run
+/// keeps the version it compared, so the next update reads the newer file and removes what it no
+/// longer holds.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_file_published_while_an_import_is_taken_up_is_the_next_runs(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), |_| {});
+    let files = Files::default();
+    let sources = software_server(&files, 20).await;
+    let importer = Arc::new(software::Software::new(sources, "test@example.org").unwrap());
+    let (state, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    let compared = state.position.unwrap()["crates.io"]["version"].clone();
+    let last = || async {
+        versions(&pool, "software")
+            .await
+            .contains_key("crates.io/extra-19")
+    };
+    assert!(last().await);
+    // Cut off while crates.io was read; a dump without extra-19 comes out right after the check
+    // reads crates.io's version.
+    cut_off_import(
+        &pool,
+        Catalogue::Software,
+        serde_json::json!({"done": {}, "refused": {}, "empty": [], "reading": "crates.io", "started": {"crates.io": compared}}),
+    )
+    .await;
+    files.after_head(
+        "/db-dump.tar.gz",
+        crates_dump(19, "A generic serialization/deserialization framework"),
+        "c2",
+    );
+    let (state, _) = run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(
+        state.generation, 1,
+        "taken up: its file was the one cut off"
+    );
+    assert_eq!(
+        state.position.unwrap()["crates.io"]["version"],
+        compared,
+        "the version compared is kept"
+    );
+    // The next update finds the newer file and reads it.
+    let gets = files.gets("/db-dump.tar.gz");
+    run::run_once(importer.clone(), &ctx, Run::Update, |_| {})
+        .await
+        .unwrap();
+    assert!(
+        files.gets("/db-dump.tar.gz") > gets,
+        "the newer file is read"
+    );
+    assert!(!last().await, "extra-19 is gone");
 }
 
 /// A full import whose read of one registry's file failed on the way, after which the others were

@@ -132,6 +132,7 @@ impl Gleif {
     }
     /// The importer of GLEIF's publication as other APIs answer it (a test's server): files
     /// they name are read from their own host too.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn with_apis(mut self, publishes: &str, mappings: &str) -> Self {
         self.publishes = publishes.into();
         self.mappings = mappings.into();

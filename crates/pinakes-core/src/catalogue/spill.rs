@@ -89,9 +89,6 @@ pub struct Spill {
     buffered: usize,
     budget: usize,
     runs: Vec<PathBuf>,
-    /// Bytes written to runs (as stored, compressed), and records written.
-    written: u64,
-    records: u64,
     room: Room,
     next_run: usize,
 }
@@ -107,15 +104,9 @@ impl Spill {
             buffered: 0,
             budget: budget.max(1),
             runs: vec![],
-            written: 0,
-            records: 0,
             room,
             next_run: 0,
         })
-    }
-    /// The runs written so far, their bytes and their records.
-    pub fn written(&self) -> (usize, u64, u64) {
-        (self.runs.len(), self.written, self.records)
     }
     /// Add one record.
     pub fn push(&mut self, key: &[u8], payload: &[u8]) -> Result<()> {
@@ -138,8 +129,7 @@ impl Spill {
         self.buffer.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let path = self.dir.join(format!("run-{:06}.lz4", self.next_run));
         self.next_run += 1;
-        let records = self.buffer.len() as u64;
-        let bytes = write_run(
+        write_run(
             &path,
             self.buffer
                 .drain(..)
@@ -148,8 +138,6 @@ impl Spill {
         )?;
         self.buffered = 0;
         self.runs.push(path);
-        self.written += bytes;
-        self.records += records;
         Ok(())
     }
     /// Write what is left in memory and give the runs (to merge with other sorters' runs).

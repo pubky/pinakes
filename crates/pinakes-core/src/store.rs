@@ -46,6 +46,7 @@ pub async fn ensure_resource_created(pool: &PgPool, uri: &str) -> Result<(String
 /// The lineage survives refreshes so author budgets apply when the child is claimed.
 /// This form, with the default global cap and no expiry, is for tests: the adapters derive
 /// through `derive_resource_until` and `derive_resource_within`.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn derive_resource(
     pool: &PgPool,
     parent: &str,
@@ -76,6 +77,7 @@ pub(crate) const EXTEND_PARENT_DERIVATIONS: &str = "WITH live AS (SELECT (SELECT
  UPDATE resource_derivation SET expires_at=linked_until WHERE parent_id=$1 AND linked_until IS NOT NULL AND linked_until<=$2 AND linked_until>now() AND (expires_at IS NULL OR expires_at<linked_until)
    AND (expires_at IS NULL OR expires_at>now() OR child_id IN (SELECT child_id FROM revived))";
 /// `EXTEND_PARENT_DERIVATIONS` outside a feed apply.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn extend_parent_links(
     pool: &PgPool,
     parent: &str,
@@ -351,6 +353,7 @@ pub async fn recompute_scores(tx: &mut Transaction<'_, Postgres>, ids: &[String]
     Ok(())
 }
 /// One cleanup run, for tests: the daemon's maintenance runs `changes::delete_orphans_within`.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn cleanup(pool: &PgPool, grace_days: u32, preview_grace_hours: u32) -> Result<u64> {
     crate::changes::delete_orphans_within(
         pool,
@@ -398,6 +401,7 @@ pub async fn prune_osm_places(pool: &PgPool) -> Result<u64> {
 }
 /// A save with the default queue settings, for tests: the daemon's workers save through
 /// `changes::save` with the configured ones.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn save_document(
     pool: &PgPool,
     id: &str,

@@ -566,6 +566,7 @@ impl Resolver for OsmResolver {
     fn name(&self) -> &'static str {
         "osm"
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn matches(&self, uri: &str) -> bool {
         parse_id(uri).is_some()
     }

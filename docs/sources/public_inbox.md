@@ -50,10 +50,16 @@ Each host is remembered for a day by how it answered:
   missing message.
 - A host not known as an archive whose `/raw` answered anything else, a 404 included, is not an
   archive. Its links get ordinary web cards.
-- On a host not known as an archive, a `/raw` the fetch refuses gives the link an ordinary web
-  card. A rate limit or a server error is retried instead. So is a timeout or a failed
-  connection or name lookup where the link has a stored card, which stays; a link without one
-  gets an ordinary web card.
+
+A `/raw` read that fails (but for an mbox past the body limit, below) is taken this way:
+
+- A wait (this daemon's own budget for the host, a rate limit, a server error): the read waits and
+  is retried, on any host.
+- On a known archive, any other failure fails the read; it is retried, and a stored card stays.
+- On a host not known as an archive, a refusal (an access wall, the egress policy) gives the link
+  an ordinary web card. Any other failure (a timeout, a failed connection or name lookup, an
+  answer that could not be read) fails the read where the link has a stored card, which stays; a
+  link without one gets an ordinary web card.
 
 ### Pipermail addresses
 
@@ -88,7 +94,7 @@ The answers mean:
 
 - A 404 from an archive: the card is `missing`.
 - An mbox larger than the 1 MiB body limit (a message with attachments): the link gets an ordinary
-  web card.
+  web card, whether or not it has a stored card.
 - An mbox for another Message-ID, or one without a `Message-ID` header: an error, and the read is
   retried.
 

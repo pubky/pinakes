@@ -869,6 +869,7 @@ impl crate::resolver::Resolver for CalendarResolver {
     fn name(&self) -> &'static str {
         "event"
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn matches(&self, uri: &str) -> bool {
         crate::resolver::classify(uri) == Some("event")
     }

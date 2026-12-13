@@ -694,6 +694,7 @@ async fn resource(
 
 /// Reads one resource's units now, as a pass does (without its claim or budget, with the
 /// default caps). Returns the units paired. Exposed for tests.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn read(pool: &PgPool, id: &str) -> Result<usize> {
     Ok(resource(pool, id, i64::from(i32::MAX), Caps::default())
         .await?
@@ -702,6 +703,7 @@ pub async fn read(pool: &PgPool, id: &str) -> Result<usize> {
 
 /// As `read`, returning the units paired and the candidates the reads examined. Exposed for
 /// the bound's test.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn read_examined(pool: &PgPool, id: &str) -> Result<(usize, usize)> {
     let (paired, _, examined) = resource(pool, id, i64::from(i32::MAX), Caps::default()).await?;
     Ok((paired, examined))

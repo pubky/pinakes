@@ -43,7 +43,6 @@ use serde_json::{json, Value};
 use std::{
     collections::{BTreeSet, HashSet},
     io::BufReader,
-    path::PathBuf,
     sync::Arc,
 };
 
@@ -821,12 +820,19 @@ fn work_id(id: &str) -> Option<String> {
     ((1..=12).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit()))
         .then(|| id.to_owned())
 }
+/// Whether a work cited `citations` times is imported: cited more than `min` times
+/// (`openalex.min_citations`).
+pub fn cited_enough(citations: u64, min: u64) -> bool {
+    citations > min
+}
 /// One line of a works file.
 pub fn work(line: &[u8], min: u64) -> Read {
     match highest_count(line) {
         // No count at all: not a work this reader can judge; its card (if any) stays.
         None => return Read::Unread,
-        Some(n) if n <= min => return leading_id(line).map_or(Read::Unread, Read::Gone),
+        Some(n) if !cited_enough(n, min) => {
+            return leading_id(line).map_or(Read::Unread, Read::Gone)
+        }
         Some(_) => {}
     }
     // A line that may qualify but does not parse removes nothing: it is counted and its card
@@ -841,7 +847,7 @@ pub fn work(line: &[u8], min: u64) -> Read {
     else {
         return Read::Unread;
     };
-    if work.cited_by_count <= min || work.is_paratext {
+    if !cited_enough(work.cited_by_count, min) || work.is_paratext {
         return Read::Gone(id);
     }
     match card(&id, &work) {
@@ -1379,10 +1385,6 @@ pub fn importer(config: &Config) -> Option<Arc<dyn Importer>> {
             None
         }
     }
-}
-/// A local snapshot directory as an importer's root (`--from DIR`).
-pub fn local(dir: PathBuf) -> Input {
-    Input::File(dir)
 }
 
 #[cfg(test)]

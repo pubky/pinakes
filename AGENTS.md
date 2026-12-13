@@ -16,7 +16,7 @@ export DATABASE_URL='postgresql:///postgres?host=/var/run/postgresql'
 
 | Command | What it checks |
 | --- | --- |
-| `scripts/test` | The full gate: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test --workspace`, the e2e driver's Node tests (`npm test --prefix e2e`), `scripts/check-ops`. Run it before you commit. |
+| `scripts/test` | The full gate: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, the same for the daemon's build alone (without `test-util`), `cargo test --workspace`, the e2e driver's Node tests (`npm test --prefix e2e`), `scripts/check-ops`. Run it before you commit. |
 | `cargo test -p pinakes-core --lib` | Unit tests only. A few need `DATABASE_URL` and fail without it. |
 | `cargo test -p pinakes-core --test <name>` | One integration test file in `crates/pinakes-core/tests/` (`api`, `groups`, `also_on`, `tidal`, …). Each test gets a fresh database with the schema (`#[sqlx::test(migrations = "../../migrations")]`). |
 | `scripts/check-ops` | The test that checks every metric in `ops/alerts.yml` and `ops/grafana/pinakes.json`, and every fetch outcome the rules match, against the registry (`telemetry.rs`), which `cargo test` also runs; then `promtool check rules --lint-fatal ops/alerts.yml` and `promtool test rules ops/alerts.test.yml` when promtool is installed. |
@@ -140,6 +140,12 @@ replaced (`scripts/scrub-publisher-keys`).
 
 **Limits.** A new cap, timeout or rate is a limit in `config.rs` with a default, and gets a row in
 the table in `docs/operations.md` (a test checks every limit is listed).
+
+**Test hooks.** A `pub` item that only tests call (a counter read back, a held turn, a setter)
+is built only for them: `#[cfg(any(test, feature = "test-util"))]`. Only pinakes-core's own
+dev-dependency turns `test-util` on, so a build of the daemon alone (`cargo build -p pinakesd`,
+as the image builds it) leaves it out. The e2e harness's daemon (`e2e_stack`) uses such hooks and
+requires the feature (`required-features`).
 
 **Sources.** A new official-API source is one module in `sources/`, listed in `REGISTRY`, with
 `docs/sources/<name>.md`, a line in `docs/sources/README.md`, `[sources.<name>]` in

@@ -610,6 +610,58 @@ class SupplyChain(unittest.TestCase):
             package = tomllib.loads((ROOT / member / 'Cargo.toml').read_text())['package']
             self.assertEqual(package.get('publish'), {'workspace': True}, member)
 
+    def test_the_daemon_builds_without_the_test_hooks(self):
+        """pinakes-core's `test-util` feature (the hooks only tests call) is turned on by its own
+        dev-dependency alone, so the daemon's build leaves them out; known hooks carry the gate."""
+        workspace = tomllib.loads((ROOT / 'Cargo.toml').read_text())
+        core = tomllib.loads((ROOT / 'crates/pinakes-core/Cargo.toml').read_text())
+        self.assertNotIn('test-util', core['features'].get('default', []))
+        self.assertEqual(core['dev-dependencies']['pinakes-core'], {'path': '.', 'features': ['test-util']})
+        # The e2e harness's daemon drives the queue and the feed through hooks: built with them only.
+        e2e = [e for e in core['example'] if e['name'] == 'e2e_stack']
+        self.assertEqual([e.get('required-features') for e in e2e], [['test-util']])
+        tables = [workspace['workspace']['dependencies']]
+        for member in workspace['workspace']['members']:
+            manifest = tomllib.loads((ROOT / member / 'Cargo.toml').read_text())
+            tables += [manifest.get(t, {}) for t in ['dependencies', 'build-dependencies']]
+            tables += [deps for target in manifest.get('target', {}).values()
+                       for t, deps in target.items() if t != 'dev-dependencies']
+            if member != 'crates/pinakes-core':
+                tables.append(manifest.get('dev-dependencies', {}))
+        for deps in tables:
+            spec = deps.get('pinakes-core', {})
+            self.assertNotIn('test-util', spec.get('features', []) if isinstance(spec, dict) else [])
+        gate = '#[cfg(any(test, feature = "test-util"))]'
+        hooks = {
+            'api/mod.rs': ['record_card_read_plans', 'card_read_plans', 'record_page_plans', 'page_plans'],
+            'api/state.rs': ['hold_heavy_search', 'hold_plain_read'],
+            'catalogue/fetch.rs': ['forget_hold'],
+            'catalogue/gleif.rs': ['with_apis'],
+            'catalogue/openfoodfacts.rs': ['with_files'],
+            'catalogue/run.rs': ['run_once'],
+            'queue.rs': ['run_job', 'claim', 'run_batch'],
+            'ingest.rs': ['poll_once'],
+            'search_index.rs': ['hold_turn', 'hold_turn_for', 'settle', 'in_memory_with_batch', 'documents',
+                                'counted', 'served'],
+            'store.rs': ['save_document', 'cleanup'],
+            'same_event.rs': ['read'],
+            'same_recording.rs': ['read'],
+            'telemetry.rs': ['search_heavy_busy_count', 'map_clusters_busy_count', 'background_failures',
+                             'homepage_reads'],
+        }
+        for path, names in hooks.items():
+            lines = (ROOT / 'crates/pinakes-core/src' / path).read_text().splitlines()
+            for name in names:
+                at = [i for i, line in enumerate(lines)
+                      if re.match(rf'\s*pub (async )?fn {name}\b', line)]
+                self.assertEqual(len(at), 1, f'{path}: {name}')
+                above = at[0] - 1
+                attributes = []
+                while lines[above].strip().startswith(('#[', '///')):
+                    attributes.append(lines[above].strip())
+                    above -= 1
+                self.assertIn(gate, attributes, f'{path}: {name}')
+
     def test_image_ships_the_licence_notices(self):
         s = (ROOT / 'Dockerfile').read_text()
         build, runtime = s[:s.rindex('\nFROM ')], s[s.rindex('\nFROM '):]

@@ -1035,7 +1035,7 @@ pub async fn record(
 ) -> Result<()> {
     anyhow::ensure!(token(source), "invalid source id {source}");
     let mut keep_stored = found.keep_stored;
-    let keep_facts = found.keep_facts.clone();
+    let mut keep_facts = found.keep_facts.clone();
     let (mut keys, mut links, mut facts, mut placed) = checked(resource_id, found, cfg);
     let expires = Utc::now()
         + chrono::Duration::from_std(ttl.saturating_mul(2)).unwrap_or(chrono::Duration::days(60));
@@ -1076,6 +1076,7 @@ pub async fn record(
     {
         (keys, links, facts, placed) = Default::default();
         keep_stored = Keep::Nothing;
+        keep_facts.clear();
     }
     // Observed, never decided: every producer keys the recording that stands for a set of
     // duplicates (`music_sources::recording_key`), so two MusicBrainz recordings on one resource

@@ -141,6 +141,7 @@ fn api_options(token: &str, slot: &[u8; 32]) -> FetchOptions {
 }
 /// Lookups waiting for a pair's slot right now (`client_credentials::waiting`).
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn lookups_waiting(id: &str, secret: &str) -> usize {
     client_credentials::waiting(&slot_key(&TIDAL, id, secret))
 }

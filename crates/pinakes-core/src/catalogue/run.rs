@@ -226,7 +226,7 @@ pub trait Importer: Send + Sync + 'static {
     /// import.
     async fn update(&self, job: &mut Job<'_>) -> Result<UpdateEnd>;
     /// Whether the full imports this importer runs are asked for by hand (`pinakesd catalogue
-    /// import`'s, [`run_once`]): [`Job::asked`]. Kept with the run, never in the state row, so a
+    /// import`'s, `run_once`): [`Job::asked`]. Kept with the run, never in the state row, so a
     /// by-hand run that fails or is cut off leaves no standing request behind.
     fn asked(&self) -> bool {
         false
@@ -1054,9 +1054,9 @@ pub async fn run(importer: Arc<dyn Importer>, ctx: Context, mut shutdown: watch:
 }
 
 /// How long a task has waited for one reason (`pinakes_catalogue_waiting_seconds`), counted from
-/// the start kept in its state row ([`store::WAITING_SINCE`]), so a daemon restart counts on from
-/// it. Written only while the task holds the catalogue's lock; best effort (a failed read or
-/// write leaves the gauge as it was).
+/// the start kept in its state row (`waiting_since`, [`store::POSITION_WITHOUT_WAIT`]), so a
+/// daemon restart counts on from it. Written only while the task holds the catalogue's lock; best
+/// effort (a failed read or write leaves the gauge as it was).
 struct Waited {
     catalogue: Catalogue,
 }
@@ -1525,6 +1525,7 @@ impl Importer for Forced {
 /// state rows are the same. A failure is recorded as the task records it, and returned. The state
 /// row when the run has finished, and what it wrote (the cards a full import removed at its end
 /// not counted).
+#[cfg(any(test, feature = "test-util"))]
 pub async fn run_once(
     importer: Arc<dyn Importer>,
     ctx: &Context,
@@ -1533,7 +1534,7 @@ pub async fn run_once(
 ) -> Result<(State, WriteReport)> {
     run_once_with(importer, ctx, run, false, async { Ok(()) }, waiting).await
 }
-/// [`run_once`]; with `expect_shrink`, a full import that reads far fewer cards than the catalogue
+/// `run_once`; with `expect_shrink`, a full import that reads far fewer cards than the catalogue
 /// holds removes the rest ([`Job::expect_shrink`]: `catalogue import --force`). `first` runs
 /// once the catalogue's lock is taken, before the run, under the same lock (`catalogue import
 /// wikidata --update --since` moves the position there): no other process can take the lock

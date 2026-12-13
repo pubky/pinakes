@@ -194,6 +194,7 @@ fn ascending(dates: impl Iterator<Item = DateTime<Utc>>) -> bool {
     last > first
 }
 /// The episodes a fetched feed lists ([`from_feed_listed`]).
+#[cfg(any(test, feature = "test-util"))]
 pub fn from_feed(f: &crate::resolver::egress::Fetched) -> Option<Vec<Episode>> {
     from_feed_listed(f).map(|l| l.episodes)
 }
