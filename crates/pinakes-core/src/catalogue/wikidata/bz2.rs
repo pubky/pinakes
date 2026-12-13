@@ -131,6 +131,7 @@ impl Splitter {
         }
     }
     /// The byte to start reading the file at.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn first_byte(&self) -> u64 {
         self.buf_bit / 8
     }
@@ -483,10 +484,6 @@ impl Orderer {
         } else {
             Err(Bz2Error::Block)
         }
-    }
-    /// How many segments wait for an earlier one.
-    pub fn waiting(&self) -> usize {
-        self.waiting.len()
     }
 }
 

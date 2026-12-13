@@ -514,6 +514,7 @@ pub struct E2eAnswer {
 }
 impl E2eAnswer {
     /// Whether this answers a request for `url` with `headers`.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn matches(&self, url: &url::Url, headers: &[(&'static str, String)]) -> bool {
         let path = match self.path.strip_suffix('*') {
             Some(start) => url.path().starts_with(start),
@@ -564,7 +565,8 @@ impl From<BTreeMap<String, BTreeMap<String, String>>> for Stored {
     }
 }
 impl Stored {
-    /// A stored card of `uri` alone, as a read sees it (for tests and tools).
+    /// A stored card of `uri` alone, as a read sees it (for tests).
+    #[cfg(any(test, feature = "test-util"))]
     pub fn card(uri: &str) -> Self {
         Self {
             facts: BTreeMap::new(),
@@ -1015,10 +1017,11 @@ pub fn key(source: &str) -> Option<crate::event::adapters::SecretKey> {
 }
 
 /// The static alias root of a source's spelling, from the link alone, while that source is on.
+#[cfg(any(test, feature = "test-util"))]
 pub fn alias_root(uri: &str) -> Option<String> {
     alias_root_by(uri).map(|(_, root)| root)
 }
-/// [`alias_root`] with the name of the source whose rule names the root.
+/// `alias_root` with the name of the source whose rule names the root.
 pub fn alias_root_by(uri: &str) -> Option<(&'static str, String)> {
     let switches = SWITCHES.read().unwrap_or_else(|e| e.into_inner());
     alias_root_by_with(uri, switches.as_ref())

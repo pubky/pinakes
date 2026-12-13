@@ -296,6 +296,7 @@ impl Resolver for CardResolver {
             .find(|m| m.source == self.kind)
             .unwrap()
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn matches(&self, uri: &str) -> bool {
         classify(uri) == Some(self.kind)
     }
@@ -759,6 +760,7 @@ pub(crate) fn alternates(html: &scraper::Html, base: &Url) -> Alternates {
 }
 /// `alternates` are the page's (`web::Extracted::alternates`): `None` when its body was not read
 /// as HTML there, and it is parsed for them here.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn enrich(
     uri: &str,
     f: &Fetched,
@@ -770,7 +772,7 @@ pub async fn enrich(
 ) -> Result<ResourceMeta> {
     enrich_until(uri, f, doc, alternates, egress, cfg, discover_feeds, None).await
 }
-/// [`enrich`] within the read's own `deadline`: a feed card's feed read on for its episodes
+/// `enrich` within the read's own `deadline`: a feed card's feed read on for its episodes
 /// ([`read_on`]) gives up in time to hand the card back.
 #[allow(clippy::too_many_arguments)]
 pub async fn enrich_until(
@@ -1053,6 +1055,7 @@ pub fn feed_prefix(body: &str, cap: usize) -> Option<String> {
     }
     Some(completed)
 }
+#[cfg(any(test, feature = "test-util"))]
 pub fn podcast(uri: &str, f: &Fetched, ttl: u64, cap: usize) -> Result<Option<ResourceMeta>> {
     let direct = crate::model::identity(uri).ok().map(|v| v.0)
         == crate::model::identity(f.url.as_str()).ok().map(|v| v.0);

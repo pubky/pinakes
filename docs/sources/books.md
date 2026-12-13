@@ -90,8 +90,10 @@ and the source runs again later.
    proposes: each hit is read back and its value compared exactly. An ID that two items carry is
    ambiguous and gives nothing.
 2. The item must name one Open Library ID (P648), of a work or of an edition: a value that is
-   no such ID is left out, and the same ID twice is one. When it names none, or several, and is
-   an edition of exactly one work (P629), the source reads that work's item for the ID.
+   no Open Library ID is left out, and the same ID twice is one. An author's ID (`OL…A`) beside
+   the work's is another thing the item names, so a tie, as a person's IMDb ID beside a film's
+   is ([Films](films.md)). When it names none, or several, and is an edition of exactly one
+   work (P629), the source reads that work's item for the ID.
 3. That work or edition is then looked up as above. The Open Library page is a link, and the
    page's links to its own service are left out.
 

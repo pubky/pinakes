@@ -238,6 +238,7 @@ impl Nexus {
         tokio::time::Instant::now() + self.reach_timeout
     }
     /// [`Nexus::reach_by`] with a deadline of its own.
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn reach(&self, viewer: &str, reach: &str) -> Result<ReachSet> {
         self.reach_by(viewer, reach, self.reach_deadline()).await
     }

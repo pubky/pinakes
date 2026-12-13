@@ -706,6 +706,7 @@ impl Resolver for PlatformResolver {
     fn name(&self) -> &'static str {
         "event_platform"
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn matches(&self, uri: &str) -> bool {
         crate::resolver::classify(uri) == Some(self.name())
     }

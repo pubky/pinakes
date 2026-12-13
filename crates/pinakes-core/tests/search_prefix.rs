@@ -205,7 +205,18 @@ async fn a_page_from_the_best_ranked_resources_is_the_whole_reads_page(pool: PgP
         let (whole, _) = walk(&app, &format!("{path}&facet=type")).await;
         same_rows(path, &read, &whole);
     }
-    // From `limits.search_prefix_filtered_from` on (here 0) it reads prefixes first.
+    // From `limits.search_prefix_filtered_from` on it reads prefixes first: here 1,000, under the
+    // 2,600 scores Postgres' row estimate holds (the seed analyzes the tables).
+    let (app, _) = app_with(&pool, json!({"search_prefix_filtered_from": 1000}));
+    let before = counters();
+    let (read, _) = walk(&app, "/v1/search?limit=50&type=MusicRecording").await;
+    assert_eq!(read.len(), 11);
+    assert_eq!(
+        counters(),
+        (before.0, before.1 + 1),
+        "past 1,000 scores by the row estimate: a prefix first"
+    );
+    // At 0 it always does, whatever the estimate.
     let (app, _) = app_with(&pool, json!({"search_prefix_filtered_from": 0}));
     let before = counters();
     let (read, pages) = walk(&app, "/v1/search?limit=50&type=MusicRecording").await;

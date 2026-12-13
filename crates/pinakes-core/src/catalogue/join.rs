@@ -297,10 +297,11 @@ pub fn pick(cards: Vec<CardRow>, uri: &str) -> Option<CardRow> {
     tied.next().is_none().then_some(card)
 }
 /// The card `uri` is built from among `catalogues`, and the cards it is a related link of.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn find(pool: &PgPool, catalogues: &[&str], uri: &str) -> Result<Found> {
     find_with_places(pool, catalogues, false, uri).await
 }
-/// [`find`], and with `osm` (the OpenStreetMap catalogue on) the place whose website `uri` is.
+/// `find`, and with `osm` (the OpenStreetMap catalogue on) the place whose website `uri` is.
 pub async fn find_with_places(
     pool: &PgPool,
     catalogues: &[&str],
@@ -1106,6 +1107,7 @@ thread_local! {
 /// The catalogue keys the sweeps this thread ran have read so far (tests: the sweep reads only
 /// the keys of the catalogues it removes).
 #[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
 pub fn sweep_keys_read() -> u64 {
     SWEEP_KEYS_READ.with(std::cell::Cell::get)
 }

@@ -149,6 +149,7 @@ impl Resolver for PubkyResolver {
     fn name(&self) -> &'static str {
         "pubky"
     }
+    #[cfg(any(test, feature = "test-util"))]
     fn matches(&self, uri: &str) -> bool {
         super::classify(uri) == Some("pubky")
     }

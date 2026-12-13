@@ -115,6 +115,7 @@ pub enum Rule {
     Tracking,
 }
 impl Rule {
+    #[cfg(any(test, feature = "test-util"))]
     pub fn name(self) -> &'static str {
         match self {
             Self::Cursor => "cursor",
@@ -142,6 +143,7 @@ pub enum Named {
 impl Named {
     /// The rule's name in `data/spellings.json`: a [`Rule`]'s, `source/{name}` or
     /// `music/{service}` (`music::Service::token`).
+    #[cfg(any(test, feature = "test-util"))]
     pub fn name(self) -> String {
         match self {
             Self::Core(rule) => rule.name().to_owned(),

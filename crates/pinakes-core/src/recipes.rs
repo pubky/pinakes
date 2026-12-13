@@ -109,6 +109,7 @@ fn expand_value(value: &mut Value) {
 
 impl Recipe {
     /// The path with its parameters filled in, plus the query string.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn target(&self) -> String {
         let mut path = self.path.clone();
         for (name, value) in &self.params {
@@ -135,6 +136,7 @@ impl Recipe {
         format!("{path}?{query}")
     }
     /// The request as docs/api.md shows it, relative to the base URL.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn request_line(&self) -> String {
         match &self.body {
             Some(body) => format!("{} {} {body}", self.method, self.target()),

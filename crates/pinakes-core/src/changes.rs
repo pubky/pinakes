@@ -890,6 +890,7 @@ const CLEANUP_PAUSE: std::time::Duration = std::time::Duration::from_millis(50);
 /// orphan a hint pass is reading or pairing (`same_recording::held`) is left for the next run, and
 /// so is the rest of a run whose batch deadlocked twice.
 /// For tests: the daemon's maintenance runs `delete_orphans_within`.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn delete_orphans(pool: &PgPool, grace_days: u32) -> Result<u64> {
     delete_orphans_within(
         pool,
@@ -900,7 +901,7 @@ pub async fn delete_orphans(pool: &PgPool, grace_days: u32) -> Result<u64> {
     )
     .await
 }
-/// [`delete_orphans`]' default bound on what one batch deletes (`limits.cleanup_cascade_rows`).
+/// `delete_orphans`' default bound on what one batch deletes (`limits.cleanup_cascade_rows`).
 pub const CLEANUP_CASCADE_ROWS: i64 = 5000;
 /// A derivation `d` that still holds its child: not lapsed past the grace ($1 days), from a parent
 /// `p` that is not an orphan past it.

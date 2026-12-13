@@ -98,6 +98,15 @@ pub(crate) fn retry_wait(error: &anyhow::Error) -> u64 {
         .map_or(900, |r| r.seconds.max(60))
 }
 
+/// Whether asking again would end the same way: an answer over its read's cap, a request the
+/// egress's rules refuse (class `policy`), or refused credentials
+/// (`client_credentials::refused`). Such a failure brings no run back.
+pub(crate) fn lasting(error: &anyhow::Error) -> bool {
+    crate::resolver::error_class(error) == "policy"
+        || crate::resolver::egress::over_cap(error)
+        || super::client_credentials::refused(error)
+}
+
 /// What failed secondary requests leave of a lookup: the failure to pass on, so a request that
 /// failed is never read as "the service has nothing" and the run comes back for its part, and
 /// whether any request failed at all, so the lookup's answer deletes none of what the source
@@ -111,9 +120,8 @@ pub(crate) struct Deferred {
 }
 impl Deferred {
     /// The answer, or `None` after counting the failure. The failure is kept (of several, the
-    /// one with the longest wait, [`retry_wait`]) unless asking again would end the same way: an
-    /// answer over its read's cap, a request the egress's rules refuse, or refused credentials
-    /// (`client_credentials::refused`), which bring no run back.
+    /// one with the longest wait, [`retry_wait`]) unless asking again would end the same way
+    /// ([`lasting`]).
     pub(crate) fn take<T>(
         &mut self,
         service: &'static str,
@@ -126,10 +134,7 @@ impl Deferred {
                 crate::telemetry::also_on_service_error(service, class);
                 tracing::debug!(service, class, "also-on service failed; the lookup goes on");
                 self.incomplete = true;
-                let lasting = class == "policy"
-                    || crate::resolver::egress::over_cap(&error)
-                    || super::client_credentials::refused(&error);
-                if !lasting
+                if !lasting(&error)
                     && self
                         .failure
                         .as_ref()

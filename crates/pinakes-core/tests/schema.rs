@@ -448,6 +448,33 @@ async fn the_point_indexes_hold_only_points_and_serve_every_place_test(pool: PgP
     }
 }
 
+/// A resource row's update moves the search revision exactly when it queues the row for the text
+/// index: both triggers watch the same columns with the same condition, so a change one of them
+/// misses cannot leave a cursor or the index behind the other.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_revision_and_the_text_index_watch_the_same_resource_changes(pool: PgPool) {
+    let watched = |name: &'static str, function: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let definition: String = sqlx::query_scalar(
+                "SELECT pg_get_triggerdef(oid) FROM pg_trigger WHERE tgname=$1 AND tgrelid='resource'::regclass",
+            )
+            .bind(name)
+            .fetch_one(&pool)
+            .await
+            .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert!(definition.contains(function), "{definition}");
+            definition
+                .replace(name, "TRIGGER")
+                .replace(function, "FUNCTION")
+        }
+    };
+    assert_eq!(
+        watched("resource_revision_update", "bump_search_revision()").await,
+        watched("resource_search_index_update", "queue_search_index()").await
+    );
+}
+
 /// A trigger function that tests for a DELETE is bound to fire on one (no branch only a delete
 /// takes is left that none runs), and the row triggers that fire on DELETE are these: a binding
 /// that starts or stops firing on DELETE is noticed here. The deletes of occurrences, keys and

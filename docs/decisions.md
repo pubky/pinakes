@@ -215,11 +215,12 @@ search Pinakes needs.
 
 Everything Pinakes derives from OpenStreetMap is kept in `osm_place`, the OpenStreetMap
 catalogue's cards, `osm_rename`, `osm_successor` and `osm_removed`, and published as `GET /v1/dumps/osm_place.ndjson.gz` with its
-licence notice, every `limits.osm_dump_every_hours` (24). Resource rows hold only the OSM
-reference.
+licence notice, every `limits.osm_dump_every_hours` (24). Two stores hold OpenStreetMap values
+read from those tables alone: the map cells (`catalogue_map_cell`) and the text index. Resource
+rows hold only the OSM reference.
 
-Why: keeping every OSM-derived value in these tables makes the published dump complete, with
-nothing OSM-derived left elsewhere.
+Why: keeping every OSM-derived value in these tables, or in stores built from them, makes the
+published dump complete, with nothing OSM-derived from elsewhere.
 
 ### Map links join an OpenStreetMap place only as maybe the same
 

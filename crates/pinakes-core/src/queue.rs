@@ -38,9 +38,11 @@ pub struct Job {
     pub generation: i64,
 }
 /// One job of `resolver`, for tests: the daemon's workers claim through [`claim_sources`].
+#[cfg(any(test, feature = "test-util"))]
 pub async fn claim(pool: &PgPool, resolver: &str, cfg: &QueueConfig) -> Result<Option<Job>> {
     Ok(claim_batch(pool, resolver, cfg, 1).await?.pop())
 }
+#[cfg(any(test, feature = "test-util"))]
 pub async fn claim_batch(
     pool: &PgPool,
     resolver: &str,
@@ -613,6 +615,7 @@ async fn resolve(
 }
 /// One job run alone with the default refresh tiers, for tests: the daemon's workers run every
 /// job, single or batched, through `run_batch_config`.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn run_job(
     pool: &PgPool,
     resolver: &dyn Resolver,
@@ -623,6 +626,7 @@ pub async fn run_job(
     // with resolver futures, keeping default worker and test thread stacks bounded.
     Box::pin(run_job_inner(pool, resolver, cfg, job)).await
 }
+#[cfg(any(test, feature = "test-util"))]
 async fn run_job_inner(
     pool: &PgPool,
     resolver: &dyn Resolver,
@@ -1188,6 +1192,7 @@ async fn after_save(
     Ok(())
 }
 /// A batch run with the default refresh tiers, for tests and the e2e stack.
+#[cfg(any(test, feature = "test-util"))]
 pub async fn run_batch(
     pool: &PgPool,
     resolver: &dyn Resolver,
@@ -1340,6 +1345,7 @@ pub struct AuthorBudget(Mutex<HashMap<String, Instant>>);
 impl AuthorBudget {
     /// Whether `job` may run now: one of its sponsors has budget left. A refused job goes back
     /// to the queue for when the first of them has.
+    #[cfg(any(test, feature = "test-util"))]
     pub async fn admit(&self, pool: &PgPool, job: &Job, rate: f64) -> Result<bool> {
         Ok(self.admit_or_spread(pool, job, rate).await?.is_none())
     }

@@ -555,8 +555,8 @@ impl Source for PublicInbox {
             None => false,
         }
     }
-    /// A probe of a host not yet known that gets no answer fails the read only where the link
-    /// has a stored card (`Context::has_card`), which then stays.
+    /// A `/raw` read that fails (but for a refusal) fails the read only where the link has a
+    /// stored card (`Context::has_card`), which then stays.
     fn asks_for_card(&self) -> bool {
         true
     }
@@ -637,22 +637,22 @@ impl Source for PublicInbox {
             .await
         {
             Ok(f) => f,
-            // A message too large to read (attachments): its page gets an ordinary web card.
+            // A message too large to read (attachments): its page gets an ordinary web card,
+            // every time it is read.
             Err(e)
                 if e.chain()
                     .any(|c| c.is::<crate::resolver::egress::BodyTooLarge>()) =>
             {
                 return Err(Declined.into())
             }
-            // So does the page of a host not known as an archive whose `/raw` cannot be read.
-            // A wait (this daemon's own host budget, a 429, a server error) is no answer: the
-            // read waits. Nor is a read that got no answer (`unanswered`) where the link has a
-            // stored card: the read fails and the card stays.
-            Err(e)
-                if !known
-                    && e.downcast_ref::<crate::resolver::RetryLater>().is_none()
-                    && !(crate::resolver::unanswered(&e) && cx.has_card(uri)) =>
-            {
+            // Where the link has a stored card, every other failure but a refusal
+            // (`resolver::refusal`: a wall, the egress policy) fails the read and the card stays:
+            // a wait, a read that got no answer, an answer that could not be read.
+            Err(e) if !crate::resolver::refusal(&e) && cx.has_card(uri) => return Err(e),
+            // The page of a host not known as an archive whose `/raw` cannot be read gets an
+            // ordinary web card too. A wait (this daemon's own host budget, a 429, a server error)
+            // is no answer: the read waits.
+            Err(e) if !known && e.downcast_ref::<crate::resolver::RetryLater>().is_none() => {
                 return Err(Declined.into())
             }
             Err(e) => return Err(e),
@@ -1102,6 +1102,44 @@ mod tests {
             .unwrap_err();
         assert!(!error.is::<Declined>(), "{error:#}");
         assert_eq!(crate::resolver::error_class(&error), "dns", "{error:#}");
+    }
+
+    /// Where the link has a stored card, a `/raw` read that fails for any reason but a refusal
+    /// fails the read and the card stays: here an answer that could not be read on a host not
+    /// known as an archive, which without a card gives an ordinary web card. A message past the
+    /// body cap gets an ordinary web card either way: it never fits.
+    #[tokio::test(start_paused = true)]
+    async fn a_failed_read_keeps_a_stored_card() {
+        let broken = "https://broken.example.net/devel/abc@example.org/";
+        let large = "https://lore.kernel.org/git/large@example.org/";
+        let (egress, _) = fixture::egress_broken(
+            "broken.example.net",
+            vec![(
+                "https://lore.kernel.org/git/large@example.org/raw",
+                200,
+                "!too-large",
+                vec![],
+            )],
+        );
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        for link in [broken, large] {
+            let error = PublicInbox.resolve(&cx, link).await.unwrap_err();
+            assert!(error.is::<Declined>(), "{link}: {error:#}");
+        }
+        let stored = crate::sources::Stored::card(broken);
+        let error = crate::sources::with_stored(stored, PublicInbox.resolve(&cx, broken))
+            .await
+            .unwrap_err();
+        assert!(!error.is::<Declined>(), "{error:#}");
+        assert_eq!(crate::resolver::error_class(&error), "parse", "{error:#}");
+        let stored = crate::sources::Stored::card(large);
+        let error = crate::sources::with_stored(stored, PublicInbox.resolve(&cx, large))
+            .await
+            .unwrap_err();
+        assert!(error.is::<Declined>(), "{error:#}");
     }
 
     #[test]
