@@ -49,7 +49,6 @@ exceptions = [
     { allow = ["MPL-2.0"], crate = "dtoa-short" },
     { allow = ["MPL-2.0"], crate = "selectors" },
     # Mozilla's root certificate list as data (rustls' trust anchors).
-    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-root-certs" },
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
     # The time-zone boundaries tzf-rs reads, built from OpenStreetMap data.
     { allow = ["ODbL-1.0"], crate = "tzf-rel" },

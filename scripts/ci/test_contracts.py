@@ -600,7 +600,7 @@ class SupplyChain(unittest.TestCase):
                          ['Apache-2.0', 'BSD-3-Clause', 'CC0-1.0', 'ISC', 'MIT', 'Unicode-3.0', 'Zlib'])
         self.assertEqual({(e['crate'], *e['allow']) for e in deny['licenses']['exceptions']}, {
             ('cssparser', 'MPL-2.0'), ('cssparser-macros', 'MPL-2.0'), ('dtoa-short', 'MPL-2.0'),
-            ('selectors', 'MPL-2.0'), ('webpki-root-certs', 'CDLA-Permissive-2.0'),
+            ('selectors', 'MPL-2.0'),
             ('webpki-roots', 'CDLA-Permissive-2.0'), ('tzf-rel', 'ODbL-1.0'), ('libbz2-rs-sys', 'bzip2-1.0.6')})
 
     def test_no_crate_is_publishable(self):
