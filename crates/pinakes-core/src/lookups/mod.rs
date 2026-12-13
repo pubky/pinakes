@@ -1,5 +1,5 @@
 //! Exact lookups on external services, as pure request builders and response parsers, and the
-//! "also on" sources that run them ([`sources`]).
+//! "also on" sources that run them ([`Family::sources`]).
 //!
 //! A builder returns the `Request` to send; a source fetches
 //! it through Egress and hands the status and body to the matching parser. Parsers return

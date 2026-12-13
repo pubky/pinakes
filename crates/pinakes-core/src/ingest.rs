@@ -139,7 +139,7 @@ enum Applied {
 /// Returns false when another poller won the cursor or a reset needs a fresh page zero.
 ///
 /// A page that starts the feed over ([`starts_over`]) resets at once here: the caller has
-/// confirmed it. The daemon's poll ([`poll_once`]) confirms one with a later read first.
+/// confirmed it. The daemon's poll ([`poll_referenced`]) confirms one with a later read first.
 ///
 /// Each line runs in a savepoint: a line whose work panics rolls back alone and is skipped,
 /// counted as rejected (`panic`) and logged by feed position only, and the cursor moves past it.
@@ -554,8 +554,10 @@ pub async fn poll_once(
             .0,
     )
 }
-/// [`poll_once`], and the resource IDs of the links the committed batch's new references name
-/// (the line's spelling: an alias's own ID), for the catalogue join (`catalogue::join::referenced`).
+/// One read of the feed, applied: what it did ([`Poll`]), and the resource IDs of the links the
+/// committed batch's new references name (the line's spelling: an alias's own ID), for the
+/// catalogue join (`catalogue::join::referenced`). An answer that starts the feed over resets the
+/// references only when `resets` confirms it ([`Resets`]); until then nothing is written.
 pub async fn poll_referenced(
     pool: &PgPool,
     nexus_url: &str,
