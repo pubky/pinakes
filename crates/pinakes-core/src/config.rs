@@ -1283,6 +1283,14 @@ impl Config {
         if !admin.ip().is_loopback() && self.admin_token.is_none() {
             bail!("non-loopback admin_listen requires admin_token (PINAKES__ADMIN_TOKEN)");
         }
+        // The Nexus credential would cross a network in clear: refused, as a non-loopback admin
+        // listener without a token is. The host is named, never the whole URL.
+        if self.nexus_authorization_in_clear() {
+            bail!(
+                "nexus_authorization would be sent over http to {}, a host that is not local: use an https nexus_url",
+                crate::resolver::log_host(&self.nexus_url)
+            );
+        }
         if let Some(host) = self.admin_hosts.iter().find(|h| {
             h.is_empty()
                 || h.len() > 253
@@ -2916,16 +2924,24 @@ mod tests {
             );
         }
     }
-    /// The Nexus credential is flagged only when it would cross a network in clear.
+    /// The Nexus credential is refused at startup only when it would cross a network in clear:
+    /// the error names the host, never the URL or the credential.
     #[test]
-    fn a_nexus_credential_over_plain_http_is_flagged_off_the_local_network() {
-        let clear = |url: &str, authorization: Option<&str>| {
+    fn a_nexus_credential_over_plain_http_is_refused_off_the_local_network() {
+        let load = |url: &str, authorization: Option<&str>| {
             with(serde_json::json!({"nexus_url": url, "nexus_authorization": authorization}))
-                .unwrap()
-                .nexus_authorization_in_clear()
         };
-        assert!(clear("http://nexus.example.org", Some("Bearer x")));
-        assert!(clear("http://203.0.113.7:8080", Some("Bearer x")));
+        for url in [
+            "http://nexus.example.org",
+            "http://user:pw@203.0.113.7:8080/x",
+        ] {
+            let error = format!("{:#}", load(url, Some("Bearer s3cret")).unwrap_err());
+            assert!(error.contains("nexus_authorization"), "{error}");
+            assert!(
+                !error.contains("s3cret") && !error.contains("pw@"),
+                "{error}"
+            );
+        }
         for (url, authorization) in [
             ("http://nexus.example.org", None),
             ("https://nexus.example.org", Some("Bearer x")),
@@ -2935,7 +2951,8 @@ mod tests {
             ("http://[::1]:8080", Some("Bearer x")),
             ("http://[fe80::1]:8080", Some("Bearer x")),
         ] {
-            assert!(!clear(url, authorization), "{url}");
+            let config = load(url, authorization).unwrap();
+            assert!(!config.nexus_authorization_in_clear(), "{url}");
         }
     }
     /// The limiter sizes and the two deadlines are range-checked.
