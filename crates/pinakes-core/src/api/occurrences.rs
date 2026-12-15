@@ -98,7 +98,7 @@ pub async fn lookup(
     // Its reads run under the lookup's turn (held to the end: a binding, not `_`).
     let _turn = match super::lookup_turn(&state, client.map(|c| c.0 .0), ids.len()).await {
         Ok(turn) => turn,
-        Err(answer) => return Ok(answer),
+        Err(answer) => return Ok(*answer),
     };
     let page = page(&state, &ids, None, query).await?;
     Ok(axum::Json(page.unwrap_or(OccurrencePage {

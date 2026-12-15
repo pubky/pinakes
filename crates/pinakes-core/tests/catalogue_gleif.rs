@@ -386,8 +386,9 @@ async fn gleif_reads_the_official_publication(pool: PgPool) {
         .unwrap();
     assert_eq!((written.inserted, written.removed), (1, 1), "{written:?}");
 
-    // The next copy's files are broken, or cut off (a whole stream that ends early, or one
-    // whose data ends before its stated size): refused, nothing written or removed.
+    // The next copy's files are broken, cut off (a whole stream that ends early, or one whose
+    // data ends before its stated size) or damaged (another CRC-32): refused, nothing written or
+    // removed.
     let before = versions(&pool).await;
     files.put("/publishes", publishes(&base, "2026-12-03 16:00:00", "c"));
     files.put(
@@ -395,10 +396,14 @@ async fn gleif_reads_the_official_publication(pool: PgPool) {
         zipped("c-rr.csv", &fixture("rr-delta.csv")),
     );
     let whole = zipped("c-lei2.csv", &fixture("lei2-delta.csv"));
+    // Complete, but not the file the archive states (its CRC-32).
+    let mut damaged = whole.clone();
+    damaged[14] ^= 1;
     for body in [
         b"PK\x03\x04 broken".to_vec(),
         whole[..whole.len() * 2 / 3].to_vec(),
         whole[..whole.len() - b"PK\x01\x02".len() - 1].to_vec(),
+        damaged,
     ] {
         files.put("/files/c-lei2-last-day.csv.zip", body);
         let failed = run::run_once(importer.clone(), &ctx, Run::Update, |_| {}).await;

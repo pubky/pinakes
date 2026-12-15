@@ -159,7 +159,7 @@ pub async fn lookup(
     // Its reads run under the lookup's turn (held to the end: a binding, not `_`).
     let _turn = match crate::api::lookup_turn(&state, client.map(|c| c.0 .0), ids.len()).await {
         Ok(turn) => turn,
-        Err(answer) => return Ok(answer),
+        Err(answer) => return Ok(*answer),
     };
     // A relative `since` is the window start of the first page. A later page continues after
     // its cursor, a line at or past that start, so cap the window at the cursor line's time:

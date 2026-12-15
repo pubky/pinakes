@@ -7,6 +7,7 @@ use axum::http::Request;
 use pinakes_core::{
     api::{self, AppState},
     config::Config,
+    telemetry::lookup_busy_count,
 };
 use serde_json::{json, Value};
 use sqlx::PgPool;
@@ -141,6 +142,7 @@ async fn a_lookup_with_no_turn_answers_503(pool: PgPool) {
         state.hold_plain_read().unwrap(),
         state.hold_plain_read().unwrap(),
     ];
+    let busy = lookup_busy_count("turn");
     for path in LOOKUPS {
         let body = json!({"uris": uris(3)});
         assert_eq!(
@@ -149,6 +151,8 @@ async fn a_lookup_with_no_turn_answers_503(pool: PgPool) {
             "{path}"
         );
     }
+    // The counter is the process's: no other test of this file finds no turn.
+    assert_eq!(lookup_busy_count("turn"), busy + LOOKUPS.len() as u64);
     let moved: bool =
         sqlx::query_scalar("SELECT priority_at IS NOT NULL FROM resource WHERE id=$1")
             .bind(&id)

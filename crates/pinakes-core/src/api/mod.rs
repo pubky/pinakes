@@ -3185,12 +3185,12 @@ pub(crate) fn lookup_cost(entries: usize) -> usize {
 /// API pool; waited for at most `limits.search_heavy_wait_ms`, one client address taking at most
 /// half of them while others wait. With it, the units of [`lookup_cost`] past the one the budget
 /// layer took are charged to `client`. No turn in time: 503 with `Retry-After: 1`, nothing more
-/// charged; over the budget: 429.
+/// charged; over the budget: 429 (the answer boxed: a response is large for an `Err`).
 pub(crate) async fn lookup_turn(
     state: &AppState,
     client: Option<std::net::IpAddr>,
     entries: usize,
-) -> Result<crate::search_index::Turn, Response> {
+) -> Result<crate::search_index::Turn, Box<Response>> {
     let deadline =
         tokio::time::Instant::now() + Duration::from_millis(state.config.search.heavy_wait_ms);
     let turn = state
@@ -3199,14 +3199,14 @@ pub(crate) async fn lookup_turn(
         .await
         .map_err(|reason| {
             crate::telemetry::lookup_busy(reason);
-            busy_search(LOOKUP_BUSY)
+            Box::new(busy_search(LOOKUP_BUSY))
         })?;
     let rest = lookup_cost(entries) - 1;
     if let Some(client) = client.filter(|_| rest > 0) {
         state
             .charge(client, rest)
             .await
-            .map_err(IntoResponse::into_response)?;
+            .map_err(|refused| Box::new(refused.into_response()))?;
     }
     Ok(turn)
 }
@@ -6546,7 +6546,7 @@ pub async fn lookup(
     // Every read below runs under the lookup's turn (held to the end: a binding, not `_`).
     let _turn = match lookup_turn(&state, client.map(|c| c.0 .0), entries).await {
         Ok(turn) => turn,
-        Err(answer) => return Ok(answer),
+        Err(answer) => return Ok(*answer),
     };
     if let Some(uris) = uris {
         // A spelling held neither as a card nor as an alias reads as its static root.

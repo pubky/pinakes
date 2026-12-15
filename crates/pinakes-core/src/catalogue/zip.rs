@@ -94,6 +94,7 @@ pub fn first_entry<R: Read + Send + 'static>(
                 crc: flate2::Crc::new(),
                 read: 0,
                 done: false,
+                broken: false,
             }),
             left: cap,
             at: at.to_owned(),
@@ -123,9 +124,10 @@ enum Data<R: Read> {
 }
 
 /// A file's data that checks, at its end, the CRC-32 and size it read against the header's
-/// (`expected`) or, without them, the data descriptor that follows a deflate stream (ZIP64 sizes
-/// when the header carries a ZIP64 field). A mismatch, and an archive that ends before the data
-/// or the descriptor does, is a broken archive.
+/// (`expected`) or, without them, the data descriptor that follows a deflate stream (8-byte ZIP64
+/// sizes when the header carries a ZIP64 field or more than 4 GiB were read, as Java and Go write
+/// them without one). A mismatch, and an archive that ends before the data or the descriptor
+/// does, is a broken archive, and every later read fails too.
 struct Checked<R: Read> {
     data: Data<R>,
     expected: Option<(u32, u64)>,
@@ -133,6 +135,7 @@ struct Checked<R: Read> {
     crc: flate2::Crc,
     read: u64,
     done: bool,
+    broken: bool,
 }
 impl<R: Read> Checked<R> {
     /// The CRC-32 and size the archive states after the data.
@@ -148,7 +151,7 @@ impl<R: Read> Checked<R> {
             inner.read_exact(&mut word)?;
         }
         let crc = u32::from_le_bytes(word);
-        let size = if self.zip64 {
+        let size = if self.zip64 || self.read > u64::from(u32::MAX) {
             let mut sizes = [0u8; 16];
             inner.read_exact(&mut sizes)?;
             u64::from_le_bytes(sizes[8..].try_into().expect("8 bytes"))
@@ -162,6 +165,9 @@ impl<R: Read> Checked<R> {
 }
 impl<R: Read> Read for Checked<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        if self.broken {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
         if self.done || buf.is_empty() {
             return Ok(0);
         }
@@ -176,11 +182,18 @@ impl<R: Read> Read for Checked<R> {
         }
         let stated = match self.expected {
             Some(stated) => stated,
-            None => self
-                .descriptor()
-                .map_err(|_| io::Error::from(io::ErrorKind::InvalidData))?,
+            None => self.descriptor().map_err(|e| {
+                self.broken = true;
+                // A download's own failure keeps its class; an archive that ends is broken.
+                if e.get_ref().is_some_and(|r| r.is::<Failure>()) {
+                    e
+                } else {
+                    io::ErrorKind::InvalidData.into()
+                }
+            })?,
         };
         if stated != (self.crc.sum(), self.read) {
+            self.broken = true;
             return Err(io::ErrorKind::InvalidData.into());
         }
         self.done = true;
@@ -374,6 +387,37 @@ mod tests {
             let failed = read(archive, 1 << 24).unwrap_err();
             assert_eq!(class(&failed), Some("archive"), "{n}: {failed:#}");
         }
+        // A failed check stays failed: the next read does not parse what follows.
+        let mut damaged = zipped("x.csv", &text, true);
+        let at = damaged.len() - tail - 12;
+        damaged[at] ^= 1;
+        let (_, mut data) = first_entry(io::Cursor::new(damaged), 1 << 24, "test").unwrap();
+        let mut out = vec![];
+        assert!(data.read_to_end(&mut out).is_err());
+        assert!(data.read(&mut [0u8; 16]).is_err());
+    }
+
+    /// A download that fails while the data descriptor is read keeps the download's class.
+    #[test]
+    fn a_download_failure_in_the_descriptor_keeps_its_class() {
+        struct Failing(io::Cursor<Vec<u8>>);
+        impl Read for Failing {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                match self.0.read(buf)? {
+                    0 => Err(io::Error::other(Failure::new("download"))),
+                    n => Ok(n),
+                }
+            }
+        }
+        let text = b"a,b\n1,2\n".repeat(100);
+        let archive = zipped("x.csv", &text, true);
+        let tail = b"PK\x01\x02 central directory follows".len();
+        // Cut inside the descriptor: its read hits the download's failure.
+        let cut = archive[..archive.len() - tail - 6].to_vec();
+        let (_, mut data) = first_entry(Failing(io::Cursor::new(cut)), 1 << 20, "test").unwrap();
+        let mut out = vec![];
+        let failed = anyhow::Error::from(data.read_to_end(&mut out).unwrap_err());
+        assert_eq!(class(&failed), Some("download"), "{failed:#}");
     }
 
     #[test]

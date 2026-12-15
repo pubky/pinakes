@@ -1185,14 +1185,17 @@ impl Config {
         Ok(cfg)
     }
     /// Whether `nexus_authorization` would cross a network in clear: it is set, and `nexus_url`
-    /// is `http://` on a host that is neither this machine nor a private address, by its name
-    /// or address as written (a name that resolves to a private address is not looked up).
+    /// is `http://` on a host that is neither this machine, a private address nor a name of one
+    /// label (a container's or a local network's, `nexus`), by its name or address as written (a
+    /// name that resolves to a private address is not looked up).
     pub fn nexus_authorization_in_clear(&self) -> bool {
         let Ok(url) = url::Url::parse(&self.nexus_url) else {
             return false;
         };
         let local = match url.host() {
-            Some(url::Host::Domain(name)) => name == "localhost" || name.ends_with(".localhost"),
+            Some(url::Host::Domain(name)) => {
+                name == "localhost" || name.ends_with(".localhost") || !name.contains('.')
+            }
             Some(url::Host::Ipv4(ip)) => ip.is_loopback() || ip.is_private() || ip.is_link_local(),
             Some(url::Host::Ipv6(ip)) => {
                 ip.is_loopback() || ip.is_unique_local() || (ip.segments()[0] & 0xffc0) == 0xfe80
@@ -2947,6 +2950,7 @@ mod tests {
             ("https://nexus.example.org", Some("Bearer x")),
             ("http://127.0.0.1:8080", Some("Bearer x")),
             ("http://localhost:8080", Some("Bearer x")),
+            ("http://nexus:8080", Some("Bearer x")),
             ("http://10.0.0.5:8080", Some("Bearer x")),
             ("http://[::1]:8080", Some("Bearer x")),
             ("http://[fe80::1]:8080", Some("Bearer x")),

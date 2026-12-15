@@ -990,8 +990,9 @@ A Nexus behind credentials gets them from `PINAKES_NEXUS_AUTHORIZATION`, whole, 
 header (`Bearer …`, `Basic …`) of every request to the Nexus: the feed, the reach reads and the batch
 resource view that the MCP `social` tool reads. It is sent to no other host. The value is never logged or
 shown. One that isn't a valid header value stops startup, without being named. One that would cross
-the network in clear stops startup too: `nexus_url` is `http://` and its host isn't loopback, private
-or link-local as written. Use an `https://` `nexus_url` for a Nexus on another network.
+the network in clear stops startup too: `nexus_url` is `http://` and its host isn't loopback, private,
+link-local or a name of one label (`http://nexus:8080`, a container's) as written. Use an `https://`
+`nexus_url` for a Nexus on another network.
 
 ### Reach
 
