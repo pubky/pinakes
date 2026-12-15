@@ -289,7 +289,6 @@ async fn start(
         println!("re-queued {requeued} resources");
         return Ok(None);
     }
-    warn_plain_nexus(&config);
     ingest::check_feed(&pool, &config.nexus_url).await?;
     pinakes_core::groups::configure(&pool, &config.groups).await?;
     pinakes_core::also_on::configure(&pool, &config).await?;
@@ -1077,14 +1076,6 @@ async fn reindex(config: Option<PathBuf>) -> Result<()> {
         started.elapsed().as_secs()
     );
     Ok(())
-}
-
-/// A `nexus_authorization` sent to an `http://` Nexus on another machine crosses the network in
-/// clear.
-fn warn_plain_nexus(config: &Config) {
-    if config.nexus_authorization_in_clear() {
-        tracing::warn!(nexus = %pinakes_core::resolver::log_host(&config.nexus_url), "nexus_authorization is sent over http to a host that is not local; use an https nexus_url");
-    }
 }
 
 fn warn_admin_listener(address: std::net::SocketAddr) {

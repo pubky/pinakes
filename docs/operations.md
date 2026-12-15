@@ -271,7 +271,7 @@ resolver limits apply to pubky and to each card route.
 | `search_index_budget_ms` | `2000` | 100–30000 | The most a text search's index stage takes, its wait for a turn included; past it the search answers 503. |
 | `search_heavy_searches` | `4` | 1–8 | Facet, trending and related searches Postgres runs at once. At 8 or fewer, at least two of the API pool's 10 connections stay free of them. One read outside a text-search turn also takes a turn of `search_plain_reads`. One more waits for a turn; one client address runs at most half of them while others wait. |
 | `search_heavy_wait_ms` | `1000` | 0–30000 | How long a search waits for its turns: a facet, trending or related search's turn and a turn of `search_plain_reads`, together (one wait from the first; a text search's starts after its index stage, `search_index_budget_ms`, except a heavy search with one character of text, which waits for its heavy turn before the index stage); past it the search answers 503 with `Retry-After: 1`. Must be under `request_timeout_secs` less two seconds (an MCP tool call's time), so a waiting search answers 503, not 504. |
-| `search_plain_reads` | `6` | 1–8 | Searches whose page Postgres reads whole outside a text-search turn run at once. Outside a text-search turn is a search with no text the text index serves, and with the catalogues off or a filter that lists no catalogue card (`category`, `sort=recent`, `venue`, a time, a social filter). Its pages that take a turn: a filtered page below `search_prefix_filtered_from`; a page whose prefixes did not hold (`search_prefix_rows`; from the gate on, a filtered page's larger one, `search_prefix_filtered_rows`, whose read takes the turn too); a page ranked otherwise (`sort=start`, `sort=distance`); a page with `boost` or `collapse`; a text search the text index does not serve (with `author`, `reach`, `key`, `related`, a collection, `remote`, `ingredient`); a facet, trending or related search read that way. One more waits for a turn (`search_heavy_wait_ms`), then answers 503 with `Retry-After: 1`; one client address runs at most half of them while others wait. Pages read under a text-search turn (text, catalogue cards) and a page its first prefix holds take none, so at 6 four of the API pool's 10 connections stay for them. |
+| `search_plain_reads` | `6` | 1–8 | Searches whose page Postgres reads whole outside a text-search turn run at once. Outside a text-search turn is a search with no text the text index serves, and with the catalogues off or a filter that lists no catalogue card (`category`, `sort=recent`, `venue`, a time, a social filter). Its pages that take a turn: a filtered page below `search_prefix_filtered_from`; a page whose prefixes did not hold (`search_prefix_rows`; from the gate on, a filtered page's larger one, `search_prefix_filtered_rows`, whose read takes the turn too); a page ranked otherwise (`sort=start`, `sort=distance`); a page with `boost` or `collapse`; a text search the text index does not serve (with `author`, `reach`, `key`, `related`, a collection, `remote`, `ingredient`); a facet, trending or related search read that way. One more waits for a turn (`search_heavy_wait_ms`), then answers 503 with `Retry-After: 1`; one client address runs at most half of them while others wait. Pages read under a text-search turn (text, catalogue cards) and a page its first prefix holds take none, so at 6 four of the API pool's 10 connections stay for them. Each batch lookup takes one too ([batch lookups](#clients-and-budgets)). |
 | `search_prefix_rows` | `1000` | 501–100000 | The best ranked resources a search page by activity or newest reference without text, facets, `related`, `boost` or `collapse` reads first; a filtered one too from `search_prefix_filtered_from` on. The page stands when its last row outranks every resource left out. Else, from the gate on, a filtered page reads `search_prefix_filtered_rows`; then every match. At least a page of the most rows (500) and the row past it. |
 | `search_prefix_filtered_rows` | `10000` | 501–100000 | The best ranked resources a filtered page reads (from `search_prefix_filtered_from` on) when its first prefix did not hold; a narrow filter matches few of the best ranked. Not read when the first prefix already held every score below the cursor, nor when the first one's referenced matches, as dense in the larger one, could not fill the page (catalogue cards are in no prefix). Outside a text-search turn it waits for a `search_plain_reads` turn first. The page stands as with the first, else it reads every match. Read only when larger than `search_prefix_rows` and at most `search_prefix_ties`. |
 | `search_prefix_filtered_from` | `20000` | 0–1000000000 | The scored resources (Postgres' row estimate of `resource_score`, from its statistics, read at most once a minute; a failed read keeps the last one) from which a filtered page reads prefixes too, and a page of a prefix's or the text index's resources reads them one by one (their references and occurrences by resource). Below it a filtered page reads every match and those pages read their resources' rows as one set, which costs less in a catalogue this small. 0: always. |
@@ -833,6 +833,15 @@ top.
 | New previews | instance and client address, an hour | `limits.preview_new_per_hour`, `limits.preview_new_per_client_per_hour` |
 | ODbL dump downloads | client address, an hour | `limits.osm_dump_downloads_per_hour` |
 
+**Batch lookups.** `POST /v1/resources/lookup`, `/v1/changes/lookup` and `/v1/occurrences/lookup`
+cost one unit of `api.requests_per_minute` for each started 50 entries: 1 for 1–50, 10 for 500. Each
+reads under a turn of `limits.search_plain_reads`, the turns of the searches Postgres reads whole, so
+lookups and those searches together never hold the whole API pool; it waits for one at most
+`limits.search_heavy_wait_ms`, one client address taking at most half of them while others wait. With
+no turn in time it answers 503 with `Retry-After: 1`, read nothing and costs one unit
+(`pinakes_lookup_busy_total`). A resource lookup moves the overdue resources of only its first 50
+entries to the front of the refresh queue.
+
 Every per-client limit here, like the search turns, counts an IPv6 client by its /64: one host
 usually holds the whole /64, so its addresses share one budget, one share of new previews and one
 download count. A client with a wider prefix (a /56, a /48) still counts once per /64; no limit
@@ -980,9 +989,10 @@ address and one share caps them all ([clients and budgets](#clients-and-budgets)
 A Nexus behind credentials gets them from `PINAKES_NEXUS_AUTHORIZATION`, whole, as the `Authorization`
 header (`Bearer …`, `Basic …`) of every request to the Nexus: the feed, the reach reads and the batch
 resource view that the MCP `social` tool reads. It is sent to no other host. The value is never logged or
-shown. One that isn't a valid header value stops startup, without being named. The daemon warns at
-startup when it would cross the network in clear: `nexus_url` is `http://` and its host isn't loopback,
-private or link-local as written.
+shown. One that isn't a valid header value stops startup, without being named. One that would cross
+the network in clear stops startup too: `nexus_url` is `http://` and its host isn't loopback, private,
+link-local or a name of one label (`http://nexus:8080`, a container's) as written. Use an `https://`
+`nexus_url` for a Nexus on another network.
 
 ### Reach
 

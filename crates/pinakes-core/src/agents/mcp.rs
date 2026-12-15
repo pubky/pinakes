@@ -104,6 +104,7 @@ impl Failure {
             429 => "over a per-IP limit: wait `retry_after_s` seconds (a minute when absent), then ask fewer, larger questions",
             503 if self.error.contains("search ran past its time") => "the search's read ran past its time (it matched many links): narrow the search (a filter, or a tighter one) before asking again, or wait `retry_after_s` seconds",
             503 if self.error.contains("search is busy") => "the instance's searches of this kind are all taken (a text search, one with `facet`, `sort=trending` or `related`, or a filtered one Postgres reads whole): wait `retry_after_s` seconds and ask again, or ask without `facet`, `sort=trending` or `related`",
+            503 if self.error.contains("lookup is busy") => "the instance's whole reads are all taken (batch lookups share them with filtered searches): wait `retry_after_s` seconds and ask again",
             503 => "not available for now (the instance's new previews for this hour are taken): wait `retry_after_s` seconds; a link the index knows still reads",
             501 => "this instance does not serve that: for `wot_2`, use `following` or `friends`",
             502 | 504 => "not answered in time (an upstream, or the request's own deadline): retry once",

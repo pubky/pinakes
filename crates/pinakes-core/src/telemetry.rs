@@ -265,6 +265,10 @@ impl Metrics {
         for reason in ["turn", "share", "timeout"] {
             SEARCH_PLAIN_BUSY.with_label_values(&[reason]);
         }
+        registry.register(Box::new(LOOKUP_BUSY.clone()))?;
+        for reason in ["turn", "share"] {
+            LOOKUP_BUSY.with_label_values(&[reason]);
+        }
         registry.register(Box::new(SEARCH_PREFIX.clone()))?;
         for result in ["held", "missed"] {
             SEARCH_PREFIX.with_label_values(&[result]);
@@ -1049,6 +1053,27 @@ pub fn search_plain_busy(reason: &'static str) {
 #[cfg(any(test, feature = "test-util"))]
 pub fn search_plain_busy_count(reason: &'static str) -> u64 {
     SEARCH_PLAIN_BUSY.with_label_values(&[reason]).get()
+}
+/// Batch lookups (`POST /v1/resources/lookup`, `/v1/changes/lookup`, `/v1/occurrences/lookup`)
+/// answered 503 for want of a turn of `limits.search_plain_reads`, by why: `turn` (none free in
+/// time), `share` (its client ran half of them while others waited).
+static LOOKUP_BUSY: std::sync::LazyLock<IntCounterVec> = std::sync::LazyLock::new(|| {
+    IntCounterVec::new(
+        Opts::new(
+            "pinakes_lookup_busy_total",
+            "Batch lookups answered 503 for want of a plain-read turn, by why: turn (none of limits.search_plain_reads free in time), share (its client ran half of them while others waited)",
+        ),
+        &["reason"],
+    )
+    .expect("static metric")
+});
+pub fn lookup_busy(reason: &'static str) {
+    LOOKUP_BUSY.with_label_values(&[reason]).inc();
+}
+/// The lookup 503s counted for `reason` so far.
+#[cfg(any(test, feature = "test-util"))]
+pub fn lookup_busy_count(reason: &'static str) -> u64 {
+    LOOKUP_BUSY.with_label_values(&[reason]).get()
 }
 /// Search pages read from a prefix of the best ranked resources (`api::rank_prefix`), per prefix
 /// read, by whether it held the page (`held`) or a larger prefix or the whole read followed

@@ -105,7 +105,8 @@ impl Credential {
         }
     }
     /// A request's options with this credential: a token as a header, a key in the query on
-    /// the wire alone. The answers are cached by the URL alone: a new credential keeps them.
+    /// the wire alone. The answers are cached by the URL, the credential's tag and, for a key, its
+    /// parameter's name: a new credential keeps them, a read without one never shares them.
     pub fn options(&self) -> FetchOptions {
         let mut options = FetchOptions {
             accept: Some("application/json".into()),

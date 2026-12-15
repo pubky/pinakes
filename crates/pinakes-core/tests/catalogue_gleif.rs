@@ -29,23 +29,32 @@ fn fixture(name: &str) -> Vec<u8> {
     ))
     .unwrap()
 }
-/// A ZIP archive of one deflated file, as GLEIF writes its files (no sizes in the local
-/// header).
+/// A ZIP64 archive of one deflated file, as GLEIF writes its files: the CRC-32 in the local
+/// header, both sizes `0xFFFFFFFF` there and in its ZIP64 field, the central directory after the
+/// data.
 fn zipped(name: &str, data: &[u8]) -> Vec<u8> {
+    let mut crc = flate2::Crc::new();
+    crc.update(data);
+    let mut e = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::fast());
+    e.write_all(data).unwrap();
+    let compressed = e.finish().unwrap();
     let mut out = vec![];
     out.extend(0x0403_4b50u32.to_le_bytes());
     out.extend(45u16.to_le_bytes());
+    out.extend(2u16.to_le_bytes());
     out.extend(8u16.to_le_bytes());
-    out.extend(8u16.to_le_bytes());
-    out.extend([0u8; 8]);
+    out.extend([0u8; 4]);
+    out.extend(crc.sum().to_le_bytes());
     out.extend([0xFFu8; 8]);
     out.extend((name.len() as u16).to_le_bytes());
-    out.extend(0u16.to_le_bytes());
+    out.extend(20u16.to_le_bytes());
     out.extend(name.as_bytes());
-    let mut e = flate2::write::DeflateEncoder::new(vec![], flate2::Compression::fast());
-    e.write_all(data).unwrap();
-    out.extend(e.finish().unwrap());
-    out.extend(b"PK\x07\x08");
+    out.extend(1u16.to_le_bytes());
+    out.extend(16u16.to_le_bytes());
+    out.extend((data.len() as u64).to_le_bytes());
+    out.extend((compressed.len() as u64).to_le_bytes());
+    out.extend(compressed);
+    out.extend(b"PK\x01\x02");
     out
 }
 fn context(pool: &PgPool, dir: &Path) -> Context {
@@ -377,20 +386,30 @@ async fn gleif_reads_the_official_publication(pool: PgPool) {
         .unwrap();
     assert_eq!((written.inserted, written.removed), (1, 1), "{written:?}");
 
-    // The next copy's files are broken: refused, nothing written or removed.
+    // The next copy's files are broken, cut off (a whole stream that ends early, or one whose
+    // data ends before its stated size) or damaged (another CRC-32): refused, nothing written or
+    // removed.
     let before = versions(&pool).await;
     files.put("/publishes", publishes(&base, "2026-12-03 16:00:00", "c"));
-    files.put(
-        "/files/c-lei2-last-day.csv.zip",
-        b"PK\x03\x04 broken".to_vec(),
-    );
     files.put(
         "/files/c-rr-last-day.csv.zip",
         zipped("c-rr.csv", &fixture("rr-delta.csv")),
     );
-    let failed = run::run_once(importer.clone(), &ctx, Run::Update, |_| {}).await;
-    assert!(failed.is_err());
-    assert_eq!(versions(&pool).await, before);
+    let whole = zipped("c-lei2.csv", &fixture("lei2-delta.csv"));
+    // Complete, but not the file the archive states (its CRC-32).
+    let mut damaged = whole.clone();
+    damaged[14] ^= 1;
+    for body in [
+        b"PK\x03\x04 broken".to_vec(),
+        whole[..whole.len() * 2 / 3].to_vec(),
+        whole[..whole.len() - b"PK\x01\x02".len() - 1].to_vec(),
+        damaged,
+    ] {
+        files.put("/files/c-lei2-last-day.csv.zip", body);
+        let failed = run::run_once(importer.clone(), &ctx, Run::Update, |_| {}).await;
+        assert!(failed.is_err());
+        assert_eq!(versions(&pool).await, before);
+    }
 
     // A copy that names a file on another host: not read.
     files.put(

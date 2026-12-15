@@ -76,11 +76,13 @@ pub async fn list(
         )
     })
 }
-#[utoipa::path(post,path="/v1/occurrences/lookup",operation_id="lookup_occurrences",tag="Events",request_body=OccurrenceLookup,responses((status=200,body=OccurrencePage,description="A page of calendar instances"),(status=400,description="1–500 valid IDs, a valid window, limit or cursor")),description="The calendar instances of several feeds in one time-ordered page: by start, then feed, UID and recurrence ID. Each card's `id` is its feed. The window and limits are those of `GET /v1/resources/{id}/occurrences`; unknown IDs add nothing.")]
+#[utoipa::path(post,path="/v1/occurrences/lookup",operation_id="lookup_occurrences",tag="Events",request_body=OccurrenceLookup,responses((status=200,body=OccurrencePage,description="A page of calendar instances"),(status=400,description="1–500 valid IDs, a valid window, limit or cursor"),(status=429,description="Over the per-client budget: a lookup costs one unit for each started 50 entries"),(status=503,description="No turn of `limits.search_plain_reads` within `limits.search_heavy_wait_ms`, or its client runs half of them while others wait",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))),description="The calendar instances of several feeds in one time-ordered page: by start, then feed, UID and recurrence ID. Each card's `id` is its feed. The window and limits are those of `GET /v1/resources/{id}/occurrences`; unknown IDs add nothing.")]
 pub async fn lookup(
     axum::extract::State(state): axum::extract::State<AppState>,
+    client: Option<axum::Extension<super::ClientAddr>>,
     axum::Json(body): axum::Json<OccurrenceLookup>,
-) -> Result<axum::Json<OccurrencePage>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
     let ids = lookup_ids(body.resource_ids, body.uris)?;
     let time = |t: Option<String>| {
         t.map(|t| chrono::DateTime::parse_from_rfc3339(&t).map(|t| t.to_utc()))
@@ -93,11 +95,17 @@ pub async fn lookup(
         limit: body.limit,
         cursor: body.cursor,
     };
+    // Its reads run under the lookup's turn (held to the end: a binding, not `_`).
+    let _turn = match super::lookup_turn(&state, client.map(|c| c.0 .0), ids.len()).await {
+        Ok(turn) => turn,
+        Err(answer) => return Ok(*answer),
+    };
     let page = page(&state, &ids, None, query).await?;
     Ok(axum::Json(page.unwrap_or(OccurrencePage {
         items: vec![],
         cursor: None,
-    })))
+    }))
+    .into_response())
 }
 /// One page of the occurrences of `ids` (aliases read as their roots), ordered by start, feed,
 /// UID and recurrence ID; `None` when no ID names a resource. `scope` binds the cursor; without

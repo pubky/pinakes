@@ -769,12 +769,14 @@ async fn the_credential_never_leaves_the_request(pool: PgPool) {
             for url in api.seen() {
                 assert!(!url.contains(credential), "{url}");
             }
-            // The cache holds the answer under the URL alone.
+            // The cache holds the answer under the URL, the tag and, for a key, the key's
+            // parameter name (never its value: any value finds it).
             if answer == Answer::Recorded {
                 let options = FetchOptions {
                     accept: Some("application/json".into()),
                     sensitive: true,
                     cache_tag: Some("tmdb".into()),
+                    query_secret: (credential == KEY).then(|| ("api_key", "other".into())),
                     ..Default::default()
                 };
                 let url = "https://api.themoviedb.org/3/find/tt0816692?external_source=imdb_id";

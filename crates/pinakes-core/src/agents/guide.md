@@ -258,7 +258,9 @@ Add it to a client as a remote (HTTP) MCP server at `{{BASE}}/mcp`.
 - **Per-IP budget**: 120 requests a minute over every public route by default
   (`limits.requests_per_minute` in `GET {{BASE}}/v1/info`). A `reach` or `boost` search costs 6, a
   `related` search 6, each facet asked 2, and a `sort=trending` page 1 per started week of its
-  window (`window=90d`: 13); a search with several pays them all. Over budget is a 429 with
+  window (`window=90d`: 13); a search with several pays them all. A batch lookup
+  (`POST /v1/resources/lookup`, `/v1/changes/lookup`, `/v1/occurrences/lookup`) costs 1 per
+  started 50 entries (500: 10). Over budget is a 429 with
   `Retry-After: 60`. An MCP message costs one, and a tool
   call costs what its REST call costs on top; the `social` tool costs one per 100 URIs it asks.
 - **Pages**: `limit` 1–500, default 50. Follow `cursor`; a full page does not mean there is no
@@ -284,7 +286,7 @@ Errors are `{"error": "…"}` with the status:
 | 413 | Body over 2 MB | Send less |
 | 429 | Over the per-IP budget | Wait the `Retry-After` seconds. Ask fewer, larger questions: one search with `facet`, or `POST /v1/resources/lookup` for up to 500 links at once |
 | 502 | Nexus did not answer a `reach` search in time | Retry once, or drop `reach` |
-| 503 | The instance has read all the new links it takes this hour (`POST /v1/resolve`); or its searches of one kind are all running (a text search, one with `facet`, `sort=trending` or `related`, or a filtered one Postgres reads whole); or a search's read ran past its time (`search ran past its time`) | Wait the `Retry-After` seconds (1 for a search) and ask again; links it knows still read, and a search without `facet`, `sort=trending` or `related` still answers. A search that ran past its time likely does again: narrow the search first (a filter, or a tighter one) |
+| 503 | The instance has read all the new links it takes this hour (`POST /v1/resolve`); or its searches of one kind are all running (a text search, one with `facet`, `sort=trending` or `related`, or a filtered one Postgres reads whole, or a batch lookup); or a search's read ran past its time (`search ran past its time`) | Wait the `Retry-After` seconds (1 for a search) and ask again; links it knows still read, and a search without `facet`, `sort=trending` or `related` still answers. A search that ran past its time likely does again: narrow the search first (a filter, or a tighter one) |
 | 504 | The request took longer than the instance's timeout (30 s by default) | Retry once with a narrower question |
 | 500 | Internal | Retry once |
 
