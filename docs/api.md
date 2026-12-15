@@ -173,6 +173,10 @@ A catalogue card nobody referenced is answered by either list, as `by-uri` and
 `also_on` and `maybe_same`; one request answers at most 8 of them, and the entries past those
 are skipped. The answer lists the cards in request order. Duplicates are kept and unknown entries are skipped. Sending both lists, or neither, is a 400.
 
+A lookup costs one unit of the [rate budget](#rate-budget) for each started 50 entries, and moves
+the due resources of only its first 50 entries to the front of the refresh queue. With the
+instance busy it answers 503 with `Retry-After: 1`; so do the change and occurrence lookups.
+
 ### Info
 
 `GET /v1/info` tells a client what it needs to know about the instance:
@@ -3557,6 +3561,7 @@ entry that is not one of them; an IPv6 address counts by its /64
 | A search with `facet` | `limits.facet_cost` (2) for each facet asked |
 | A search with `sort=trending` | `limits.trending_cost` (1) for each started week of its window (90 days: 13) |
 | A search with several of these | All of them together |
+| A batch lookup (`POST /v1/resources/lookup`, `/v1/changes/lookup`, `/v1/occurrences/lookup`) | 1 for each started 50 entries (500: 10) |
 | Any other request | 1 |
 
 The reach and boost costs are charged before any Nexus call, because each reads a set from Nexus.
@@ -3564,6 +3569,9 @@ A map clusters count takes its turn before its reach read: one answered 503 for 
 read nothing from Nexus and costs one unit.
 A search or map count that costs more than the whole budget (an operator's high costs over a low
 `api.requests_per_minute`) always answers 429.
+A batch lookup reads under a turn of `limits.search_plain_reads`, shared with the searches
+Postgres reads whole; with none within `limits.search_heavy_wait_ms` (or its client running half
+of them while others wait) it answers 503 with `Retry-After: 1`, read nothing and costs one unit.
 Over budget, the answer is 429 with `Retry-After: 60`.
 
 Facet, trending and related searches also share `limits.search_heavy_searches` (4) turns for the

@@ -3169,6 +3169,49 @@ async fn take_turn(
     let deadline = *until.get_or_insert_with(|| tokio::time::Instant::now() + wait);
     turns.take(client, deadline).await
 }
+/// The entries of a batch lookup (`POST /v1/resources/lookup`, `/v1/changes/lookup`,
+/// `/v1/occurrences/lookup`) that cost one unit of the per-client budget ([`lookup_cost`]).
+pub const LOOKUP_ENTRIES_PER_UNIT: usize = 50;
+/// The first entries of a resource lookup whose overdue resources move to the front of the
+/// refresh queue; the entries past them keep their place.
+pub const LOOKUP_EXPEDITED: usize = 50;
+/// The budget units of a batch lookup of `entries`: one for each started
+/// [`LOOKUP_ENTRIES_PER_UNIT`] (a 500-entry lookup costs 10).
+pub(crate) fn lookup_cost(entries: usize) -> usize {
+    entries.div_ceil(LOOKUP_ENTRIES_PER_UNIT).max(1)
+}
+/// A batch lookup's turn, held while it reads: one of `limits.search_plain_reads`, the turns of
+/// the searches Postgres reads whole, so lookups and those searches together never hold the whole
+/// API pool; waited for at most `limits.search_heavy_wait_ms`, one client address taking at most
+/// half of them while others wait. With it, the units of [`lookup_cost`] past the one the budget
+/// layer took are charged to `client`. No turn in time: 503 with `Retry-After: 1`, nothing more
+/// charged; over the budget: 429.
+pub(crate) async fn lookup_turn(
+    state: &AppState,
+    client: Option<std::net::IpAddr>,
+    entries: usize,
+) -> Result<crate::search_index::Turn, Response> {
+    let deadline =
+        tokio::time::Instant::now() + Duration::from_millis(state.config.search.heavy_wait_ms);
+    let turn = state
+        .plain_reads
+        .take(client, deadline)
+        .await
+        .map_err(|reason| {
+            crate::telemetry::lookup_busy(reason);
+            busy_search(LOOKUP_BUSY)
+        })?;
+    let rest = lookup_cost(entries) - 1;
+    if let Some(client) = client.filter(|_| rest > 0) {
+        state
+            .charge(client, rest)
+            .await
+            .map_err(IntoResponse::into_response)?;
+    }
+    Ok(turn)
+}
+/// The message of a batch lookup's 503 for want of a turn.
+const LOOKUP_BUSY: &str = "lookup is busy, try again shortly";
 /// The 503 of a search with no free turn (a heavy search's, a plain read's): asked again a second
 /// later, one is likely free. It read nothing ([`not_run`]).
 fn search_busy() -> Response {
@@ -6465,11 +6508,12 @@ fn static_root_id(uri: &str) -> Option<String> {
     let alias = crate::alias::root(uri)?;
     model::identity(&alias.root).ok().map(|(id, _, _)| id)
 }
-#[utoipa::path(post,tag="Previews",path="/v1/resources/lookup",operation_id="lookup_resources",request_body=LookupRequest,responses((status=200,body=Vec<Card>,description="The known cards, in request order"),(status=400,description="Exactly one list of 1–500 IDs or URIs")))]
+#[utoipa::path(post,tag="Previews",path="/v1/resources/lookup",operation_id="lookup_resources",request_body=LookupRequest,responses((status=200,body=Vec<Card>,description="The known cards, in request order"),(status=400,description="Exactly one list of 1–500 IDs or URIs"),(status=429,description="Over the per-client budget: a lookup costs one unit for each started 50 entries"),(status=503,description="No turn of `limits.search_plain_reads` within `limits.search_heavy_wait_ms`, or its client runs half of them while others wait",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))))]
 pub async fn lookup(
     State(state): State<AppState>,
+    client: Option<axum::Extension<ClientAddr>>,
     Json(body): Json<LookupRequest>,
-) -> Result<Json<Vec<Card>>, ApiError> {
+) -> Result<Response, ApiError> {
     // The count first: no entry is checked or normalised for a request over the cap.
     let entries = match (&body.ids, &body.uris) {
         (Some(ids), None) => ids.len(),
@@ -6479,16 +6523,16 @@ pub async fn lookup(
     if !(1..=500).contains(&entries) {
         return Err(ApiError::bad("lookup requires 1–500 entries"));
     }
-    let ids = match (body.ids, body.uris) {
+    let (mut ids, uris) = match (body.ids, body.uris) {
         (Some(ids), _) => {
             if ids.iter().any(|s| !model::valid_id(s)) {
                 return Err(ApiError::bad("invalid resource ID"));
             }
-            ids
+            (ids, None)
         }
         (None, uris) => {
             let uris = uris.unwrap_or_default();
-            let mut ids = uris
+            let ids = uris
                 .iter()
                 .map(|s| {
                     model::identity(s)
@@ -6496,20 +6540,29 @@ pub async fn lookup(
                         .map_err(|e| ApiError::bad(e.to_string()))
                 })
                 .collect::<Result<Vec<_>, _>>()?;
-            // A spelling held neither as a card nor as an alias reads as its static root.
-            let held: Vec<String> = sqlx::query_scalar("SELECT w.id FROM unnest($1::text[]) w(id) WHERE EXISTS(SELECT 1 FROM resource r WHERE r.id=w.id) OR EXISTS(SELECT 1 FROM resource_alias a WHERE a.alias_id=w.id)").bind(&ids).fetch_all(&state.pool).await?;
-            let held: std::collections::HashSet<String> = held.into_iter().collect();
-            for (id, uri) in ids.iter_mut().zip(&uris) {
-                if !held.contains(id) {
-                    if let Some(root) = static_root_id(uri) {
-                        *id = root;
-                    }
-                }
-            }
-            ids
+            (ids, Some(uris))
         }
     };
-    let roots: Vec<String> = sqlx::query_scalar("SELECT coalesce(a.root_id,w.id) FROM unnest($1::text[]) w(id) LEFT JOIN resource_alias a ON a.alias_id=w.id").bind(&ids).fetch_all(&state.pool).await?;
+    // Every read below runs under the lookup's turn (held to the end: a binding, not `_`).
+    let _turn = match lookup_turn(&state, client.map(|c| c.0 .0), entries).await {
+        Ok(turn) => turn,
+        Err(answer) => return Ok(answer),
+    };
+    if let Some(uris) = uris {
+        // A spelling held neither as a card nor as an alias reads as its static root.
+        let held: Vec<String> = sqlx::query_scalar("SELECT w.id FROM unnest($1::text[]) w(id) WHERE EXISTS(SELECT 1 FROM resource r WHERE r.id=w.id) OR EXISTS(SELECT 1 FROM resource_alias a WHERE a.alias_id=w.id)").bind(&ids).fetch_all(&state.pool).await?;
+        let held: std::collections::HashSet<String> = held.into_iter().collect();
+        for (id, uri) in ids.iter_mut().zip(&uris) {
+            if !held.contains(id) {
+                if let Some(root) = static_root_id(uri) {
+                    *id = root;
+                }
+            }
+        }
+    }
+    // Only the first entries move up the refresh queue, so one lookup can't put 500 in front.
+    let expedited = &ids[..ids.len().min(LOOKUP_EXPEDITED)];
+    let roots: Vec<String> = sqlx::query_scalar("SELECT coalesce(a.root_id,w.id) FROM unnest($1::text[]) w(id) LEFT JOIN resource_alias a ON a.alias_id=w.id").bind(expedited).fetch_all(&state.pool).await?;
     store::expedite(&state.pool, &roots).await?;
     state.wake.notify_waiters();
     let rows:Vec<(i64,Value)>=sqlx::query_as(&[
@@ -6569,7 +6622,7 @@ pub async fn lookup(
     cards.sort_by_key(|(n, _)| *n);
     let mut cards: Vec<Card> = cards.into_iter().map(|(_, card)| card).collect();
     shown(cards.iter_mut(), &state.config);
-    Ok(Json(cards))
+    Ok(Json(cards).into_response())
 }
 #[utoipa::path(post,tag="Previews",path="/v1/resolve",request_body=ResolveRequest,responses((status=200,body=ResourceDetail,description="The card"),(status=202,body=ResourceDetail,description="Queued; poll resource by ID",headers(("Retry-After"=u64,description="Seconds until the next attempt, when it is put off (a missing answer waiting for the fetch that confirms it); absent while the job is queued or running"))),(status=400,description="Unsupported URI, disabled resolver, or a link that carries a credential"),(status=429,description="Preview rate limit"),(status=503,description="The instance's new previews for this hour are taken; nothing was stored",headers(("Retry-After"=u64,description="Seconds until a new preview can be taken")))))]
 pub async fn resolve(

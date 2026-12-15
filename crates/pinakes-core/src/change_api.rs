@@ -129,11 +129,13 @@ pub fn capped_since(
             .unwrap_or(cursor_at),
     )
 }
-#[utoipa::path(post,tag="Changes",path="/v1/changes/lookup",operation_id="lookup_changes",request_body=ChangeLookup,responses((status=200,body=ChangePage,description="A page of changes"),(status=400,description="Invalid IDs or since"),(status=410,description="Cursor expired")))]
+#[utoipa::path(post,tag="Changes",path="/v1/changes/lookup",operation_id="lookup_changes",request_body=ChangeLookup,responses((status=200,body=ChangePage,description="A page of changes"),(status=400,description="Invalid IDs or since"),(status=410,description="Cursor expired"),(status=429,description="Over the per-client budget: a lookup costs one unit for each started 50 entries"),(status=503,description="No turn of `limits.search_plain_reads` within `limits.search_heavy_wait_ms`, or its client runs half of them while others wait",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))))]
 pub async fn lookup(
     State(state): State<AppState>,
+    client: Option<axum::Extension<crate::api::ClientAddr>>,
     Json(body): Json<ChangeLookup>,
-) -> Result<Json<ChangePage>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
     // No `since`: everything retained (the journal keeps `limits.change_retention_days`).
     let since = match &body.since {
         None => None,
@@ -154,6 +156,11 @@ pub async fn lookup(
         None => chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
     };
     let ids = crate::api::lookup_ids(body.resource_ids, body.uris)?;
+    // Its reads run under the lookup's turn (held to the end: a binding, not `_`).
+    let _turn = match crate::api::lookup_turn(&state, client.map(|c| c.0 .0), ids.len()).await {
+        Ok(turn) => turn,
+        Err(answer) => return Ok(answer),
+    };
     // A relative `since` is the window start of the first page. A later page continues after
     // its cursor, a line at or past that start, so cap the window at the cursor line's time:
     // re-resolving `now` would otherwise skip lines from the minutes between the pages.
@@ -167,5 +174,7 @@ pub async fn lookup(
             since = capped_since(since, at);
         }
     }
-    query(&state, body.cursor, body.limit, ids, since).await
+    Ok(query(&state, body.cursor, body.limit, ids, since)
+        .await?
+        .into_response())
 }
