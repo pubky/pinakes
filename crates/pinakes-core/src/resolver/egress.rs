@@ -1151,6 +1151,12 @@ impl Egress {
         if options.keep_redirect {
             key.push_str("|redirect");
         }
+        // A request with a credential in its query is another request than the same URL asked
+        // without one: an anonymous read's answer (a 401) never answers it. By the parameter's
+        // name, never its value.
+        if let Some((name, _)) = &options.query_secret {
+            key.push_str(&format!("|query-secret:{name}"));
+        }
         Ok(key)
     }
     /// Put an answer in the discovery cache as the answer to `uri` (when it holds none): a batched
@@ -4096,7 +4102,8 @@ mod tests {
     }
     /// A credential in the query (`query_secret`) is the wire's alone: the transport is handed
     /// the URL without it (and the credential, to add), the answer's URL and the cache's key hold
-    /// none, a plain request may not carry one, and its Debug hides it.
+    /// none, a plain request may not carry one, and its Debug hides it. The same URL asked without
+    /// the credential is cached apart: its answer (a 401) never answers the request with it.
     #[tokio::test]
     async fn a_query_credential_is_on_the_wire_alone() {
         #[derive(Default)]
@@ -4147,9 +4154,19 @@ mod tests {
             .unwrap()
             .contains("SECRETKEY"));
         assert!(!format!("{options:?}").contains("SECRETKEY"));
-        // Cached by the URL alone: asked once.
+        // Cached by the URL and the credential's name: asked once.
         egress.discover(url, &options, 60).await.unwrap();
         assert_eq!(transport.0.lock().unwrap().len(), 1);
+        // The same URL without the credential is another entry, both ways.
+        let anonymous = FetchOptions::default();
+        assert_ne!(
+            Egress::discovery_key(url, &anonymous).unwrap(),
+            Egress::discovery_key(url, &options).unwrap()
+        );
+        egress.discover(url, &anonymous, 60).await.unwrap();
+        assert_eq!(transport.0.lock().unwrap().len(), 2);
+        egress.discover(url, &options, 60).await.unwrap();
+        assert_eq!(transport.0.lock().unwrap().len(), 2);
         let plain = FetchOptions {
             sensitive: false,
             ..options
