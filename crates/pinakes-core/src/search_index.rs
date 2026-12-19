@@ -3211,7 +3211,12 @@ fn ranked(
                     Some(0) => f(&fame).unwrap_or(0.0) - 1.0,
                     _ => active(),
                 },
-                TextOrder::Recent => i(&newest).unwrap_or(0) as f64,
+                // A catalogue card nobody referenced: after every referenced unit, the best known
+                // first, as without text.
+                TextOrder::Recent => match referenced.as_ref().and_then(|c| c.first(doc)) {
+                    Some(0) => f(&fame).unwrap_or(0.0) - 2.0,
+                    _ => i(&newest).unwrap_or(0) as f64,
+                },
                 TextOrder::Start => -(i(&start).unwrap_or(i64::MAX) as f64),
                 TextOrder::Distance(lat0, lon0) => match (f(&lat), f(&lon)) {
                     (Some(lat), Some(lon)) => -haversine_m(lat0, lon0, lat, lon),

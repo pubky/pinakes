@@ -95,7 +95,7 @@ async fn a_page_read_past_the_statement_timeout_answers_503(pool: PgPool) {
 }
 
 /// With every plain-read turn taken, a burst of filtered searches that list no catalogue card
-/// (a category, `sort=recent`) each waits
+/// (a category, `referenced=true`, `sort=trending`) each waits
 /// `limits.search_heavy_wait_ms` and answers 503 with `Retry-After: 1` (counted as `turn`), while
 /// a page with catalogue cards (read under a text turn) still answers; a freed turn serves the
 /// filtered searches again.
@@ -130,9 +130,9 @@ async fn a_burst_over_the_plain_reads_answers_503_while_card_reads_answer(pool: 
     let filtered = [
         "/v1/search?category=shop",
         "/v1/search?category=food&tags=plain",
-        "/v1/search?sort=recent&host=plain.example",
-        "/v1/search?sort=recent&type=WebPage",
-        "/v1/search?sort=recent&tags=plain",
+        "/v1/search?sort=recent&referenced=true&host=plain.example",
+        "/v1/search?sort=trending&type=WebPage",
+        "/v1/search?sort=recent&referenced=true&tags=plain",
     ];
     let burst =
         futures_util::future::join_all(filtered.iter().map(|path| status_of(&app, path))).await;

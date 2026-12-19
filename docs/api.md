@@ -1365,7 +1365,7 @@ A catalogue card nobody referenced is a search row like any other, of a catalogu
     item that holds the ISRC;
 - never listed with `referenced=true`, a social filter (`author`, `reach`, `related`,
   `in_collection`), `key`, `venue`, `category`, `remote`, `ingredient`, `from` or `to`, nor with
-  `sort=recent`, `start` or `trending`, which rank by references or starts it has none of;
+  `sort=start` or `trending`, which rank by references in a window or starts it has none of;
 - without text, the best known first (by its source's fame) after every referenced unit, at most
   `limits.search_text_candidates` per search (by distance with `sort=distance`). With `near`,
   `bbox` or `tags`, those of the twice `limits.search_text_candidates` best known cards that pass
@@ -1424,7 +1424,7 @@ lookup by that key named.
 | --- | --- |
 | `relevance` | How well `q` matches (below). The default when `q` is set, except with `related`, which ranks its own rows. Needs `q`. |
 | `activity` | The activity score (below). The default without `q`. |
-| `recent` | The newest reference first |
+| `recent` | The newest reference first; unreferenced catalogue cards follow by fame |
 | `distance` | Nearest first; needs `near` |
 | `start` | Earliest start first; units without a start are left out |
 | `trending` | The references made inside `window`; only links referenced in it count. With `collapse=group`, one song across services is one row, ranked by the references all its links got in the window. |
@@ -1460,8 +1460,8 @@ most active, the newest reference, the earliest start, the nearest), and the pag
 without `q`. With `sort=trending` it keeps the 10,000 matches (20 times
 `limits.search_text_candidates`, at most 10,000) referenced last among those referenced inside `window`, and
 Postgres ranks them by their references inside the window: a match whose last reference in the
-window is older than those 10,000 is not listed. By activity, a catalogue card comes after every
-referenced unit, the best known first.
+window is older than those 10,000 is not listed. By activity or newest reference, a catalogue card
+comes after every referenced unit, the best known first.
 
 In Postgres alone (with a social filter, `key`, `remote` or `ingredient`), relevance ranks the
 name first, then the tags, then the description, and only then by activity:
@@ -3592,7 +3592,7 @@ one, could not fill the page. A page stands when its last row outranks every res
 it is the page the whole read gives.
 
 Outside a text-search turn (no text the text index serves, and the catalogues off or a filter that
-lists no catalogue card: `category`, `sort=recent`, `venue`, a time, a social filter), these pages
+lists no catalogue card: `category`, `sort=start`, `sort=trending`, `venue`, a time, a social filter), these pages
 take a plain-read turn first:
 - a filtered page below the gate, or one whose best ranked resources did not hold the page;
 - a filtered page's larger set of them, before it reads them;
