@@ -1376,10 +1376,14 @@ A catalogue card nobody referenced is a search row like any other, of a catalogu
   cards, those read first); with `near` or `bbox` also the best known of the twice
   `limits.search_text_candidates` cards nearest to the circle's centre (or to each box's centre)
   inside it; and with `type`, `host` or `exclude_type` also the best known of each type (or host)
-  let in that are inside it. With `exclude_type`, or when the types asked, each with its
-  subtypes, times the catalogues that are on are more than 64, a catalogue none of whose cards'
-  types the filter lets in is not read at all (`exclude_type=Thing` lists no card), and the others are read by the types let
-  in; a few `type` values are read type by type in every catalogue that is on. With `type` or `exclude_type`, each catalogue's
+  let in that are inside it. With `exclude_type` without `type` (and without `near`, `bbox`,
+  `tags` or one-character `q`), a catalogue none of whose cards' types the filter lets in is not
+  read at all (`exclude_type=Thing` lists no card), and the remaining catalogues are first read
+  with one fame-ordered branch each (`AND NOT c.type = ANY(...)`), falling back to per-type
+  branches only when fewer than `limits.search_text_candidates` cards match. When `type` is set
+  and the types asked, each with its subtypes, times the catalogues that are on are more than 64
+  (or together with `exclude_type`), the catalogues are read by the types let in; a few `type`
+  values are read type by type in every catalogue that is on. With `type` or `exclude_type`, each catalogue's
   best known of each type let in (a host is checked on them); with `host` alone, each
   catalogue's best known of each host. A read whose index does not serve every filter looks at
   no more than 20 times `limits.search_text_candidates` cards in all (at least twice it per
@@ -1502,7 +1506,12 @@ Concurrent updates show between pages; a search is not a frozen snapshot.
 ### Facets
 
 `facet` adds `facets` to the answer: counts over the whole filtered set (with `q`, over the text
-search's candidates; of catalogue cards, over the ones the search lists), each row once as the
+search's candidates; of catalogue cards, over the ones the search lists, except that for `facet=type`
+on a catalogue-capable search with empty `q` and no intra-catalogue filter — `tags`, `near`, `bbox`,
+`host`, `closed=true`, or the filters that exclude catalogue cards — `facets.type` counts all
+matching cards stored in the enabled catalogues together with referenced links without
+double-counting referenced catalogue cards, while cross-catalogue key overlaps beyond the top
+`limits.search_text_candidates` window are not deduplicated across catalogues), each row once as the
 page lists it (a card whose link a listed resource has counts as that resource). The counts are the same
 on every page, whatever `limit`, `cursor` or `sort`; `collapse` changes the rows, not the counts.
 `tags` counts people's tags and catalogue labels together (on a card built from a catalogue card,
