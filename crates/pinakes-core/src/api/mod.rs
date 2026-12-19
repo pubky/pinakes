@@ -2006,7 +2006,7 @@ fn push_tags_or_labels(
 }
 /// Whether a search may list catalogue cards nobody referenced: not with `referenced=true`, a
 /// social filter, an identifier, a venue, a category, a time, a job posting's or a recipe's facts,
-/// nor ranked by references or a start (`recent`, `trending`, `start`), which such a card has
+/// nor ranked by references in a window or a start (`trending`, `start`), which such a card has
 /// none of.
 fn catalogue_cards_allowed(q: &SearchQuery, sort: Option<&str>) -> bool {
     q.referenced != Some(true)
@@ -2021,7 +2021,7 @@ fn catalogue_cards_allowed(q: &SearchQuery, sort: Option<&str>) -> bool {
         && q.ingredient.is_none()
         && q.from.is_none()
         && q.to.is_none()
-        && !matches!(sort, Some("recent" | "trending" | "start"))
+        && !matches!(sort, Some("trending" | "start"))
 }
 /// A catalogue card as a search unit: its card, its unit ID (the resource ID of its link), its
 /// type path, its host, and (from the text index) its relevance and whether its words matched.
@@ -3624,7 +3624,8 @@ fn related_because(sql: &mut QueryBuilder<'_, Postgres>, item: &str, n: &str, au
 /// 14: `site` and the host facet's `site` name the source, else the page, else the bare host.
 /// 15: a site name in its own letter case that spells its host (`Crypto.com`) is a name again.
 /// 16: a MusicBrainz catalogue card's `labels` (its genres there) carry their credit.
-pub const SEARCH_SHAPE: u32 = 16;
+/// 17: `sort=recent` lists unreferenced catalogue cards after referenced units.
+pub const SEARCH_SHAPE: u32 = 17;
 /// The most taggers a related row's `because` names.
 pub const BECAUSE_TAGGERS: usize = 3;
 
@@ -4054,7 +4055,7 @@ async fn search_in_turn(
     let text_route = text_route(&q, &related, &key);
     // Catalogue cards nobody referenced, of the catalogues that are on: listed unless the search
     // asks for what only referenced links have (a social filter, an identifier, a venue, a
-    // category, a time, a job posting's or a recipe's facts, references in time).
+    // category, a time, a job posting's or a recipe's facts, references in a window, or a start).
     let catalogues: Vec<String> = state
         .config
         .catalogues
@@ -4834,7 +4835,11 @@ fn push_ranked_rows(
     } else if page.sort == Some("start") {
         sql.push("-extract(epoch FROM r.start_at)::double precision");
     } else if page.sort == Some("recent") {
-        sql.push("coalesce(extract(epoch FROM s.newest_at),0)::double precision");
+        if page.with_cards {
+            sql.push("CASE WHEN r.fame IS NOT NULL THEN r.fame::double precision-2.0 ELSE coalesce(extract(epoch FROM s.newest_at),0)::double precision END");
+        } else {
+            sql.push("coalesce(extract(epoch FROM s.newest_at),0)::double precision");
+        }
     } else {
         push_activity_rank(sql, page);
     }

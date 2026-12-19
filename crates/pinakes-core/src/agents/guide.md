@@ -176,7 +176,7 @@ original edition (not a deluxe, anniversary or remastered one).
 member with the most references standing for it.
 
 **What is popular.** `sort=trending&window=7d` ranks by references made in the window;
-`sort=recent` by the newest reference; the default `activity` by taggers and references with a
+`sort=recent` by the newest reference (with unreferenced catalogue cards after, by fame); the default `activity` by taggers and references with a
 30-day decay.
 
 **Best match first.** With `q`, the default is `sort=relevance`: a name match first (the exact

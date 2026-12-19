@@ -203,12 +203,18 @@ async fn catalogue_cards_are_found_by_text_label_type_and_place(pool: PgPool) {
         serde_json::json!({"label": "alps", "count": 2})
     );
     assert_eq!(facets["type"].as_array().unwrap().len(), 2);
-    // Searches about references never list a card nobody referenced.
+    // `sort=recent` with text includes unreferenced catalogue cards.
+    assert_eq!(
+        names(&common::get(&app, "/v1/search?q=matterhorn&sort=recent").await),
+        ["Matterhorn"]
+    );
+    // Searches about references or starts never list a card nobody referenced.
     for path in [
         "/v1/search?q=matterhorn&referenced=true",
         "/v1/search?tags=alps&referenced=true",
-        "/v1/search?q=matterhorn&sort=recent",
+        "/v1/search?q=matterhorn&sort=recent&referenced=true",
         "/v1/search?sort=trending",
+        "/v1/search?sort=start",
         &format!("/v1/search?q=matterhorn&author={}", author(1)),
     ] {
         assert!(items(&common::get(&app, path).await).is_empty(), "{path}");
@@ -2705,4 +2711,177 @@ async fn a_catalogue_switched_off_adds_nothing_to_the_labels_read(pool: PgPool) 
     let page = names(&common::get(&app, "/v1/search?tags=common-tag&limit=20").await);
     assert_eq!(page.len(), 20, "{page:?}");
     assert!(page.iter().all(|n| n.starts_with("On")), "{page:?}");
+}
+
+/// `sort=recent` lists referenced resources first (by `newest_at` descending) and unreferenced
+/// catalogue cards after them (by `fame` descending), both without text and with `q`, includes
+/// catalogue cards in `facet`, deduplicates across `collapse=group` and cursors across the
+/// boundary; `referenced=true`, `sort=trending` and `author=` keep excluding unreferenced cards.
+#[sqlx::test(migrations = "../../migrations")]
+async fn sort_recent_lists_referenced_by_newest_at_then_catalogue_cards_by_fame(pool: PgPool) {
+    import(
+        &pool,
+        Catalogue::Wikidata,
+        &[
+            card(1, "Mont Blanc", "Mountain", &["alps"], None, 0.95),
+            card(2, "Matterhorn", "Mountain", &["alps", "peak"], None, 0.9),
+            card(3, "Dufourspitze", "Mountain", &["alps"], None, 0.3),
+            card(4, "Eiger", "Mountain", &["alps"], None, 0.7),
+            card(5, "Peak Famous", "Mountain", &["alps"], None, 1.0),
+            card(6, "Peak Lesser", "Mountain", &["alps"], None, 0.2),
+        ],
+    )
+    .await;
+    // Reference Matterhorn (Item_2) so it is listed once in the referenced section, not duplicated
+    // as a catalogue card; give it many old tags (high activity, oldest newest_at) and give
+    // Newer Peak fewer, newer tags so `sort=recent` differs from `sort=activity`.
+    let newer = referenced(&pool, "https://example.org/newer", "Newer Peak", "alps", 1).await;
+    let older = referenced(
+        &pool,
+        "https://en.wikipedia.org/wiki/Item_2",
+        "Matterhorn",
+        "climbing",
+        50,
+    )
+    .await;
+    let unscored = referenced(
+        &pool,
+        "https://example.org/unscored",
+        "Unscored Peak",
+        "alps",
+        1,
+    )
+    .await;
+    sqlx::query("UPDATE resource_score SET newest_at=now()-interval '1 day' WHERE resource_id=$1")
+        .bind(&newer)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE resource_score SET newest_at=now()-interval '30 days' WHERE resource_id=$1",
+    )
+    .bind(&older)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("DELETE FROM resource_score WHERE resource_id=$1")
+        .bind(&unscored)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let app = app(&pool, Config::default());
+    // Without text: referenced first (newest_at desc, then unscored), then unreferenced cards (fame desc).
+    let expected = [
+        "Newer Peak",
+        "Matterhorn",
+        "Unscored Peak",
+        "Peak Famous",
+        "Mont Blanc",
+        "Eiger",
+        "Dufourspitze",
+        "Peak Lesser",
+    ];
+    let page = common::get(&app, "/v1/search?sort=recent&limit=10").await;
+    assert_eq!(names(&page), expected);
+    // Cursors across the referenced -> catalogue boundary produce the exact same order.
+    let mut paged = vec![];
+    let mut path = "/v1/search?sort=recent&limit=2".to_string();
+    loop {
+        let p = common::get(&app, &path).await;
+        paged.extend(names(&p));
+        match p["cursor"].as_str() {
+            Some(c) => {
+                let enc: String = url::form_urlencoded::byte_serialize(c.as_bytes()).collect();
+                path = format!("/v1/search?sort=recent&limit=2&cursor={enc}");
+            }
+            None => break,
+        }
+    }
+    assert_eq!(paged, expected);
+
+    // Facets include both referenced items and unreferenced catalogue cards.
+    let faceted = common::get(&app, "/v1/search?sort=recent&facet=type,tags,host&limit=5").await;
+    assert_eq!(names(&faceted), expected[..5]);
+    let type_counts: std::collections::HashMap<String, i64> = faceted["facets"]["type"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["type"].as_str().unwrap().to_owned(),
+                t["count"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(type_counts.get("WebPage").copied(), Some(3));
+    assert_eq!(type_counts.get("Mountain").copied(), Some(5));
+    let tag_counts: std::collections::HashMap<String, i64> = faceted["facets"]["tags"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["label"].as_str().unwrap().to_owned(),
+                t["count"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(tag_counts.get("alps").copied(), Some(7));
+    assert_eq!(tag_counts.get("climbing").copied(), Some(1));
+    let host_counts: std::collections::HashMap<String, i64> = faceted["facets"]["host"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| {
+            (
+                h["host"].as_str().unwrap().to_owned(),
+                h["count"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(host_counts.get("en.wikipedia.org").copied(), Some(6));
+    assert_eq!(host_counts.get("example.org").copied(), Some(2));
+
+    // `collapse=group` keeps the same 8 distinct units (no duplicate for Matterhorn).
+    assert_eq!(
+        names(&common::get(&app, "/v1/search?sort=recent&collapse=group&limit=10").await),
+        expected
+    );
+
+    // With text (`q=peak&sort=recent`): referenced items matching `peak` come before matching
+    // unreferenced catalogue cards, even when a catalogue card has fame 1.0 and a referenced item is
+    // unscored (`newest_at` NULL); a tight `text_candidates` cap keeps both referenced items and the
+    // highest-fame catalogue card via `TextOrder::Recent`.
+    let text_page = common::get(&app, "/v1/search?q=peak&sort=recent&limit=10").await;
+    assert_eq!(
+        names(&text_page),
+        ["Newer Peak", "Unscored Peak", "Peak Famous", "Peak Lesser"]
+    );
+    let mut capped_cfg = Config::default();
+    capped_cfg.search.text_candidates = 3;
+    let capped_app = self::app(&pool, capped_cfg);
+    let capped_page = common::get(&capped_app, "/v1/search?q=peak&sort=recent&limit=10").await;
+    assert_eq!(
+        names(&capped_page),
+        ["Newer Peak", "Unscored Peak", "Peak Famous"]
+    );
+
+    // Filters that require references still exclude unreferenced catalogue cards.
+    for path in [
+        "/v1/search?sort=recent&referenced=true&limit=10",
+        "/v1/search?q=peak&sort=recent&referenced=true&limit=10",
+        "/v1/search?sort=trending&limit=10",
+        &format!("/v1/search?sort=recent&author={}&limit=10", author(1)),
+    ] {
+        let res = common::get(&app, path).await;
+        let ids: Vec<String> = items(&res)
+            .iter()
+            .filter_map(|i| i["id"].as_str().map(str::to_owned))
+            .collect();
+        assert!(
+            !ids.contains(&unit(1)) && !ids.contains(&unit(5)) && !ids.contains(&unit(6)),
+            "{path}: {res}"
+        );
+    }
 }

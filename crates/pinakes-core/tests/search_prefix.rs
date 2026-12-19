@@ -319,6 +319,21 @@ async fn a_page_with_catalogue_cards_reads_the_prefix_and_is_the_whole_reads_pag
         "a card before a referenced unit"
     );
     assert!(read[2800..].iter().all(|id| !referenced.contains(id)));
+    // Same for `sort=recent`: prefix walk matches whole read across the referenced -> catalogue boundary.
+    let recent_path = "/v1/search?sort=recent&limit=500";
+    let before = counters();
+    let (recent_read, _) = walk(&app, recent_path).await;
+    assert!(counters().0 > before.0, "{recent_path}: no page held");
+    let (recent_whole, _) = walk(&app, &format!("{recent_path}&facet=type")).await;
+    same_rows(recent_path, &recent_read, &recent_whole);
+    assert!(recent_read.len() > 2800, "no card listed");
+    assert!(
+        recent_read[..2800].iter().all(|id| referenced.contains(id)),
+        "a card before a referenced unit in sort=recent"
+    );
+    assert!(recent_read[2800..]
+        .iter()
+        .all(|id| !referenced.contains(id)));
     // Filtered, with the cards listed (from `limits.search_prefix_filtered_from` on): the
     // referenced units' branch reads the prefixes, the cards their own branch; the same rows,
     // cards last.
@@ -326,6 +341,8 @@ async fn a_page_with_catalogue_cards_reads_the_prefix_and_is_the_whole_reads_pag
     for path in [
         "/v1/search?limit=500&host=prefix.example,en.wikipedia.org",
         "/v1/search?limit=500&type=WebPage,Mountain",
+        "/v1/search?sort=recent&limit=500&host=prefix.example,en.wikipedia.org",
+        "/v1/search?sort=recent&limit=500&type=WebPage,Mountain",
     ] {
         let before = counters();
         let (read, _) = walk(&app, path).await;
