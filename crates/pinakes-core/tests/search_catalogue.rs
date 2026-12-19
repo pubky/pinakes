@@ -2885,3 +2885,296 @@ async fn sort_recent_lists_referenced_by_newest_at_then_catalogue_cards_by_fame(
         );
     }
 }
+
+/// Unfiltered `q=""` `facet=type` returns full stored counts across all enabled catalogues (even
+/// types ranked below `limits.search_text_candidates`), merges referenced resources without
+/// double-counting referenced catalogue cards, respects `type`/`exclude_type`, and invalidates on
+/// catalogue writes.
+#[sqlx::test(migrations = "../../migrations")]
+async fn unfiltered_facet_type_counts_cover_all_stored_catalogue_types(pool: PgPool) {
+    use tower::ServiceExt;
+
+    store::ensure_state(&pool, Catalogue::Wikidata)
+        .await
+        .unwrap();
+    store::ensure_state(&pool, Catalogue::Musicbrainz)
+        .await
+        .unwrap();
+
+    let mut wd_cards: Vec<Card> = (1..=25)
+        .map(|n| {
+            card(
+                n,
+                &format!("Podcast {n}"),
+                "PodcastSeries",
+                &[],
+                None,
+                0.95 - (n as f32) * 0.001,
+            )
+        })
+        .collect();
+    wd_cards.push(card(101, "Book One", "Book", &["rare"], None, 0.1));
+    wd_cards.push(card(102, "Book Two", "Book", &[], None, 0.1));
+    wd_cards.push(card(103, "Movie One", "Movie", &[], None, 0.05));
+    import(&pool, Catalogue::Wikidata, &wd_cards).await;
+
+    let mb_card = Card {
+        source_id: "mb-track-1".into(),
+        uri: "https://musicbrainz.org/recording/11111111-1111-1111-1111-111111111111".into(),
+        r#type: "MusicRecording".into(),
+        name: "Track One".into(),
+        fame: 0.05,
+        ..Card::default()
+    };
+    import(&pool, Catalogue::Musicbrainz, &[mb_card]).await;
+
+    // Reference Book #1 (keeping type Book, linked via resource.catalogue_card) and Book #2
+    // (overridden to WebPage, linked via resource.catalogue_card), plus an unrelated referenced
+    // SoftwareApplication.
+    let book1_id = referenced(
+        &pool,
+        "https://en.wikipedia.org/wiki/Item_101",
+        "Book One",
+        "books",
+        2,
+    )
+    .await;
+    sqlx::query("UPDATE resource SET type='Book',type_path=ARRAY['Thing','CreativeWork','Book'],catalogue_card=(SELECT id FROM catalogue_card WHERE source_id='Q101') WHERE id=$1")
+        .bind(&book1_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let book2_id = referenced(
+        &pool,
+        "https://en.wikipedia.org/wiki/Item_102",
+        "Book Two",
+        "web",
+        1,
+    )
+    .await;
+    sqlx::query("UPDATE resource SET catalogue_card=(SELECT id FROM catalogue_card WHERE source_id='Q102') WHERE id=$1")
+        .bind(&book2_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let app_id = referenced(&pool, "https://example.org/app", "Example App", "tools", 1).await;
+    sqlx::query("UPDATE resource SET type='SoftwareApplication',type_path=ARRAY['Thing','CreativeWork','SoftwareApplication'] WHERE id=$1")
+        .bind(&app_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.search.text_candidates = 20;
+    let router = app(&pool, cfg);
+
+    let type_map = |body: &Value| -> std::collections::BTreeMap<String, i64> {
+        body["facets"]["type"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| {
+                (
+                    e["type"].as_str().unwrap().to_owned(),
+                    e["count"].as_i64().unwrap(),
+                )
+            })
+            .collect()
+    };
+
+    for path in [
+        "/v1/search?sort=activity&facet=type&limit=1",
+        "/v1/search?sort=recent&facet=type&limit=1",
+    ] {
+        let body = common::get(&router, path).await;
+        assert_eq!(items(&body).len(), 1, "{path}");
+        let got = type_map(&body);
+        assert_eq!(
+            got.get("PodcastSeries").copied(),
+            Some(25),
+            "{path}: {got:?}"
+        );
+        assert_eq!(got.get("Book").copied(), Some(1), "{path}: {got:?}");
+        assert_eq!(got.get("Movie").copied(), Some(1), "{path}: {got:?}");
+        assert_eq!(
+            got.get("MusicRecording").copied(),
+            Some(1),
+            "{path}: {got:?}"
+        );
+        assert_eq!(got.get("WebPage").copied(), Some(1), "{path}: {got:?}");
+        assert_eq!(
+            got.get("SoftwareApplication").copied(),
+            Some(1),
+            "{path}: {got:?}"
+        );
+    }
+
+    // Subsequent identical request hits the cached CATALOGUE_TYPE_COUNTS without re-probing.
+    api::record_card_read_plans();
+    let _ = common::get(&router, "/v1/search?sort=activity&facet=type&limit=1").await;
+    let count_probes = api::card_read_plans()
+        .iter()
+        .filter(|p| p.to_string().contains("GROUP BY"))
+        .count();
+    assert_eq!(count_probes, 0, "expected cached type counts");
+
+    // `type=` and `exclude_type=` filter the full stored counts too; for `type=Book,Movie`,
+    // `Q102`'s referenced resource is `WebPage` (excluded by `type=Book,Movie`), so its underlying
+    // `Book` card is listed and counted (`Book: 2`).
+    let only_books_movies =
+        common::get(&router, "/v1/search?type=Book,Movie&facet=type&limit=1").await;
+    let filtered = type_map(&only_books_movies);
+    assert_eq!(filtered.get("Book").copied(), Some(2), "{filtered:?}");
+    assert_eq!(filtered.get("Movie").copied(), Some(1), "{filtered:?}");
+    assert_eq!(filtered.len(), 2, "{filtered:?}");
+
+    let no_podcasts = common::get(
+        &router,
+        "/v1/search?exclude_type=PodcastSeries&facet=type&limit=1",
+    )
+    .await;
+    let excluded = type_map(&no_podcasts);
+    assert!(!excluded.contains_key("PodcastSeries"), "{excluded:?}");
+    assert_eq!(excluded.get("Book").copied(), Some(1), "{excluded:?}");
+    assert_eq!(excluded.get("Movie").copied(), Some(1), "{excluded:?}");
+    assert_eq!(
+        excluded.get("MusicRecording").copied(),
+        Some(1),
+        "{excluded:?}"
+    );
+
+    // Intra-catalogue filters (`tags=rare`, `host=example.org`) use filtered counts, not
+    // unfiltered catalogue totals.
+    let tagged = common::get(&router, "/v1/search?tags=rare&facet=type&limit=1").await;
+    let tagged_map = type_map(&tagged);
+    assert_eq!(tagged_map.get("Book").copied(), Some(1), "{tagged_map:?}");
+    assert_eq!(tagged_map.len(), 1, "{tagged_map:?}");
+
+    let hosted = common::get(&router, "/v1/search?host=example.org&facet=type&limit=1").await;
+    let hosted_map = type_map(&hosted);
+    assert_eq!(
+        hosted_map.get("SoftwareApplication").copied(),
+        Some(1),
+        "{hosted_map:?}"
+    );
+    assert_eq!(hosted_map.len(), 1, "{hosted_map:?}");
+
+    // ETag moves and cache invalidates when catalogue_state.updated_at moves on a new upsert.
+    let send = |if_none_match: Option<&str>| {
+        let router = router.clone();
+        let if_none_match = if_none_match.map(str::to_owned);
+        async move {
+            let mut builder =
+                axum::http::Request::builder().uri("/v1/search?sort=activity&facet=type&limit=1");
+            if let Some(tag) = if_none_match {
+                builder = builder.header(axum::http::header::IF_NONE_MATCH, tag);
+            }
+            let mut req = builder.body(axum::body::Body::empty()).unwrap();
+            req.extensions_mut().insert(axum::extract::ConnectInfo(
+                "127.0.0.2:1234".parse::<std::net::SocketAddr>().unwrap(),
+            ));
+            router.oneshot(req).await.unwrap()
+        }
+    };
+    let res1 = send(None).await;
+    assert_eq!(res1.status(), axum::http::StatusCode::OK);
+    let etag1 = res1
+        .headers()
+        .get(axum::http::header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+
+    let res_304 = send(Some(&etag1)).await;
+    assert_eq!(res_304.status(), axum::http::StatusCode::NOT_MODIFIED);
+
+    store::upsert(
+        &pool,
+        Catalogue::Wikidata,
+        1,
+        &[card(104, "Event One", "Event", &[], None, 0.05)],
+        None,
+    )
+    .await
+    .unwrap();
+
+    let res2 = send(Some(&etag1)).await;
+    assert_eq!(res2.status(), axum::http::StatusCode::OK);
+    let etag2 = res2
+        .headers()
+        .get(axum::http::header::ETAG)
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(etag1, etag2);
+
+    let after = common::get(&router, "/v1/search?sort=activity&facet=type&limit=1").await;
+    assert_eq!(type_map(&after).get("Event").copied(), Some(1), "{after}");
+}
+
+/// `exclude_type` alone tries a single fame-ordered read per remaining catalogue before falling back
+/// to per-type branches when fewer than `text_candidates` cards match.
+#[sqlx::test(migrations = "../../migrations")]
+async fn exclude_type_uses_single_per_catalogue_read_when_enough_cards_match(pool: PgPool) {
+    store::ensure_state(&pool, Catalogue::Wikidata)
+        .await
+        .unwrap();
+
+    let mut cards: Vec<Card> = (1..=10)
+        .map(|n| card(n, &format!("Person {n}"), "Person", &[], None, 0.9))
+        .collect();
+    cards.extend((100..125).map(|n| card(n, &format!("Book {n}"), "Book", &[], None, 0.5)));
+    cards.extend((200..210).map(|n| card(n, &format!("Movie {n}"), "Movie", &[], None, 0.4)));
+    import(&pool, Catalogue::Wikidata, &cards).await;
+
+    let mut cfg = Config::default();
+    cfg.search.text_candidates = 20;
+    let router = app(&pool, cfg);
+
+    // Warm CATALOGUE_TYPES first so we count card-read queries only.
+    let _ = common::get(&router, "/v1/search?exclude_type=Person&limit=10").await;
+
+    api::record_card_read_plans();
+    let res = common::get(&router, "/v1/search?exclude_type=Person&limit=10").await;
+    let plans = api::card_read_plans();
+    let found = names(&res);
+    assert_eq!(found.len(), 10, "{found:?}");
+    assert!(found.iter().all(|n| n.starts_with("Book")), "{found:?}");
+    // Only the single per-catalogue `each` read hits `catalogue_card` (plus the `catalogue_state`
+    // marks read; no fallback per-type `typed` query).
+    let card_table_reads = plans
+        .iter()
+        .filter(|p| p.to_string().contains("catalogue_card"))
+        .count();
+    assert_eq!(
+        card_table_reads, 1,
+        "expected 1 catalogue_card read, got {card_table_reads} ({plans:?})"
+    );
+}
+
+/// When the single per-catalogue `exclude_type` scan hits fewer than `text_candidates` matching
+/// cards (e.g. many high-fame excluded cards at the top), it falls back to per-type branches.
+#[sqlx::test(migrations = "../../migrations")]
+async fn exclude_type_falls_back_to_typed_branches_when_scan_has_fewer_than_cap(pool: PgPool) {
+    store::ensure_state(&pool, Catalogue::Wikidata)
+        .await
+        .unwrap();
+
+    // scan_per_branch(cap=20, branches=1) = 400; put 500 excluded Person cards above 5 Mountains.
+    let mut cards: Vec<Card> = (1..=500)
+        .map(|n| card(n, &format!("Person {n}"), "Person", &[], None, 0.9))
+        .collect();
+    cards.extend((1000..1005).map(|n| card(n, &format!("Peak {n}"), "Mountain", &[], None, 0.1)));
+    import(&pool, Catalogue::Wikidata, &cards).await;
+
+    let mut cfg = Config::default();
+    cfg.search.text_candidates = 20;
+    let router = app(&pool, cfg);
+
+    let res = common::get(&router, "/v1/search?exclude_type=Person&limit=20").await;
+    let found = names(&res);
+    assert_eq!(found.len(), 5, "{found:?}");
+    assert!(found.iter().all(|n| n.starts_with("Peak")), "{found:?}");
+}
