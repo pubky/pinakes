@@ -7,7 +7,7 @@ X's oEmbed endpoint when that gives no post, and profiles from their pages' Open
 | --- | --- |
 | Source | `x`, official source |
 | Links | `x.com/{handle}/status/{id}`, `x.com/{handle}`, `x.com/i/web/status/{id}`, `x.com/i/status/{id}`; the same on `twitter.com` |
-| Fetches | `GET https://cdn.syndication.twimg.com/tweet-result?id={id}&lang=en&features=…&token={token}` for a post, then `GET https://publish.x.com/oembed?omit_script=true&dnt=true&url={post}` when that gives none; `GET https://x.com/{handle}` for a profile |
+| Fetches | `GET https://cdn.syndication.twimg.com/tweet-result?id={id}&lang=en&features=…&token={token}&…` (with `Origin` and `Referer` `https://platform.twitter.com`) for a post, then `GET https://publish.x.com/oembed?omit_script=true&dnt=true&url={post}` when that gives none; `GET https://x.com/{handle}` for a profile |
 | Credentials | None |
 | Rate | Shared per-host default (`limits.host_requests_per_second`) on `cdn.syndication.twimg.com`, `publish.x.com` and `x.com` |
 | Refresh | Within the hour (social content). A link the site refuses: after 1 day, doubling to every 7 days ([refusals](../operations.md#failures-and-retries)) |
@@ -43,9 +43,11 @@ profile's sub-pages (such as `/{handle}/likes`).
 
 ### Posts
 
-First one request to X's syndication endpoint, as react-tweet asks it: the post's ID, `lang=en`,
-react-tweet's `features` list and its `token` (`((id / 1e15) * π)` written in base 36, without
-its zeros and point). An answer naming the post (`__typename` `Tweet`, the same ID) is the card.
+First one request to X's syndication endpoint with `Origin: https://platform.twitter.com` and
+`Referer: https://platform.twitter.com/`: the post's ID, `lang=en`, react-tweet's `features` list,
+its `token` (`((id / 1e15) * π)` written in base 36, without its zeros and point), and the
+deterministic extra query parameters X's embed widget computes from the post's ID. An answer
+naming the post (`__typename` `Tweet`, the same ID) is the card.
 
 Any other answer (a 404, an empty object, a `TweetTombstone`, a refusal, an access wall, an answer
 that is not JSON, whose content type the fetch refuses or that names another post) sends the read to

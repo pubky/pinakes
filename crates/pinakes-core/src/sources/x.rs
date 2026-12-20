@@ -24,6 +24,8 @@ const OEMBED: &str = "https://publish.x.com/oembed?omit_script=true&dnt=true";
 const SYNDICATION: &str = "https://cdn.syndication.twimg.com/tweet-result";
 /// The features react-tweet asks the syndication endpoint for (its `fetchTweet`).
 const FEATURES: &str = "tfw_timeline_list:;tfw_follower_count_sunset:true;tfw_tweet_edit_backend:on;tfw_refsrc_session:on;tfw_fosnr_soft_interventions_enabled:on;tfw_show_birdwatch_pivots_enabled:on;tfw_show_business_verified_badge:on;tfw_duplicate_scribes_to_settings:on;tfw_use_profile_image_shape_enabled:on;tfw_show_blue_verified_badge:on;tfw_legacy_timeline_sunset:true;tfw_show_gov_verified_badge:on;tfw_show_business_affiliate_badge:on;tfw_tweet_edit_frontend:on";
+const EMBED_ORIGIN: &str = "https://platform.twitter.com";
+const EMBED_REFERER: &str = "https://platform.twitter.com/";
 /// The shorter side of the largest video Pinakes names to play (720p).
 const VIDEO_MAX: u32 = 720;
 
@@ -103,15 +105,169 @@ fn radix36(value: f64) -> String {
     out
 }
 
-/// The address of a read of post `id` from the syndication endpoint, as react-tweet asks it.
+/// A number formatted as JavaScript's `String(value)` (ECMAScript `Number::toString`, radix 10)
+/// for finite numbers.
+fn js_number_string(value: f64) -> String {
+    if value.is_nan() {
+        return "NaN".into();
+    }
+    if !value.is_finite() {
+        return if value.is_sign_negative() {
+            "-Infinity".into()
+        } else {
+            "Infinity".into()
+        };
+    }
+    if value == 0.0 {
+        return "0".into();
+    }
+    if value < 0.0 {
+        return format!("-{}", js_number_string(-value));
+    }
+    // `serde_json` formats finite floats using `zmij`, giving the shortest decimal
+    // representation that parses back to `value`.
+    let raw = serde_json::to_string(&value).expect("finite f64");
+    let (mantissa, exp) = match raw.split_once(['e', 'E']) {
+        Some((m, e)) => (m, e.parse::<isize>().expect("valid exponent")),
+        None => (raw.as_str(), 0),
+    };
+    let dot = mantissa.find('.').unwrap_or(mantissa.len());
+    let mut digits = String::with_capacity(mantissa.len());
+    for b in mantissa.bytes() {
+        if b != b'.' {
+            digits.push(char::from(b));
+        }
+    }
+    let leading_zeros = digits.bytes().take_while(|&b| b == b'0').count();
+    let trimmed = digits[leading_zeros..].trim_end_matches('0');
+    if trimmed.is_empty() {
+        return "0".into();
+    }
+    let n = dot as isize + exp - leading_zeros as isize;
+    let k = trimmed.len() as isize;
+    if k <= n && n <= 21 {
+        let mut out = String::with_capacity(n as usize);
+        out.push_str(trimmed);
+        for _ in 0..(n - k) {
+            out.push('0');
+        }
+        out
+    } else if 0 < n && n <= 21 {
+        format!("{}.{}", &trimmed[..n as usize], &trimmed[n as usize..])
+    } else if -6 < n && n <= 0 {
+        let mut out = String::with_capacity(2 + (-n) as usize + trimmed.len());
+        out.push_str("0.");
+        for _ in 0..(-n) {
+            out.push('0');
+        }
+        out.push_str(trimmed);
+        out
+    } else {
+        let mut out = String::with_capacity(trimmed.len() + 8);
+        out.push_str(&trimmed[..1]);
+        if k > 1 {
+            out.push('.');
+            out.push_str(&trimmed[1..]);
+        }
+        out.push('e');
+        if n > 0 {
+            out.push('+');
+        }
+        out.push_str(&(n - 1).to_string());
+        out
+    }
+}
+
+/// Deterministic hash seed (`S(id)` in X's `embed.Tweet.js`).
+fn syndication_seed(id: &str) -> u32 {
+    let mut a: u32 = 9;
+    for unit in id.encode_utf16() {
+        a = (a ^ u32::from(unit)).wrapping_mul(387_420_489);
+    }
+    a ^ (a >> 9)
+}
+
+/// Deterministic `mulberry32` PRNG (`w(seed)` in X's `embed.Tweet.js`).
+struct Mulberry32 {
+    state: u32,
+}
+
+impl Mulberry32 {
+    fn new(seed: u32) -> Self {
+        Self { state: seed }
+    }
+    fn next_f64(&mut self) -> f64 {
+        self.state = self.state.wrapping_add(1_831_565_813);
+        let mut t = self.state;
+        t = (t ^ (t >> 15)).wrapping_mul(t | 1);
+        t ^= t.wrapping_add((t ^ (t >> 7)).wrapping_mul(t | 61));
+        f64::from(t ^ (t >> 14)) / 4_294_967_296.0
+    }
+    fn next_byte(&mut self) -> u8 {
+        (self.next_f64() * 256.0).floor() as u8
+    }
+}
+
+/// Deterministic extra query parameters X's embed widget (`embed.Tweet.js`) appends to
+/// `/tweet-result` for post `id`.
+pub fn extra_params(id: &str) -> Vec<(String, String)> {
+    let mut rng = Mulberry32::new(syndication_seed(id));
+    let scale = |e: u8, min: f64, max: f64| -> f64 {
+        let raw = (f64::from(e) / 255.0) * (max - min) + min;
+        (raw * 100.0).round() / 100.0
+    };
+    let id_num = id.parse::<f64>().unwrap_or(0.0);
+    let mut out = Vec::new();
+    let mut b = 0usize;
+    while (b as f64) < scale(rng.next_byte(), 4.0, 10.0) {
+        let key: String = radix36(rng.next_f64()).chars().skip(2).take(6).collect();
+        let mult = f64::from(rng.next_byte());
+        let tail = scale(rng.next_byte(), 7.0, 15.0).trunc() as usize;
+        let full = js_number_string(id_num * mult);
+        let d = full[full.len().saturating_sub(tail)..]
+            .split('e')
+            .next()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("-1");
+        let rev: String = d.chars().rev().filter(|&c| c != '0').collect();
+        let rev_num = if rev.is_empty() {
+            0.0
+        } else {
+            rev.parse::<f64>().unwrap_or(f64::NAN)
+        };
+        let val = radix36(rev_num * std::f64::consts::PI).replacen('.', "8", 1);
+        out.push((key, val));
+        b += 1;
+    }
+    out
+}
+
+/// The address of a read of post `id` from the syndication endpoint, with react-tweet's `token`
+/// and the deterministic extra query parameters X's embed widget sends.
 pub fn syndication_url(id: &str) -> String {
     let mut url = url::Url::parse(SYNDICATION).expect("static URL");
-    url.query_pairs_mut()
-        .append_pair("id", id)
-        .append_pair("lang", "en")
-        .append_pair("features", FEATURES)
-        .append_pair("token", &token(id));
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs
+            .append_pair("id", id)
+            .append_pair("lang", "en")
+            .append_pair("features", FEATURES)
+            .append_pair("token", &token(id));
+        for (k, v) in extra_params(id) {
+            pairs.append_pair(&k, &v);
+        }
+    }
     url.into()
+}
+
+fn syndication_options() -> FetchOptions {
+    FetchOptions {
+        headers: vec![
+            ("Origin", EMBED_ORIGIN.into()),
+            ("Referer", EMBED_REFERER.into()),
+        ],
+        ..FetchOptions::json()
+    }
 }
 
 /// The syndication endpoint's answer for post `id`, when it names that post (`__typename`
@@ -124,7 +280,7 @@ pub fn syndication_url(id: &str) -> String {
 async fn syndicated(cx: &Context<'_>, id: &str) -> Result<Option<Value>> {
     let fetched = match cx
         .egress
-        .fetch_with(&syndication_url(id), &FetchOptions::json())
+        .fetch_with(&syndication_url(id), &syndication_options())
         .await
     {
         Ok(fetched) => fetched,
@@ -622,7 +778,7 @@ impl Source for X {
                     host: "cdn.syndication.twimg.com",
                     path: "/tweet-result",
                     query: &[("id", "20")],
-                    header: None,
+                    header: Some("origin"),
                     content_type: "application/json",
                     file: "syndication-20.json",
                 },
@@ -933,7 +1089,7 @@ mod tests {
         assert_eq!(radix36(0.0), "0");
         assert_eq!(radix36(35.0), "z");
         assert_eq!(radix36(36.5), "10.i");
-        assert!(syndication_url("20").ends_with("&token=6dq1a2xwd93"));
+        assert!(syndication_url("20").contains("&token=6dq1a2xwd93&"));
     }
 
     /// The card of a recorded syndication answer (`syndication-{id}.json`).
@@ -1415,5 +1571,248 @@ mod tests {
         crate::sources::kit::checked_doc(&X, &doc);
         assert_eq!(doc.name.as_deref(), Some("Profile on x.com"));
         assert_eq!(doc.description, None);
+    }
+
+    #[test]
+    fn syndication_url_matches_embed_widget_vectors() {
+        let expected_url = |id: &str, token_val: &str, extra: &[(&str, &str)]| {
+            let mut url = url::Url::parse(SYNDICATION).unwrap();
+            {
+                let mut pairs = url.query_pairs_mut();
+                pairs
+                    .append_pair("id", id)
+                    .append_pair("lang", "en")
+                    .append_pair("features", FEATURES)
+                    .append_pair("token", token_val);
+                for (k, v) in extra {
+                    pairs.append_pair(k, v);
+                }
+            }
+            String::from(url)
+        };
+        type VectorCase = (
+            &'static str,
+            &'static str,
+            &'static [(&'static str, &'static str)],
+        );
+        let cases: &[VectorCase] = &[
+            (
+                "20",
+                "6dq1a2xwd93",
+                &[
+                    ("ze8mfk", "k88uky2gg23"),
+                    ("j1ghe1", "l489jzjbkh2l"),
+                    ("pyx60j", "68a70akmheav"),
+                    ("cs3zr6", "p84s16ahxl7f"),
+                    ("fakayn", "21k8d1xsh8oz"),
+                    ("04bfdv", "268jflo5t1gs"),
+                    ("vntql1", "2f8yq440qrk8"),
+                ],
+            ),
+            (
+                "1882872996031066248",
+                "4kb7x3g2zj",
+                &[
+                    ("fhsdyv", "4vgu498r42nv"),
+                    ("87h1uo", "2rx1pw8pdybe"),
+                    ("jlowz9", "6t81lbgccuhr"),
+                    ("jvd4dw", "b15my8nbk95n"),
+                    ("7movh2", "3b928nf62zzy"),
+                    ("43wvka", "9az8kaw8y7d4"),
+                    ("2ke1sq", "180o86ikkogqn"),
+                ],
+            ),
+            (
+                "2119830751713829276",
+                "54zn7jw1lqj",
+                &[
+                    ("kipc7l", "vca98fx3kb7b"),
+                    ("7nes8z", "1mvg48euyhwd"),
+                    ("oj23ak", "1qx836fvj57p"),
+                    ("247t0g", "gr98tvp58pdq"),
+                    ("7e740e", "3trmez8qze4q"),
+                    ("9c4bc8", "6nntr8dxav9"),
+                    ("yatt3s", "3853i5ab8p5f"),
+                ],
+            ),
+            (
+                "1650975586469261312",
+                "42oxu1sy9q",
+                &[
+                    ("oeyw7u", "g2qa48lbgujb"),
+                    ("1kpncv", "j838yyumulcs"),
+                    ("hv5j5f", "12ljx8fu8rdpg"),
+                    ("74yfn0", "3583i5ab8p5f"),
+                    ("fhkog8", "16s4om98t8de"),
+                    ("6tq75n", "2z7vkx80ypkg"),
+                ],
+            ),
+            (
+                "9999999999999999999",
+                "o8nxcsgioad",
+                &[
+                    ("iondgk", "0"),
+                    ("k19h3b", "d870bf040j8e"),
+                    ("k6wzg5", "0"),
+                    ("y85ice", "0"),
+                    ("k7f84w", "0"),
+                    ("r5uch9", "1h8pypwsqmqw"),
+                ],
+            ),
+        ];
+        for (id, tok, extra) in cases {
+            let got_extra: Vec<(String, String)> = extra_params(id);
+            let want_extra: Vec<(String, String)> = extra
+                .iter()
+                .map(|(k, v)| ((*k).to_owned(), (*v).to_owned()))
+                .collect();
+            assert_eq!(got_extra, want_extra, "{id}");
+            assert_eq!(
+                syndication_url(id),
+                expected_url(id, tok, extra),
+                "syndication_url({id})"
+            );
+        }
+        assert_eq!(js_number_string(0.0), "0");
+        assert_eq!(js_number_string(1e-6), "0.000001");
+        assert_eq!(js_number_string(1e-7), "1e-7");
+        assert_eq!(js_number_string(1e20), "100000000000000000000");
+        assert_eq!(js_number_string(1.23e21), "1.23e+21");
+    }
+
+    struct SeenRequest {
+        url: String,
+        headers: Vec<(&'static str, String)>,
+        user_agent: Option<String>,
+    }
+
+    struct CaptureSyndication {
+        status: u16,
+        body: Vec<u8>,
+        content_type: &'static str,
+        oembed_body: Vec<u8>,
+        seen: std::sync::Mutex<Vec<SeenRequest>>,
+    }
+
+    #[async_trait::async_trait]
+    impl crate::resolver::egress::Transport for CaptureSyndication {
+        async fn get(
+            &self,
+            url: &url::Url,
+            addresses: &[std::net::SocketAddr],
+        ) -> Result<crate::resolver::egress::Fetched> {
+            self.get_with(url, addresses, &Default::default()).await
+        }
+        async fn get_with(
+            &self,
+            url: &url::Url,
+            _: &[std::net::SocketAddr],
+            options: &FetchOptions,
+        ) -> Result<crate::resolver::egress::Fetched> {
+            self.seen.lock().unwrap().push(SeenRequest {
+                url: url.to_string(),
+                headers: options.headers.clone(),
+                user_agent: options.user_agent.clone(),
+            });
+            if url.host_str() == Some("cdn.syndication.twimg.com") {
+                return Ok(crate::resolver::egress::Fetched::answer(
+                    url.clone(),
+                    self.status,
+                    self.content_type.into(),
+                    self.body.clone(),
+                ));
+            }
+            if url.host_str() == Some("publish.x.com") {
+                return Ok(crate::resolver::egress::Fetched::answer(
+                    url.clone(),
+                    200,
+                    "application/json".into(),
+                    self.oembed_body.clone(),
+                ));
+            }
+            Ok(crate::resolver::egress::Fetched::answer(
+                url.clone(),
+                404,
+                "text/html".into(),
+                vec![],
+            ))
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn syndicated_sends_origin_and_referer_and_falls_back_on_403_404() {
+        let id = "20";
+        let link = "https://x.com/jack/status/20";
+        let expected_headers = vec![
+            ("Origin", EMBED_ORIGIN.to_owned()),
+            ("Referer", EMBED_REFERER.to_owned()),
+        ];
+
+        // 200 restores full syndication post (avatar, verified, counts).
+        let transport = std::sync::Arc::new(CaptureSyndication {
+            status: 200,
+            body: read("syndication-20.json"),
+            content_type: "application/json",
+            oembed_body: read("oembed-jack-20.json"),
+            seen: Default::default(),
+        });
+        let egress = crate::resolver::egress::Egress::with_backends(
+            Default::default(),
+            std::sync::Arc::new(crate::sources::fixture::PublicDns),
+            transport.clone(),
+        );
+        let cx = Context {
+            egress: &egress,
+            ttl: 3600,
+        };
+        let doc = X.resolve(&cx, link).await.unwrap();
+        assert!(doc.post.as_ref().unwrap().author.avatar.is_some());
+        let seen = std::mem::take(&mut *transport.seen.lock().unwrap());
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].url, syndication_url(id));
+        assert_eq!(seen[0].headers, expected_headers);
+        assert!(seen[0].user_agent.is_some());
+
+        // 403 JSON, 403 HTML wall, and 404 still send Origin + Referer and fall back to oEmbed.
+        for (status, ct, body) in [
+            (
+                403,
+                "application/json",
+                br#"{"error":"Forbidden."}"#.to_vec(),
+            ),
+            (
+                403,
+                "text/html",
+                b"<html><title>Just a moment</title></html>".to_vec(),
+            ),
+            (404, "application/json", b"{}".to_vec()),
+        ] {
+            let transport = std::sync::Arc::new(CaptureSyndication {
+                status,
+                body,
+                content_type: ct,
+                oembed_body: read("oembed-jack-20.json"),
+                seen: Default::default(),
+            });
+            let egress = crate::resolver::egress::Egress::with_backends(
+                Default::default(),
+                std::sync::Arc::new(crate::sources::fixture::PublicDns),
+                transport.clone(),
+            );
+            let cx = Context {
+                egress: &egress,
+                ttl: 3600,
+            };
+            let doc = X.resolve(&cx, link).await.unwrap();
+            let post = doc.post.unwrap();
+            assert_eq!(post.text, "just setting up my twttr");
+            assert_eq!(post.author.avatar, None);
+            let seen = std::mem::take(&mut *transport.seen.lock().unwrap());
+            assert_eq!(seen.len(), 2, "status={status} ct={ct}");
+            assert_eq!(seen[0].url, syndication_url(id));
+            assert_eq!(seen[0].headers, expected_headers);
+            assert!(seen[1].url.starts_with(OEMBED));
+            assert!(seen[1].headers.is_empty());
+        }
     }
 }
