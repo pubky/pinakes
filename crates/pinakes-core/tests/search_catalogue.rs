@@ -1786,7 +1786,9 @@ async fn card_reads_without_text_skip_a_catalogue_that_is_off(pool: PgPool) {
         let read = card_rows_read(&api::card_read_plans());
         assert_eq!(page.first().map(String::as_str), Some(first), "{path}");
         assert!(!page.iter().any(|n| n.starts_with("Alp")), "{path}");
-        assert!(read > 0 && read <= 100, "{path}: {read} card rows read");
+        // With a place, the best known are 40 index entries to their end, 40 in the bitmap and 40
+        // rows; then the 30 hills.
+        assert!(read > 0 && read <= 160, "{path}: {read} card rows read");
     }
 }
 
@@ -1958,6 +1960,48 @@ async fn one_character_reads_each_catalogue_s_best_known(pool: PgPool) {
     let mut found = names(&common::get(&app, "/v1/search?q=%E7%8C%AB").await);
     found.sort();
     assert_eq!(found, ["猫 1", "猫 2", "猫 3"]);
+}
+
+/// A read of a catalogue's best known cards ends at the last of them by fame, then by ID: of cards
+/// all as known as each other it looks at the first by ID, no more and no fewer, and a catalogue
+/// of fewer cards is read whole.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_best_known_end_among_cards_of_one_fame(pool: PgPool) {
+    let named = |n: usize| match n % 3 {
+        0 => format!("猫 {n}"),
+        _ => format!("Card {n}"),
+    };
+    let many: Vec<Card> = (1..=200)
+        .map(|n| card(n, &named(n), "Person", &[], None, 0.5))
+        .collect();
+    import(&pool, Catalogue::Wikidata, &many).await;
+    let few: Vec<Card> = (201..=212)
+        .map(|n| {
+            let mut c = card(n, &named(n), "MusicGroup", &[], None, 0.5);
+            c.source_id = format!("artist/{n}");
+            c
+        })
+        .collect();
+    import(&pool, Catalogue::Musicbrainz, &few).await;
+    // Twice cap (20) best known of each catalogue.
+    let mut expected: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM (SELECT name,row_number() OVER (PARTITION BY catalogue ORDER BY fame DESC,id) AS nth FROM catalogue_card) c WHERE nth<=40 AND name LIKE '猫%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!((16..=18).contains(&expected.len()), "{expected:?}");
+    let index = search_index::SearchIndex::in_memory();
+    index.set_catalogues(&Catalogue::ALL.map(|c| c.name()));
+    let mut config = Config::default();
+    config.search.text_candidates = 20;
+    let mut state = AppState::new(pool.clone(), config).unwrap();
+    state.search_index = index.clone();
+    let app = api::router(state);
+    let mut found = names(&common::get(&app, "/v1/search?q=%E7%8C%AB&limit=100").await);
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected);
 }
 
 /// Whether a key two catalogues' listed cards share names one card of each (so the cards merge)
@@ -3300,4 +3344,201 @@ async fn exclude_type_falls_back_to_typed_branches_when_scan_has_fewer_than_cap(
     let found = names(&res);
     assert_eq!(found.len(), 5, "{found:?}");
     assert!(found.iter().all(|n| n.starts_with("Peak")), "{found:?}");
+}
+
+/// A Nexus whose every viewer has `author` as the reach set.
+async fn nexus_of_one(author: String) -> (String, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let app = axum::Router::new().route(
+        "/v1/user/{id}/reach-set",
+        axum::routing::get(move || async move {
+            axum::Json(serde_json::json!({"authors": [author], "truncated": false}))
+        }),
+    );
+    let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (url, task)
+}
+
+/// Tags beside `exclude_type`, with `collapse`, `boost` and facets or without: when the labels
+/// index's read looks at every card holding the tags, those are the whole answer, and neither the
+/// catalogues' nor the let-in types' best known cards are looked at one by one.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_rare_label_beside_excluded_types_reads_its_holders_alone(pool: PgPool) {
+    let mut types: Vec<String> = pinakes_core::model::subtypes(&["Thing".to_string()])
+        .into_iter()
+        .filter(|t| !["Person", "Thing", "MusicGroup", "MusicRecording"].contains(&t.as_str()))
+        .collect();
+    types.sort();
+    types.truncate(80);
+    // 80 types of 10 well known cards without the tags; little known, five bands and five
+    // people with both tags, and five people with one of them.
+    let mut cards: Vec<Card> = types
+        .iter()
+        .enumerate()
+        .flat_map(|(i, t)| {
+            (0..10).map(move |n| {
+                let name = format!("Kind {i} {n}");
+                card(1 + i * 10 + n, &name, t, &[], None, 0.5 + n as f32 / 100.0)
+            })
+        })
+        .collect();
+    let both = ["rock", "progressive-rock"];
+    for n in 0..5 {
+        let fame = 0.1 - n as f32 / 100.0;
+        cards.push(card(
+            2_000 + n,
+            &format!("Band {n}"),
+            "MusicGroup",
+            &both,
+            None,
+            fame,
+        ));
+        cards.push(card(
+            3_000 + n,
+            &format!("Player {n}"),
+            "Person",
+            &both,
+            None,
+            fame,
+        ));
+        cards.push(card(
+            4_000 + n,
+            &format!("Rocker {n}"),
+            "Person",
+            &both[..1],
+            None,
+            fame,
+        ));
+    }
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let page = referenced(&pool, "https://example.org/prog", "Prog page", "rock", 1).await;
+    let friend = author(7);
+    for label in both {
+        sqlx::query("INSERT INTO reference(resource_id,author,kind,label,object_path,created_at) VALUES($1,$2,'tag',$3,'/pub/app/tags/'||$3,now())")
+            .bind(&page)
+            .bind(&friend)
+            .bind(label)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("ANALYZE catalogue_card")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let (nexus_url, nexus) = nexus_of_one(friend).await;
+    let mut config = Config {
+        nexus_url,
+        nexus_reach_set: true,
+        ..Config::default()
+    };
+    config.search.text_candidates = 20;
+    let app = app(&pool, config);
+    let tagged = "tags=rock,progressive-rock&match=all&exclude_type=MusicGroup,MusicRecording";
+    let boost = format!("boost=wot_2&viewer={}", author(9));
+    let players: Vec<String> = std::iter::once("Prog page".to_owned())
+        .chain((0..5).map(|n| format!("Player {n}")))
+        .collect();
+    let rockers: Vec<String> = (0..5).map(|n| format!("Rocker {n}")).collect();
+    for (query, expected) in [
+        (
+            format!("{tagged}&sort=activity&{boost}&collapse=group&facet=type,tags"),
+            players.clone(),
+        ),
+        (
+            format!("{tagged}&{boost}&collapse=group&facet=type,tags"),
+            players.clone(),
+        ),
+        (format!("{tagged}&collapse=group"), players.clone()),
+        (format!("{tagged}&{boost}"), players.clone()),
+        (format!("{tagged}&sort=recent"), players.clone()),
+        (tagged.to_owned(), players.clone()),
+        (
+            "tags=rock,progressive-rock&match=all&type=Person&collapse=group".to_owned(),
+            players[1..].to_vec(),
+        ),
+        (
+            "tags=rock,progressive-rock&exclude_type=MusicGroup&collapse=group".to_owned(),
+            // Any of the tags: the players and the rockers, equally known pair by pair.
+            players[..1]
+                .iter()
+                .cloned()
+                .chain((0..5).flat_map(|n| [players[n + 1].clone(), rockers[n].clone()]))
+                .collect(),
+        ),
+    ] {
+        let path = format!("/v1/search?limit=20&{query}");
+        api::record_card_read_plans();
+        let page = common::get(&app, &path).await;
+        let read = card_heap_rows_read(&api::card_read_plans());
+        let (mut found, mut expected) = (names(&page), expected);
+        if query.starts_with("tags=rock,progressive-rock&exclude_type") {
+            // Two cards of one fame come in their IDs' order.
+            found.sort();
+            expected.sort();
+        }
+        assert_eq!(found, expected, "{path}");
+        // One probe of each of the 83 types (kept after the first search), the best known the
+        // search reads first (40, once more where a page is not all visible to the index alone)
+        // and the 15 cards holding a tag, never the best known of the catalogue (400) and of each
+        // of the 81 types let in (400 in all).
+        assert!(read <= 180, "{path}: {read} card rows read from the table");
+    }
+    // Without tags, the same search lists the best known of the types let in.
+    let path = format!("/v1/search?limit=20&exclude_type=MusicGroup,MusicRecording&sort=activity&{boost}&collapse=group&facet=type,tags");
+    let page = names(&common::get(&app, &path).await);
+    assert_eq!(page.len(), 20, "{page:?}");
+    assert_eq!(page[0], "Prog page");
+    assert!(page[1..].iter().all(|n| n.ends_with(" 9")), "{page:?}");
+    nexus.abort();
+}
+
+/// A label on more cards than the labels index's read looks at, nearly all of an excluded type:
+/// its cards of the types let in, past the best known of their catalogue and behind the others in
+/// the index, are still found among each type's best known.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_common_label_beside_excluded_types_still_reads_the_types_let_in(pool: PgPool) {
+    // Written first, so the labels index gives them first: 1,000 songs with the label. Then 1,000
+    // well known people without it, and 10 little known mountains with it.
+    let mut cards: Vec<Card> = (0..1000)
+        .map(|n| {
+            card(
+                10_000 + n,
+                &format!("Song {n}"),
+                "MusicRecording",
+                &["common-tag"],
+                None,
+                0.3,
+            )
+        })
+        .collect();
+    cards.extend((0..1000).map(|n| card(n + 1, &format!("Person {n}"), "Person", &[], None, 0.9)));
+    cards.extend((0..10).map(|n| {
+        card(
+            5_000 + n,
+            &format!("Peak {n}"),
+            "Mountain",
+            &["common-tag"],
+            None,
+            0.01,
+        )
+    }));
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    sqlx::query("ANALYZE catalogue_card")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut config = Config::default();
+    config.search.text_candidates = 20;
+    let app = app(&pool, config);
+    for path in [
+        "/v1/search?tags=common-tag&exclude_type=MusicRecording&collapse=group&limit=20",
+        "/v1/search?tags=common-tag&type=Mountain&limit=20",
+    ] {
+        let mut page = names(&common::get(&app, path).await);
+        page.sort();
+        let peaks: Vec<String> = (0..10).map(|n| format!("Peak {n}")).collect();
+        assert_eq!(page, peaks, "{path}");
+    }
 }
