@@ -2587,235 +2587,203 @@ async fn best_known_cards(
     inside: Option<&str>,
     deadline: Option<std::time::Instant>,
 ) -> Result<CardUnits, ApiError> {
-    let types = q
-        .type_name
-        .as_deref()
-        .map(|t| search_types("type", t, SEARCH_TYPES_MAX).map(|t| model::subtypes(&t)))
-        .transpose()?;
-    let excluded = q
-        .exclude_type
-        .as_deref()
-        .map(|t| {
-            search_types("exclude_type", t, SEARCH_EXCLUDED_TYPES_MAX).map(|t| model::subtypes(&t))
-        })
-        .transpose()?;
-    let hosts = q.host.as_deref().map(search_hosts).transpose()?;
-    let all_labels = q.match_mode.as_deref() == Some("all");
-    // With a type filter or excluded types, each catalogue's types the filters let in, of those
-    // its cards have: a catalogue left with none is not read (`exclude_type=Thing` reads no card),
-    // and the others by those types. `None` for a catalogue of more types than are probed: read
-    // with the filters as they are.
-    let mut let_in: Vec<(String, Option<Vec<String>>)> = vec![];
-    // Probed only where it narrows the reads: with excluded types, or with more types than one
-    // read has branches across the catalogues; a few types are read type by type as they are.
-    let probe = excluded.is_some()
-        || types
-            .as_ref()
-            .is_some_and(|t| t.len() * catalogues.len() > CARD_BRANCHES);
-    if probe {
-        let wanted: Option<std::collections::HashSet<&String>> =
-            types.as_ref().map(|t| t.iter().collect());
-        let unwanted: std::collections::HashSet<&String> = excluded.iter().flatten().collect();
-        for (catalogue, present) in catalogues
-            .iter()
-            .zip(catalogue_types(pool, catalogues, deadline).await?)
-        {
-            match present {
-                Some(present) => {
-                    let kept: Vec<String> = present
-                        .into_iter()
-                        .filter(|t| wanted.as_ref().is_none_or(|w| w.contains(t)))
-                        .filter(|t| !unwanted.contains(t))
-                        .collect();
-                    if !kept.is_empty() {
-                        let_in.push((catalogue.clone(), Some(kept)));
-                    }
-                }
-                None => let_in.push((catalogue.clone(), None)),
-            }
-        }
-    } else {
-        let_in = catalogues.iter().map(|c| (c.clone(), None)).collect();
-    }
-    if let_in.is_empty() {
+    let Some(read) = CardRead::new(pool, q, tags, spatial, catalogues, cap, deadline).await? else {
         return Ok(CardUnits::default());
+    };
+    let placed = spatial.near.is_some() || spatial.bbox.is_some();
+    let mut rows = match (sort, spatial.near) {
+        (Some("distance"), Some(near)) if inside.is_none() => read.nearest_first(near).await?,
+        _ if placed || inside.is_some() || !tags.is_empty() => read.kept_among_many(inside).await?,
+        _ => read.by_index().await?,
+    };
+    by_fame_once(&mut rows);
+    rows.truncate(cap);
+    let rows: Vec<CardRow> = rows
+        .into_iter()
+        .map(|(id, uri, type_name, catalogue, keys, _)| (id, uri, type_name, catalogue, keys))
+        .collect();
+    let ambiguous = ambiguous_keys(pool, &rows, deadline).await?;
+    with_replacers(pool, catalogues, units_of(rows, &ambiguous), deadline).await
+}
+/// `rows` best known first, each card once.
+fn by_fame_once(rows: &mut Vec<FamedCard>) {
+    rows.sort_by(|a, b| b.5.total_cmp(&a.5).then(a.0.cmp(&b.0)));
+    rows.dedup_by_key(|r| r.0);
+}
+/// The reads of [`best_known_cards`]: the filters of the search as a card is checked by them, and
+/// the index branches they let in.
+struct CardRead<'a> {
+    pool: &'a PgPool,
+    deadline: Option<std::time::Instant>,
+    cap: usize,
+    spatial: &'a crate::spatial::Filters,
+    tags: &'a [String],
+    /// `match=all`: a card holds every tag, not any.
+    all_labels: bool,
+    /// The types let in, and the types left out, each with its subtypes.
+    types: Option<Vec<String>>,
+    excluded: Option<Vec<String>>,
+    hosts: Option<Vec<String>>,
+    /// The catalogues read: those whose cards the filters may let in.
+    catalogues: Vec<String>,
+    /// Each catalogue's type let in, with a type filter or excluded types; `None` too when a
+    /// catalogue has more types than are probed.
+    typed: Option<Vec<Branch>>,
+}
+impl<'a> CardRead<'a> {
+    /// The search's card reads; `None` when its types leave no catalogue a card to list.
+    async fn new(
+        pool: &'a PgPool,
+        q: &SearchQuery,
+        tags: &'a [String],
+        spatial: &'a crate::spatial::Filters,
+        catalogues: &[String],
+        cap: usize,
+        deadline: Option<std::time::Instant>,
+    ) -> Result<Option<CardRead<'a>>, ApiError> {
+        let types = q
+            .type_name
+            .as_deref()
+            .map(|t| search_types("type", t, SEARCH_TYPES_MAX).map(|t| model::subtypes(&t)))
+            .transpose()?;
+        let excluded = q
+            .exclude_type
+            .as_deref()
+            .map(|t| {
+                search_types("exclude_type", t, SEARCH_EXCLUDED_TYPES_MAX)
+                    .map(|t| model::subtypes(&t))
+            })
+            .transpose()?;
+        let hosts = q.host.as_deref().map(search_hosts).transpose()?;
+        let let_in = types_let_in(pool, catalogues, &types, &excluded, deadline).await?;
+        if let_in.is_empty() {
+            return Ok(None);
+        }
+        let typed: Option<Vec<Branch>> = (types.is_some() || excluded.is_some())
+            .then(|| {
+                let mut branches = vec![];
+                for (catalogue, kept) in &let_in {
+                    let types = kept.clone().or_else(|| types.clone())?;
+                    branches.extend(
+                        types
+                            .into_iter()
+                            .map(|t| (catalogue.clone(), Some(("c.type", t)))),
+                    );
+                }
+                Some(branches)
+            })
+            .flatten();
+        Ok(Some(CardRead {
+            pool,
+            deadline,
+            cap,
+            spatial,
+            tags,
+            all_labels: q.match_mode.as_deref() == Some("all"),
+            types,
+            excluded,
+            hosts,
+            catalogues: let_in.into_iter().map(|(c, _)| c).collect(),
+            typed,
+        }))
     }
-    // The catalogues read: those whose cards the filters may let in.
-    let read_from: Vec<String> = let_in.iter().map(|(c, _)| c.clone()).collect();
-    let filtered = types.is_some() || excluded.is_some() || hosts.is_some() || !tags.is_empty();
-    // Every filter but the place and the catalogue, on `c`: the types unless `one_type` (each
-    // branch's own), the hosts unless `one_host`.
-    let filters = |sql: &mut QueryBuilder<'static, Postgres>, one_type: bool, one_host: bool| {
-        if let Some(types) = types.as_ref().filter(|_| !one_type) {
+    /// Every filter but the place and the catalogue, on `c`: the types unless `one_type` (each
+    /// branch's own), the hosts unless `one_host`.
+    fn filters(&self, sql: &mut QueryBuilder<'static, Postgres>, one_type: bool, one_host: bool) {
+        if let Some(types) = self.types.as_ref().filter(|_| !one_type) {
             sql.push(" AND c.type=ANY(")
                 .push_bind(types.clone())
                 .push(")");
         }
-        if let Some(types) = &excluded {
+        if let Some(types) = &self.excluded {
             sql.push(" AND NOT c.type=ANY(")
                 .push_bind(types.clone())
                 .push(")");
         }
-        if !tags.is_empty() {
-            sql.push(if all_labels {
-                " AND c.labels@>"
-            } else {
-                " AND c.labels&&"
-            })
-            .push_bind(tags.to_vec());
+        if !self.tags.is_empty() {
+            sql.push(" AND ");
+            self.labelled(sql);
         }
-        if let Some(hosts) = hosts.as_ref().filter(|_| !one_host) {
+        if let Some(hosts) = self.hosts.as_ref().filter(|_| !one_host) {
             sql.push(" AND catalogue_card_host(c.uri)=ANY(")
                 .push_bind(hosts.clone())
                 .push(")");
         }
-    };
-    let circle = |sql: &mut QueryBuilder<'static, Postgres>,
-                  (lat, lon, radius): (f64, f64, f64)| {
-        sql.push(" AND ST_DWithin(c.point::geography,ST_SetSRID(ST_MakePoint(")
-            .push_bind(lon)
-            .push(",")
-            .push_bind(lat)
-            .push("),4326)::geography,")
-            .push_bind(radius)
-            .push(")");
-    };
-    // The place, on `c`.
-    let place = |sql: &mut QueryBuilder<'static, Postgres>| {
-        if let Some(near) = spatial.near {
-            circle(sql, near);
+    }
+    /// `c` holds the tags among its labels.
+    fn labelled(&self, sql: &mut QueryBuilder<'static, Postgres>) {
+        sql.push(if self.all_labels {
+            "c.labels@>"
+        } else {
+            "c.labels&&"
+        })
+        .push_bind(self.tags.to_vec());
+    }
+    /// Some filter other than the place and the catalogue is set.
+    fn filtered(&self) -> bool {
+        self.types.is_some()
+            || self.excluded.is_some()
+            || self.hosts.is_some()
+            || !self.tags.is_empty()
+    }
+    /// ` AND` the place, on `c`.
+    fn place(&self, sql: &mut QueryBuilder<'static, Postgres>) {
+        if let Some(near) = self.spatial.near {
+            push_circle(sql, near);
         }
-        if let Some(bbox) = &spatial.bbox {
+        if let Some(bbox) = &self.spatial.bbox {
             push_boxes(sql, &bbox.split());
         }
-    };
-    // Each catalogue's name as a literal: the planner matches it to that catalogue's partial
-    // `point` indexes, which a bound value (a generic plan) would not.
-    let literals: Vec<String> = read_from
-        .iter()
-        .filter_map(|c| crate::catalogue::Catalogue::parse(c))
-        .map(|c| format!("'{}'", c.name()))
-        .collect();
-    let boxes: Vec<Option<[f64; 4]>> = match (&spatial.near, &spatial.bbox) {
-        (None, Some(bbox)) => bbox.split().into_iter().map(Some).collect(),
-        _ => vec![None],
-    };
-    // One branch per catalogue (and box), each its `limit` nearest to the centre in its own
-    // index; with a filter, of its `scan` nearest.
-    let nearest_branches =
-        |sql: &mut QueryBuilder<'static, Postgres>, columns: &str, limit: i64| {
-            let scan = filtered.then(|| scan_per_branch(cap, literals.len() * boxes.len()) as i64);
-            // Nearest first to the circle's centre, or to the box's.
-            let order = |sql: &mut QueryBuilder<'static, Postgres>, b: Option<[f64; 4]>| match (
-                spatial.near,
-                b,
-            ) {
-                (Some(near), _) => {
-                    sql.push(" ORDER BY c.point::geography<->ST_SetSRID(ST_MakePoint(")
-                        .push_bind(near.1)
-                        .push(",")
-                        .push_bind(near.0)
-                        .push("),4326)::geography");
-                }
-                (None, Some(b)) => {
-                    sql.push(" ORDER BY c.point<->ST_SetSRID(ST_MakePoint(")
-                        .push_bind((b[0] + b[2]) / 2.0)
-                        .push(",")
-                        .push_bind((b[1] + b[3]) / 2.0)
-                        .push("),4326)");
-                }
-                (None, None) => {}
-            };
-            let mut first = true;
-            for literal in &literals {
-                for b in &boxes {
-                    if !first {
-                        sql.push(" UNION ALL ");
-                    }
-                    first = false;
-                    sql.push("(SELECT ").push(columns).push(" FROM ");
-                    if scan.is_some() {
-                        sql.push("(SELECT ").push(SCAN_COLUMNS).push(" FROM ");
-                    }
-                    sql.push("catalogue_card c WHERE c.catalogue=")
-                        .push(literal.as_str());
-                    if scan.is_none() {
-                        filters(sql, false, false);
-                    }
-                    match (spatial.near, b) {
-                        (Some(near), _) => {
-                            circle(sql, near);
-                            if let Some(bbox) = &spatial.bbox {
-                                push_boxes(sql, &bbox.split());
-                            }
-                        }
-                        (None, Some(b)) => push_boxes(sql, std::slice::from_ref(b)),
-                        (None, None) => {}
-                    }
-                    order(sql, *b);
-                    if let Some(scan) = scan {
-                        sql.push(" LIMIT ").push_bind(scan).push(") c WHERE true");
-                        filters(sql, false, false);
-                        order(sql, *b);
-                    }
-                    sql.push(" LIMIT ").push_bind(limit).push(")");
-                }
-            }
+    }
+    /// A branch per catalogue.
+    fn each(&self) -> Vec<Branch> {
+        self.catalogues.iter().map(|c| (c.clone(), None)).collect()
+    }
+    /// Each catalogue's host, each its own branch (at most 10 hosts of 7 catalogues).
+    fn host_branches(&self) -> Option<Vec<Branch>> {
+        let hosts = self.hosts.as_ref()?;
+        Some(
+            self.catalogues
+                .iter()
+                .flat_map(|c| {
+                    hosts
+                        .iter()
+                        .map(move |h| (c.clone(), Some(("catalogue_card_host(c.uri)", h.clone()))))
+                })
+                .collect(),
+        )
+    }
+    /// The best known of `branches` through every filter (and the place when `in_place`), each
+    /// branch in its index's order looking at a bounded number of cards, [`CARD_BRANCHES`] a read.
+    /// `shared`: the branches share [`CARD_SCAN`] times `cap` cards strictly (a follow-up read of
+    /// many types or hosts after other reads, looking at a few cards of each), else each looks at
+    /// its share and at least [`FAMOUS_PROBE`] times `cap`.
+    async fn branches(
+        &self,
+        branches: Vec<Branch>,
+        one_type: bool,
+        one_host: bool,
+        in_place: bool,
+        shared: bool,
+    ) -> Result<Vec<FamedCard>, ApiError> {
+        let cap = self.cap;
+        let scan = if shared {
+            (CARD_SCAN * cap / branches.len().max(1)).max(1)
+        } else {
+            scan_per_branch(cap, branches.len())
         };
-    let each: Vec<Branch> = read_from.iter().map(|c| (c.clone(), None)).collect();
-    // Each catalogue's type let in.
-    let typed: Option<Vec<Branch>> = (types.is_some() || excluded.is_some())
-        .then(|| {
-            let mut branches = vec![];
-            for (catalogue, kept) in &let_in {
-                let types = kept.clone().or_else(|| types.clone())?;
-                branches.extend(
-                    types
-                        .into_iter()
-                        .map(|t| (catalogue.clone(), Some(("c.type", t)))),
-                );
-            }
-            Some(branches)
-        })
-        .flatten();
-    // Each catalogue's host, each its own branch (at most 10 hosts of 7 catalogues).
-    let host_branches: Option<Vec<Branch>> = hosts.as_ref().map(|hosts| {
-        read_from
-            .iter()
-            .flat_map(|c| {
-                hosts
-                    .iter()
-                    .map(move |h| (c.clone(), Some(("catalogue_card_host(c.uri)", h.clone()))))
-            })
-            .collect()
-    });
-    // The best known of `branches` through every filter (and the place when `in_place`), each
-    // branch in its index's order looking at a bounded number of cards, [`CARD_BRANCHES`] a read.
-    // `shared`: the branches share [`CARD_SCAN`] times `cap` cards strictly (a follow-up read of
-    // many types or hosts after other reads, looking at a few cards of each), else each looks at
-    // its share and at least [`FAMOUS_PROBE`] times `cap`.
-    let branch_reads = |branches: Vec<Branch>,
-                        one_type: bool,
-                        one_host: bool,
-                        in_place: bool,
-                        shared: bool| async move {
         let mut rows: Vec<FamedCard> = vec![];
         for part in branches.chunks(CARD_BRANCHES) {
-            let scan = if shared {
-                (CARD_SCAN * cap / branches.len().max(1)).max(1)
-            } else {
-                scan_per_branch(cap, branches.len())
-            };
             rows.extend(
-                read_cards::<FamedCard>(pool, Plan::Ordered, deadline, |sql| {
+                read_cards::<FamedCard>(self.pool, Plan::Ordered, self.deadline, |sql| {
                     by_fame(
                         sql,
                         CARD_READ_COLUMNS,
                         part,
                         &|sql| {
-                            filters(sql, one_type, one_host);
+                            self.filters(sql, one_type, one_host);
                             if in_place {
-                                place(sql);
+                                self.place(sql);
                             }
                         },
                         cap,
@@ -2825,153 +2793,284 @@ async fn best_known_cards(
                 .await?,
             );
         }
-        Ok::<_, ApiError>(rows)
-    };
-    let mut rows: Vec<FamedCard> =
-        if let (Some("distance"), Some(near), None) = (sort, spatial.near, inside) {
-            // The nearest in the circle, each catalogue's in its own geography index, then in that
-            // order with the card ID for equal distances.
-            read_cards(pool, Plan::Nearest, deadline, |sql| {
-                sql.push("SELECT c.id,c.uri,c.type,c.catalogue,c.keys,c.fame FROM (");
-                nearest_branches(
-                    sql,
-                    "c.id,c.uri,c.type,c.catalogue,c.keys,c.fame,c.point",
-                    cap as i64,
-                );
-                sql.push(") c ORDER BY c.point::geography<->ST_SetSRID(ST_MakePoint(")
+        Ok(rows)
+    }
+    /// One branch per catalogue (and box), each its `limit` nearest to the centre in its own
+    /// index; with a filter, of its `scan` nearest.
+    fn nearest_branches(
+        &self,
+        sql: &mut QueryBuilder<'static, Postgres>,
+        columns: &str,
+        limit: i64,
+    ) {
+        let spatial = self.spatial;
+        // Each catalogue's name as a literal: the planner matches it to that catalogue's partial
+        // `point` indexes, which a bound value (a generic plan) would not.
+        let literals: Vec<String> = self
+            .catalogues
+            .iter()
+            .filter_map(|c| crate::catalogue::Catalogue::parse(c))
+            .map(|c| format!("'{}'", c.name()))
+            .collect();
+        let boxes: Vec<Option<[f64; 4]>> = match (&spatial.near, &spatial.bbox) {
+            (None, Some(bbox)) => bbox.split().into_iter().map(Some).collect(),
+            _ => vec![None],
+        };
+        let scan = self
+            .filtered()
+            .then(|| scan_per_branch(self.cap, literals.len() * boxes.len()) as i64);
+        // Nearest first to the circle's centre, or to the box's.
+        let order = |sql: &mut QueryBuilder<'static, Postgres>, b: Option<[f64; 4]>| match (
+            spatial.near,
+            b,
+        ) {
+            (Some(near), _) => {
+                sql.push(" ORDER BY c.point::geography<->ST_SetSRID(ST_MakePoint(")
                     .push_bind(near.1)
                     .push(",")
                     .push_bind(near.0)
-                    .push("),4326)::geography,c.id LIMIT ")
-                    .push_bind(cap as i64);
-            })
-            .await?
-        } else if spatial.near.is_some()
-            || spatial.bbox.is_some()
-            || inside.is_some()
-            || !tags.is_empty()
-        {
-            // The best known first, kept when in the place and through every filter.
-            let mut rows: Vec<FamedCard> = read_cards(pool, Plan::Ordered, deadline, |sql| {
-                sql.push("SELECT ").push(CARD_READ_COLUMNS).push(" FROM (");
-                // A place takes the best known of all catalogues together; one character each
-                // catalogue's own, so a catalogue of lesser known cards still lists its matches.
-                let probe = if inside.is_some() {
-                    each_by_fame
-                } else {
-                    by_fame
-                };
-                probe(sql, SCAN_COLUMNS, &each, &|_| {}, FAMOUS_PROBE * cap, None);
-                sql.push(") c WHERE true");
-                filters(sql, false, false);
-                if let Some(text) = inside {
-                    sql.push(" AND c.name ILIKE ")
-                        .push_bind(like_anywhere(text));
-                }
-                place(sql);
-                sql.push(" ORDER BY c.fame DESC,c.id LIMIT ")
-                    .push_bind(cap as i64);
-            })
-            .await?;
-            if rows.len() < cap && inside.is_none() {
-                if !tags.is_empty() {
-                    // Fewer: a common label's cards among each catalogue's best known (its fame
-                    // index in order, looking at a bounded number of cards), in the place.
-                    rows.extend(branch_reads(each.clone(), false, false, true, false).await?);
-                    // And a rare label's cards, through the labels index alone: the first
-                    // [`CARD_SCAN`] times `cap` cards holding the labels it gives, the place and
-                    // every other filter checked on those alone, so a common label in a small place
-                    // looks at no more (a label on more cards gives the best known of those read
-                    // first, never all of them). The index still lists every holder before the
-                    // limit: its bitmap grows with the label's cards (`stepF` PERF).
-                    rows.extend(
-                        read_cards::<FamedCard>(pool, Plan::KeyIndex, deadline, |sql| {
-                            sql.push("SELECT ")
-                                .push(CARD_READ_COLUMNS)
-                                .push(" FROM (SELECT ")
-                                .push(SCAN_COLUMNS)
-                                .push(" FROM catalogue_card c WHERE ")
-                                .push(if all_labels {
-                                    "c.labels@>"
-                                } else {
-                                    "c.labels&&"
-                                })
-                                .push_bind(tags.to_vec())
-                                .push(" LIMIT ")
-                                .push_bind((CARD_SCAN * cap) as i64)
-                                // The catalogues that are on are kept among those read, so the
-                                // cards of one switched off but not dropped count toward the
-                                // limit: they cost the read no more than any other card.
-                                .push(") c WHERE c.catalogue=ANY(")
-                                .push_bind(read_from.clone())
-                                .push(")");
-                            filters(sql, false, false);
-                            place(sql);
-                            sql.push(" ORDER BY c.fame DESC,c.id LIMIT ")
-                                .push_bind(cap as i64);
-                        })
-                        .await?,
-                    );
-                }
-                // The rows so far, each card once: the reads below run only while they are fewer
-                // than `cap`.
-                let full = |rows: &mut Vec<FamedCard>| {
-                    rows.sort_by(|a, b| b.5.total_cmp(&a.5).then(a.0.cmp(&b.0)));
-                    rows.dedup_by_key(|r| r.0);
-                    rows.len() >= cap
-                };
-                if (spatial.near.is_some() || spatial.bbox.is_some()) && !full(&mut rows) {
-                    // Fewer: the nearest to the circle's centre, or to each box's, in it too (in the
-                    // index's nearest-first order: at equal distances at the end, either may be
-                    // read), those through every filter among a bounded number of them.
-                    let nearest = (NEAREST_CARDS * cap) as i64;
-                    rows.extend(
-                        read_cards::<FamedCard>(pool, Plan::Nearest, deadline, |sql| {
-                            sql.push("SELECT * FROM (");
-                            nearest_branches(sql, CARD_READ_COLUMNS, nearest);
-                            sql.push(") b");
-                        })
-                        .await?,
-                    );
-                }
-                // Still fewer, with a type or host filter: also the best known of each type (or
-                // host) let in, kept in the place and through the labels: a rare type in an area
-                // dense with others. The branches share [`CARD_SCAN`] times `cap` cards.
-                if let Some(branches) = typed.clone().or_else(|| host_branches.clone()) {
-                    if !full(&mut rows) {
-                        rows.extend(branch_reads(branches, false, false, true, true).await?);
-                    }
-                }
+                    .push("),4326)::geography");
             }
-            rows
-        } else if let Some(branches) = typed.clone() {
-            if excluded.is_some() && types.is_none() {
+            (None, Some(b)) => {
+                sql.push(" ORDER BY c.point<->ST_SetSRID(ST_MakePoint(")
+                    .push_bind((b[0] + b[2]) / 2.0)
+                    .push(",")
+                    .push_bind((b[1] + b[3]) / 2.0)
+                    .push("),4326)");
+            }
+            (None, None) => {}
+        };
+        let mut first = true;
+        for literal in &literals {
+            for b in &boxes {
+                if !first {
+                    sql.push(" UNION ALL ");
+                }
+                first = false;
+                sql.push("(SELECT ").push(columns).push(" FROM ");
+                if scan.is_some() {
+                    sql.push("(SELECT ").push(SCAN_COLUMNS).push(" FROM ");
+                }
+                sql.push("catalogue_card c WHERE c.catalogue=")
+                    .push(literal.as_str());
+                if scan.is_none() {
+                    self.filters(sql, false, false);
+                }
+                match (spatial.near, b) {
+                    (Some(near), _) => {
+                        push_circle(sql, near);
+                        if let Some(bbox) = &spatial.bbox {
+                            push_boxes(sql, &bbox.split());
+                        }
+                    }
+                    (None, Some(b)) => push_boxes(sql, std::slice::from_ref(b)),
+                    (None, None) => {}
+                }
+                order(sql, *b);
+                if let Some(scan) = scan {
+                    sql.push(" LIMIT ").push_bind(scan).push(") c WHERE true");
+                    self.filters(sql, false, false);
+                    order(sql, *b);
+                }
+                sql.push(" LIMIT ").push_bind(limit).push(")");
+            }
+        }
+    }
+    /// `sort=distance`: the nearest in the circle, each catalogue's in its own geography index,
+    /// then in that order with the card ID for equal distances.
+    async fn nearest_first(&self, near: (f64, f64, f64)) -> Result<Vec<FamedCard>, ApiError> {
+        let cap = self.cap as i64;
+        read_cards(self.pool, Plan::Nearest, self.deadline, |sql| {
+            sql.push("SELECT c.id,c.uri,c.type,c.catalogue,c.keys,c.fame FROM (");
+            self.nearest_branches(
+                sql,
+                "c.id,c.uri,c.type,c.catalogue,c.keys,c.fame,c.point",
+                cap,
+            );
+            sql.push(") c ORDER BY c.point::geography<->ST_SetSRID(ST_MakePoint(")
+                .push_bind(near.1)
+                .push(",")
+                .push_bind(near.0)
+                .push("),4326)::geography,c.id LIMIT ")
+                .push_bind(cap);
+        })
+        .await
+    }
+    /// With a place, tags or one character (`inside`), which no index of the best known serves:
+    /// the best known first, kept when through every filter, then, while they are fewer than
+    /// `cap`, the reads those filters have an index for.
+    async fn kept_among_many(&self, inside: Option<&str>) -> Result<Vec<FamedCard>, ApiError> {
+        let mut rows = self.famous(inside).await?;
+        if rows.len() >= self.cap || inside.is_some() {
+            return Ok(rows);
+        }
+        if !self.tags.is_empty() {
+            // Fewer: a common label's cards among each catalogue's best known (its fame index in
+            // order, looking at a bounded number of cards), in the place, and a rare label's
+            // cards.
+            rows.extend(
+                self.branches(self.each(), false, false, true, false)
+                    .await?,
+            );
+            rows.extend(self.label_holders().await?);
+        }
+        // The rows so far, each card once: the reads below run only while they are fewer than
+        // `cap`.
+        let full = |rows: &mut Vec<FamedCard>| {
+            by_fame_once(rows);
+            rows.len() >= self.cap
+        };
+        if (self.spatial.near.is_some() || self.spatial.bbox.is_some()) && !full(&mut rows) {
+            // Fewer: the nearest to the circle's centre, or to each box's, in it too (in the
+            // index's nearest-first order: at equal distances at the end, either may be read),
+            // those through every filter among a bounded number of them.
+            let nearest = (NEAREST_CARDS * self.cap) as i64;
+            rows.extend(
+                read_cards::<FamedCard>(self.pool, Plan::Nearest, self.deadline, |sql| {
+                    sql.push("SELECT * FROM (");
+                    self.nearest_branches(sql, CARD_READ_COLUMNS, nearest);
+                    sql.push(") b");
+                })
+                .await?,
+            );
+        }
+        // Still fewer, with a type or host filter: also the best known of each type (or host) let
+        // in, kept in the place and through the labels: a rare type in an area dense with others.
+        // The branches share [`CARD_SCAN`] times `cap` cards.
+        if let Some(branches) = self.typed.clone().or_else(|| self.host_branches()) {
+            if !full(&mut rows) {
+                rows.extend(self.branches(branches, false, false, true, true).await?);
+            }
+        }
+        Ok(rows)
+    }
+    /// The best known cards kept when in the place and through every filter. A place or a tag
+    /// takes the best known of all catalogues together; one character (`inside`) each catalogue's
+    /// own, so a catalogue of lesser known cards still lists its matches.
+    async fn famous(&self, inside: Option<&str>) -> Result<Vec<FamedCard>, ApiError> {
+        let each = self.each();
+        read_cards(self.pool, Plan::Ordered, self.deadline, |sql| {
+            sql.push("SELECT ").push(CARD_READ_COLUMNS).push(" FROM (");
+            let probe = if inside.is_some() {
+                each_by_fame
+            } else {
+                by_fame
+            };
+            probe(
+                sql,
+                SCAN_COLUMNS,
+                &each,
+                &|_| {},
+                FAMOUS_PROBE * self.cap,
+                None,
+            );
+            sql.push(") c WHERE true");
+            self.filters(sql, false, false);
+            if let Some(text) = inside {
+                sql.push(" AND c.name ILIKE ")
+                    .push_bind(like_anywhere(text));
+            }
+            self.place(sql);
+            sql.push(" ORDER BY c.fame DESC,c.id LIMIT ")
+                .push_bind(self.cap as i64);
+        })
+        .await
+    }
+    /// The best known of the first [`CARD_SCAN`] times `cap` cards holding the labels, through the
+    /// labels index alone, the place and every other filter checked on those alone, so a common
+    /// label in a small place looks at no more (a label on more cards gives the best known of
+    /// those read first, never all of them). The index still lists every holder before the limit:
+    /// its bitmap grows with the label's cards (`stepF` PERF).
+    async fn label_holders(&self) -> Result<Vec<FamedCard>, ApiError> {
+        read_cards(self.pool, Plan::KeyIndex, self.deadline, |sql| {
+            sql.push("SELECT ")
+                .push(CARD_READ_COLUMNS)
+                .push(" FROM (SELECT ")
+                .push(SCAN_COLUMNS)
+                .push(" FROM catalogue_card c WHERE ");
+            self.labelled(sql);
+            sql.push(" LIMIT ")
+                .push_bind((CARD_SCAN * self.cap) as i64)
+                // The catalogues that are on are kept among those read, so the cards of one
+                // switched off but not dropped count toward the limit: they cost the read no more
+                // than any other card.
+                .push(") c WHERE c.catalogue=ANY(")
+                .push_bind(self.catalogues.clone())
+                .push(")");
+            self.filters(sql, false, false);
+            self.place(sql);
+            sql.push(" ORDER BY c.fame DESC,c.id LIMIT ")
+                .push_bind(self.cap as i64);
+        })
+        .await
+    }
+    /// Without a place or tags: the best known by the index of what is asked, a type's, a host's
+    /// or a catalogue's.
+    async fn by_index(&self) -> Result<Vec<FamedCard>, ApiError> {
+        if let Some(branches) = self.typed.clone() {
+            if self.excluded.is_some() && self.types.is_none() {
                 // Fast path for `exclude_type` alone: try one fame-ordered read per remaining
                 // catalogue first, falling back to per-type branches only when fewer than `cap`
                 // cards match.
-                let mut found = branch_reads(each.clone(), false, false, false, false).await?;
-                if found.len() < cap {
-                    found.extend(branch_reads(branches, true, false, false, false).await?);
+                let mut found = self
+                    .branches(self.each(), false, false, false, false)
+                    .await?;
+                if found.len() < self.cap {
+                    found.extend(self.branches(branches, true, false, false, false).await?);
                 }
-                found
-            } else {
-                // Types (with a host as a filter of each type's branch).
-                branch_reads(branches, true, false, false, false).await?
+                return Ok(found);
             }
-        } else if let Some(branches) = host_branches.clone() {
-            branch_reads(branches, false, true, false, false).await?
-        } else {
-            branch_reads(each.clone(), false, false, false, false).await?
+            // Types (with a host as a filter of each type's branch).
+            return self.branches(branches, true, false, false, false).await;
+        }
+        if let Some(branches) = self.host_branches() {
+            return self.branches(branches, false, true, false, false).await;
+        }
+        self.branches(self.each(), false, false, false, false).await
+    }
+}
+/// Each of `catalogues` with a card the types let in may name, with a type filter or excluded
+/// types its types let in, of those its cards have: a catalogue left with none is not read
+/// (`exclude_type=Thing` reads no card), and the others by those types. `None` for a catalogue of
+/// more types than are probed: read with the filters as they are. Probed only where it narrows
+/// the reads: with excluded types, or with more types than one read has branches across the
+/// catalogues; a few types are read type by type as they are.
+async fn types_let_in(
+    pool: &PgPool,
+    catalogues: &[String],
+    types: &Option<Vec<String>>,
+    excluded: &Option<Vec<String>>,
+    deadline: Option<std::time::Instant>,
+) -> Result<Vec<(String, Option<Vec<String>>)>, ApiError> {
+    let probe = excluded.is_some()
+        || types
+            .as_ref()
+            .is_some_and(|t| t.len() * catalogues.len() > CARD_BRANCHES);
+    if !probe {
+        return Ok(catalogues.iter().map(|c| (c.clone(), None)).collect());
+    }
+    let wanted: Option<std::collections::HashSet<&String>> =
+        types.as_ref().map(|t| t.iter().collect());
+    let unwanted: std::collections::HashSet<&String> = excluded.iter().flatten().collect();
+    let mut let_in = vec![];
+    for (catalogue, present) in catalogues
+        .iter()
+        .zip(catalogue_types(pool, catalogues, deadline).await?)
+    {
+        let Some(present) = present else {
+            let_in.push((catalogue.clone(), None));
+            continue;
         };
-    rows.sort_by(|a, b| b.5.total_cmp(&a.5).then(a.0.cmp(&b.0)));
-    rows.dedup_by_key(|r| r.0);
-    rows.truncate(cap);
-    let rows: Vec<CardRow> = rows
-        .into_iter()
-        .map(|(id, uri, type_name, catalogue, keys, _)| (id, uri, type_name, catalogue, keys))
-        .collect();
-    let ambiguous = ambiguous_keys(pool, &rows, deadline).await?;
-    with_replacers(pool, catalogues, units_of(rows, &ambiguous), deadline).await
+        let kept: Vec<String> = present
+            .into_iter()
+            .filter(|t| wanted.as_ref().is_none_or(|w| w.contains(t)))
+            .filter(|t| !unwanted.contains(t))
+            .collect();
+        if !kept.is_empty() {
+            let_in.push((catalogue.clone(), Some(kept)));
+        }
+    }
+    Ok(let_in)
 }
 /// The most types of one catalogue [`catalogue_types`] reads.
 const CATALOGUE_TYPES_MAX: i64 = 256;
@@ -3135,6 +3234,16 @@ fn full_catalogue_type_counts(
     }
     let total: i64 = counts.values().sum();
     Ok((total > text_candidates as i64).then_some(counts))
+}
+/// `AND` the circle (latitude, longitude, radius in metres) holds `c.point`.
+fn push_circle(sql: &mut QueryBuilder<'_, Postgres>, (lat, lon, radius): (f64, f64, f64)) {
+    sql.push(" AND ST_DWithin(c.point::geography,ST_SetSRID(ST_MakePoint(")
+        .push_bind(lon)
+        .push(",")
+        .push_bind(lat)
+        .push("),4326)::geography,")
+        .push_bind(radius)
+        .push(")");
 }
 /// `AND` any of the boxes (west, south, east, north) holds `c.point`.
 fn push_boxes(sql: &mut QueryBuilder<'_, Postgres>, boxes: &[[f64; 4]]) {
