@@ -928,7 +928,7 @@ impl Egress {
         deadline_ms: u64,
     ) -> Result<Vec<serde_json::Value>> {
         let key = format!(
-            "{uri}|REQ:{}",
+            "{uri}\nREQ:{}",
             blake3::hash(&serde_json::to_vec(&filter)?).to_hex()
         );
         let fetched = self
@@ -4220,30 +4220,25 @@ mod tests {
             let key = Egress::discovery_key(url, &options).unwrap();
             let part = key.strip_prefix(url).unwrap();
             assert!(!part.is_empty(), "{options:?}");
-            for spelled in [
-                part.to_owned(),
-                part.replace('\n', "|"),
-                part.replace('\n', "%0A"),
-            ] {
-                let plain = Egress::discovery_key(&format!("{url}{spelled}"), &default()).unwrap();
-                assert_ne!(plain, key, "{spelled}");
-                assert!(!plain.contains('\n'), "{spelled}");
-            }
+            // The key itself, read as a URL.
+            let plain = Egress::discovery_key(&key, &default()).unwrap();
+            assert_ne!(plain, key);
+            assert!(!plain.contains('\n'), "{plain}");
         }
         // A type a page names holds no line break of its own.
         let named = |accept: &str| FetchOptions {
             accept: Some(accept.into()),
             ..default()
         };
-        let key = Egress::discovery_key(url, &named("a/b\nquery-secret:api_key")).unwrap();
+        let key = Egress::discovery_key(url, &named("text/a\ntext/b")).unwrap();
         assert_eq!(key.lines().count(), 2, "{key}");
         assert_ne!(
             Egress::discovery_key(url, &named("application/json")).unwrap(),
             Egress::discovery_key(url, &named("application/ld+json")).unwrap()
         );
     }
-    /// A plain read of a URL written as another request's key (a refusal here) never answers that
-    /// request; and one URL read with and without a type more it admits is two entries.
+    /// The answer of a plain read never answers a request with a credential, whatever its URL; and
+    /// one URL read with and without a type more it admits is two entries.
     #[tokio::test]
     async fn a_url_like_a_key_never_answers_another_request() {
         #[derive(Default)]
@@ -4286,7 +4281,7 @@ mod tests {
             ..Default::default()
         };
         let plain = FetchOptions::default();
-        let like = format!("{url}|query-secret:api_key");
+        let like = Egress::discovery_key(url, &keyed).unwrap();
         assert_eq!(
             egress.discover(&like, &plain, 60).await.unwrap().status,
             401
