@@ -152,8 +152,9 @@ Git tags, releases or deployments.
 
 ### How a tag is published
 
-Only a pushed, valid `v`-prefixed SemVer tag of at most 128 characters publishes
-(`scripts/ci/release-tag`):
+Only a pushed, valid `v`-prefixed SemVer tag of at most 128 characters publishes, and only when it
+names the version in the tagged commit's `Cargo.toml` (`v1.2.3` for `version = "1.2.3"`;
+`scripts/ci/release-tag`). Any other tag fails the publishing job before it logs in:
 
 | Git tag | Image tags under `ghcr.io/pubky/pinakes` |
 | --- | --- |
@@ -234,9 +235,9 @@ releases can push new versions.
 
 ### Release a version
 
-First update the workspace version, complete review and CI on that commit, and check the
-repository settings above. These commands create and push the signed tag; they don't deploy the
-image:
+First update the workspace version (a tag that names another version publishes nothing), complete
+review and CI on that commit, and check the repository settings above. These commands create and
+push the signed tag; they don't deploy the image:
 
 ```sh
 VERSION=v0.3.0

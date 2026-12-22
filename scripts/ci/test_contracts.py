@@ -1061,18 +1061,49 @@ if '--raw' in sys.argv or '--dry-run' in sys.argv:
         for name in names:
             self.assertIn(f'`{name}`', prerequisites)
 
+    def release_tag(self, tag, version):
+        """scripts/ci/release-tag for `tag` in a repository whose Cargo.toml says `version`."""
+        with tempfile.TemporaryDirectory(prefix='ci-tag-') as d:
+            # A crate's version is not the workspace's.
+            (Path(d) / 'Cargo.toml').write_text(
+                f'[workspace.package]\nversion = "{version}"\n[workspace.dependencies]\naxum = {{ version = "9.9.9" }}\n')
+            return subprocess.run(['python3', str(ROOT / 'scripts/ci/release-tag'), tag], cwd=d,
+                                  capture_output=True, text=True)
+
     def test_semver_classification_and_rejection(self):
         cases = {'v1.2.3': 'true', 'v0.0.0': 'true', 'v1.2.3-rc.1': 'false',
                  'v1.2.3-beta.0+build.9': 'false', 'v1.2.3+build.9': 'true'}
         for tag, latest in cases.items():
-            p = subprocess.run(['python3', 'scripts/ci/release-tag', tag], cwd=ROOT, capture_output=True, text=True)
+            p = self.release_tag(tag, tag[1:])
             self.assertEqual(p.returncode, 0, p.stderr)
             image_tag = tag.replace('+', '_')
             self.assertEqual(p.stdout, f'latest={latest}\ntag={image_tag}\n')
         for tag in ['main', 'v1.2', 'v01.2.3', 'v1.2.3-01', 'v1.2.3-', 'v1.2.3\nx=1', 'v1.2.3-rc..1', 'v1.2.3-' + 'a' * 128]:
-            p = subprocess.run(['python3', 'scripts/ci/release-tag', tag], cwd=ROOT, capture_output=True, text=True)
+            p = self.release_tag(tag, '1.2.3')
+            self.assertNotEqual(p.returncode, 0, tag)
+            self.assertIn('Expected a v-prefixed SemVer tag', p.stderr)
+            self.assertEqual(p.stdout, '')
+
+    def test_a_tag_that_is_not_the_cargo_version_publishes_nothing(self):
+        for tag, version in [('v1.2.4', '1.2.3'), ('v1.2.3', '1.2.3-rc.1'), ('v1.2.3-rc.1', '1.2.3'),
+                             ('v1.2.3+build.9', '1.2.3'), ('v9.9.9', '1.2.3')]:
+            p = self.release_tag(tag, version)
             self.assertNotEqual(p.returncode, 0, tag)
             self.assertEqual(p.stdout, '')
+            self.assertIn(f'::error::Tag {tag} is not the version in Cargo.toml ({version}); nothing is published.', p.stderr)
+        # The repository's own version is one a tag can name.
+        version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['package']['version']
+        p = subprocess.run(['python3', 'scripts/ci/release-tag', f'v{version}'], cwd=ROOT, capture_output=True, text=True)
+        self.assertEqual(p.returncode, 0, p.stderr)
+        # Both publishing jobs check it in the tagged checkout, before they log in to the registry.
+        for name in ['publish', 'manifest']:
+            job = workflow()['jobs'][name]
+            check = step_index(job, lambda st: st.get('run') == 'python3 scripts/ci/release-tag "$RELEASE_TAG" >> "$GITHUB_OUTPUT"',
+                               'checking the tag')
+            self.assertEqual(job['steps'][check]['env'], {'RELEASE_TAG': '${{ github.ref_name }}'})
+            self.assertNotIn('working-directory', job['steps'][check])
+            login = step_index(job, lambda st: st.get('uses', '').startswith('docker/login-action@'), 'logging in')
+            self.assertLess(check, login)
 
 
 if __name__ == '__main__':
