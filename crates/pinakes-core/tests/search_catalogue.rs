@@ -1786,7 +1786,9 @@ async fn card_reads_without_text_skip_a_catalogue_that_is_off(pool: PgPool) {
         let read = card_rows_read(&api::card_read_plans());
         assert_eq!(page.first().map(String::as_str), Some(first), "{path}");
         assert!(!page.iter().any(|n| n.starts_with("Alp")), "{path}");
-        assert!(read > 0 && read <= 100, "{path}: {read} card rows read");
+        // With a place, the best known are 40 index entries to their end, 40 in the bitmap and 40
+        // rows; then the 30 hills.
+        assert!(read > 0 && read <= 160, "{path}: {read} card rows read");
     }
 }
 
@@ -1958,6 +1960,48 @@ async fn one_character_reads_each_catalogue_s_best_known(pool: PgPool) {
     let mut found = names(&common::get(&app, "/v1/search?q=%E7%8C%AB").await);
     found.sort();
     assert_eq!(found, ["猫 1", "猫 2", "猫 3"]);
+}
+
+/// A read of a catalogue's best known cards ends at the last of them by fame, then by ID: of cards
+/// all as known as each other it looks at the first by ID, no more and no fewer, and a catalogue
+/// of fewer cards is read whole.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_best_known_end_among_cards_of_one_fame(pool: PgPool) {
+    let named = |n: usize| match n % 3 {
+        0 => format!("猫 {n}"),
+        _ => format!("Card {n}"),
+    };
+    let many: Vec<Card> = (1..=200)
+        .map(|n| card(n, &named(n), "Person", &[], None, 0.5))
+        .collect();
+    import(&pool, Catalogue::Wikidata, &many).await;
+    let few: Vec<Card> = (201..=212)
+        .map(|n| {
+            let mut c = card(n, &named(n), "MusicGroup", &[], None, 0.5);
+            c.source_id = format!("artist/{n}");
+            c
+        })
+        .collect();
+    import(&pool, Catalogue::Musicbrainz, &few).await;
+    // Twice cap (20) best known of each catalogue.
+    let mut expected: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM (SELECT name,row_number() OVER (PARTITION BY catalogue ORDER BY fame DESC,id) AS nth FROM catalogue_card) c WHERE nth<=40 AND name LIKE '猫%'",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!((16..=18).contains(&expected.len()), "{expected:?}");
+    let index = search_index::SearchIndex::in_memory();
+    index.set_catalogues(&Catalogue::ALL.map(|c| c.name()));
+    let mut config = Config::default();
+    config.search.text_candidates = 20;
+    let mut state = AppState::new(pool.clone(), config).unwrap();
+    state.search_index = index.clone();
+    let app = api::router(state);
+    let mut found = names(&common::get(&app, "/v1/search?q=%E7%8C%AB&limit=100").await);
+    found.sort();
+    expected.sort();
+    assert_eq!(found, expected);
 }
 
 /// Whether a key two catalogues' listed cards share names one card of each (so the cards merge)
@@ -3436,9 +3480,10 @@ async fn a_rare_label_beside_excluded_types_reads_its_holders_alone(pool: PgPool
         }
         assert_eq!(found, expected, "{path}");
         // One probe of each of the 83 types (kept after the first search), the best known the
-        // search reads first (40) and the 15 cards holding a tag, never the best known of the
-        // catalogue (44) and of each of the 81 types let in (400 in all).
-        assert!(read <= 140, "{path}: {read} card rows read from the table");
+        // search reads first (40, once more where a page is not all visible to the index alone)
+        // and the 15 cards holding a tag, never the best known of the catalogue (400) and of each
+        // of the 81 types let in (400 in all).
+        assert!(read <= 180, "{path}: {read} card rows read from the table");
     }
     // Without tags, the same search lists the best known of the types let in.
     let path = format!("/v1/search?limit=20&exclude_type=MusicGroup,MusicRecording&sort=activity&{boost}&collapse=group&facet=type,tags");
