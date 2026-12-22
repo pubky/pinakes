@@ -1115,9 +1115,11 @@ impl Egress {
         )
         .await
     }
-    /// The cache key of a request: its URL and a hash of what else identifies it (its body, and
-    /// its headers or else its `cache_tag`). A key holds the URL, which may carry credentials in
-    /// its query: never log one.
+    /// The cache key of a request: its URL, then a line for each option that makes it another
+    /// request than a plain read of that URL (a hash of its body, and its headers or else its
+    /// `cache_tag`; its caps; the types it asks for and admits). A serialized URL holds no line
+    /// break and no part does either, so no URL reads as another's key. A key holds the URL,
+    /// which may carry credentials in its query: never log one.
     fn discovery_key(uri: &str, options: &FetchOptions) -> Result<String> {
         options.one_body()?;
         let mut url = Url::parse(uri)?;
@@ -1134,28 +1136,35 @@ impl Egress {
                     serde_json::to_vec(&(&options.json_body, &options.form_body, &options.headers))?
                 }
             };
-            key.push_str(&format!("|request:{}", blake3::hash(&identity).to_hex()));
+            key.push_str(&format!("\nrequest:{}", blake3::hash(&identity).to_hex()));
         }
         // A read with another cap gets another answer (a refusal is replayed only to its cap).
         if options.body_cap.is_some() || options.feed_cap.is_some() {
             key.push_str(&format!(
-                "|cap:{}:{}",
+                "\ncap:{}:{}",
                 options.body_cap.unwrap_or(0),
                 options.feed_cap.unwrap_or(0)
             ));
         }
         // A feed read further is another answer than one cut at the page cap.
         if let Some(n) = options.feed_read {
-            key.push_str(&format!("|read:{n}"));
+            key.push_str(&format!("\nread:{n}"));
         }
         if options.keep_redirect {
-            key.push_str("|redirect");
+            key.push_str("\nredirect");
         }
         // A request with a credential in its query is another request than the same URL asked
         // without one: an anonymous read's answer (a 401) never answers it. By the parameter's
         // name, never its value.
         if let Some((name, _)) = &options.query_secret {
-            key.push_str(&format!("|query-secret:{name}"));
+            key.push_str(&format!("\nquery-secret:{name}"));
+        }
+        // The types asked for (`accept`, which a page can name) and admitted (`extra_types`)
+        // decide the answer: a type one read refuses, another takes. As JSON, which escapes a
+        // line break.
+        if options.accept.is_some() || !options.extra_types.is_empty() {
+            let types = serde_json::to_string(&(&options.accept, options.extra_types))?;
+            key.push_str(&format!("\ntypes:{types}"));
         }
         Ok(key)
     }
@@ -4173,6 +4182,126 @@ mod tests {
         };
         let error = egress.fetch_with(url, &plain).await.unwrap_err();
         assert_eq!(super::super::error_class(&error), "policy");
+    }
+    /// No URL is another request's cache key: what makes a request another one than a plain read
+    /// of its URL follows a line break, which a serialized URL never holds.
+    #[test]
+    fn no_url_spells_another_request_s_key() {
+        let url = "https://api.example.org/3/find/tt1?external_source=imdb_id";
+        let default = FetchOptions::default;
+        for options in [
+            FetchOptions {
+                query_secret: Some(("api_key", "SECRETKEY".into())),
+                sensitive: true,
+                ..default()
+            },
+            FetchOptions {
+                cache_tag: Some("tmdb".into()),
+                ..default()
+            },
+            FetchOptions {
+                body_cap: Some(8 * BODY_CAP),
+                ..default()
+            },
+            FetchOptions {
+                feed_read: Some(4 * BODY_CAP),
+                ..default()
+            },
+            FetchOptions {
+                keep_redirect: true,
+                ..default()
+            },
+            FetchOptions {
+                accept: Some("application/json".into()),
+                extra_types: &["text/javascript"],
+                ..default()
+            },
+        ] {
+            let key = Egress::discovery_key(url, &options).unwrap();
+            let part = key.strip_prefix(url).unwrap();
+            assert!(!part.is_empty(), "{options:?}");
+            for spelled in [
+                part.to_owned(),
+                part.replace('\n', "|"),
+                part.replace('\n', "%0A"),
+            ] {
+                let plain = Egress::discovery_key(&format!("{url}{spelled}"), &default()).unwrap();
+                assert_ne!(plain, key, "{spelled}");
+                assert!(!plain.contains('\n'), "{spelled}");
+            }
+        }
+        // A type a page names holds no line break of its own.
+        let named = |accept: &str| FetchOptions {
+            accept: Some(accept.into()),
+            ..default()
+        };
+        let key = Egress::discovery_key(url, &named("a/b\nquery-secret:api_key")).unwrap();
+        assert_eq!(key.lines().count(), 2, "{key}");
+        assert_ne!(
+            Egress::discovery_key(url, &named("application/json")).unwrap(),
+            Egress::discovery_key(url, &named("application/ld+json")).unwrap()
+        );
+    }
+    /// A plain read of a URL written as another request's key (a refusal here) never answers that
+    /// request; and one URL read with and without a type more it admits is two entries.
+    #[tokio::test]
+    async fn a_url_like_a_key_never_answers_another_request() {
+        #[derive(Default)]
+        struct Guarded(AtomicUsize);
+        #[async_trait]
+        impl Transport for Guarded {
+            async fn get(&self, url: &Url, addresses: &[SocketAddr]) -> Result<Fetched> {
+                self.get_with(url, addresses, &FetchOptions::default())
+                    .await
+            }
+            async fn get_with(
+                &self,
+                url: &Url,
+                _: &[SocketAddr],
+                options: &FetchOptions,
+            ) -> Result<Fetched> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(Fetched::answer(
+                    url.clone(),
+                    if options.query_secret.is_some() {
+                        200
+                    } else {
+                        401
+                    },
+                    "application/json".into(),
+                    b"{}".to_vec(),
+                ))
+            }
+        }
+        let transport = Arc::new(Guarded::default());
+        let egress = Egress::with_backends(
+            EgressConfig::default(),
+            Arc::new(FakeDns),
+            transport.clone(),
+        );
+        let url = "https://api.example.org/3/find/tt1?external_source=imdb_id";
+        let keyed = FetchOptions {
+            query_secret: Some(("api_key", "SECRETKEY".into())),
+            sensitive: true,
+            ..Default::default()
+        };
+        let plain = FetchOptions::default();
+        let like = format!("{url}|query-secret:api_key");
+        assert_eq!(
+            egress.discover(&like, &plain, 60).await.unwrap().status,
+            401
+        );
+        assert_eq!(egress.discover(url, &keyed, 60).await.unwrap().status, 200);
+        let asked = || transport.0.load(Ordering::SeqCst);
+        assert_eq!(asked(), 2);
+        let script = FetchOptions {
+            extra_types: &["text/javascript"],
+            ..Default::default()
+        };
+        for (options, total) in [(&plain, 3), (&script, 4), (&plain, 4), (&script, 4)] {
+            egress.discover(url, options, 60).await.unwrap();
+            assert_eq!(asked(), total);
+        }
     }
     /// A refused connection on a request with credentials is rebuilt without its cause, and still
     /// reads as one that never reached the upstream: the queue never dead-letters on it.
