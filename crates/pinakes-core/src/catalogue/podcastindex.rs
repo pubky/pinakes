@@ -368,10 +368,10 @@ fn unpack<R: Read>(stream: R, to: &Path, at: &str, stop: &Stop) -> Result<()> {
 }
 
 /// The columns a card reads.
-const COLUMNS: &str = "id,url,title,link,itunesId,originalUrl,itunesAuthor,language,episodeCount,popularityScore,podcastGuid,description,category1,category2,category3,category4,category5,category6,category7,category8,category9,category10,newestItemPubdate,explicit";
+const COLUMNS: &str = "id,url,title,link,itunesId,originalUrl,itunesAuthor,language,episodeCount,popularityScore,podcastGuid,description,category1,category2,category3,category4,category5,category6,category7,category8,category9,category10,newestItemPubdate,explicit,imageUrl";
 /// What is read of each, texts cut (SQLite counts characters): links to 2,048, the description to
 /// 4,096, the title and author to 512, the language, GUID and categories to 64.
-const SELECT: &str = "id,substr(url,1,2048),substr(title,1,512),substr(link,1,2048),itunesId,substr(originalUrl,1,2048),substr(itunesAuthor,1,512),substr(language,1,64),episodeCount,popularityScore,substr(podcastGuid,1,64),substr(description,1,4096),substr(category1,1,64),substr(category2,1,64),substr(category3,1,64),substr(category4,1,64),substr(category5,1,64),substr(category6,1,64),substr(category7,1,64),substr(category8,1,64),substr(category9,1,64),substr(category10,1,64),newestItemPubdate,explicit";
+const SELECT: &str = "id,substr(url,1,2048),substr(title,1,512),substr(link,1,2048),itunesId,substr(originalUrl,1,2048),substr(itunesAuthor,1,512),substr(language,1,64),episodeCount,popularityScore,substr(podcastGuid,1,64),substr(description,1,4096),substr(category1,1,64),substr(category2,1,64),substr(category3,1,64),substr(category4,1,64),substr(category5,1,64),substr(category6,1,64),substr(category7,1,64),substr(category8,1,64),substr(category9,1,64),substr(category10,1,64),newestItemPubdate,explicit,substr(imageUrl,1,2048)";
 
 /// A hostile database file can do little: SQLite in defensive mode, no trust in its schema, and
 /// every string or blob at most [`VALUE_CAP`] bytes; a statement stops when the run is over
@@ -542,6 +542,7 @@ fn read(
             categories: (12..22).map(text).filter(|c| !c.is_empty()).collect(),
             newest: int(22),
             explicit: int(23) != 0,
+            image_url: text(24),
         };
         let named_by_several = |link: &str| {
             web(link)
@@ -588,6 +589,7 @@ pub struct Feed {
     /// Unix time of its newest episode.
     pub newest: i64,
     pub explicit: bool,
+    pub image_url: String,
 }
 fn web(link: &str) -> Option<String> {
     let link = link.trim();
@@ -774,6 +776,9 @@ pub fn card(feed: &Feed, shared: impl Fn(&str) -> bool) -> Option<Card> {
     if feed.explicit {
         details.insert("explicit".into(), json!(true));
     }
+    if let Some(image) = super::artwork(&feed.image_url) {
+        details.insert("card".into(), json!({"image": image}));
+    }
     let ids = ids(feed, &uri);
     Some(Card {
         source_id: feed.id.to_string(),
@@ -832,6 +837,7 @@ mod tests {
             categories: vec!["news".into(), "daily".into()],
             newest: 1_795_400_000,
             explicit: false,
+            image_url: String::new(),
         }
     }
 
@@ -876,6 +882,25 @@ mod tests {
         assert!(!shared
             .keys
             .contains(&super::super::link_key("https://www.nytimes.com/the-daily").unwrap()));
+        // Its artwork, only over https.
+        let image = |url: &str| {
+            let mut feed = feed();
+            feed.image_url = url.into();
+            let card = card(&feed, |_| false).unwrap();
+            card.details.get("card").map(|c| c["image"].clone())
+        };
+        let art = "https://image.simplecastcdn.com/daily.jpg";
+        assert_eq!(image(art), Some(json!(art)));
+        assert_eq!(image("http://example.org/daily.jpg"), None);
+        // A Wikimedia file only shows with its licence checked and its credit.
+        for file in [
+            "https://upload.wikimedia.org/wikipedia/commons/a/ab/X.jpg",
+            "https://commons.wikimedia.org/wiki/Special:FilePath/X.jpg",
+            "https://en.wikipedia.org/wiki/Special:FilePath/X.jpg",
+            "https://i0.wp.com/upload.wikimedia.org/wikipedia/commons/a/ab/X.jpg",
+        ] {
+            assert_eq!(image(file), None, "{file}");
+        }
         // No link, no card; a feed with no GUID or Apple ID keeps its other keys.
         let mut bare = feed();
         bare.url = "not a link".into();

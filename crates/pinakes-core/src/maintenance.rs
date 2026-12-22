@@ -68,6 +68,11 @@ pub async fn run(
         if let Err(e) = pruned {
             tracing::warn!(error=%crate::resolver::log_error(&e),"also-on pruning failed");
         }
+        let pruned = crate::catalogue::enrichment::prune(&pool).await;
+        crate::telemetry::background_pass("catalogue_images_prune", &pruned);
+        if let Err(e) = pruned {
+            tracing::warn!(error=%crate::resolver::log_error(&e),"pruning catalogue images failed");
+        }
         // After the pruning: a card loses what its sources' expired facts gave it. It reads every
         // card that holds such values: the fold keeps its minute meanwhile.
         let refill = crate::also_on::refill(&pool, || *stop.borrow());
@@ -114,6 +119,7 @@ mod tests {
             "cleanup",
             "osm_prune",
             "also_on_prune",
+            "catalogue_images_prune",
             "search_fold",
         ];
         let failures = || {

@@ -650,6 +650,12 @@ fn card(
     }) {
         keys.push(lei);
     }
+    // Its work in OpenAlex: the key an OpenAlex card holds.
+    if let Some(work) = one_text(&entity, "P10283", |v| {
+        crate::catalogue::stored_key(&format!("openalex:{v}"))
+    }) {
+        keys.push(work);
+    }
     // Pages of the item on other services, by its identifiers.
     use crate::lookups::wikidata::{self as lookup, APP, GAME, PLACE};
     for table in [PLACE, APP, GAME] {
@@ -675,7 +681,14 @@ fn card(
     let film_type = is("Movie") || is("TVSeries") || is("TVSeason") || is("TVEpisode");
     let mut media_tables: Vec<&[crate::also_on::media::Property]> = Vec::new();
     if is("Book") || is("BookSeries") {
-        media_tables.push(crate::also_on::books::WIKIDATA);
+        use crate::also_on::books::{self, Book};
+        media_tables.push(books::WIKIDATA);
+        // Its Open Library work or edition, as `also_on::books` keys one.
+        keys.extend(match books::open_library(&item) {
+            Some(Book::Work(id)) => Some(format!("openlibrary:work:{id}")),
+            Some(Book::Edition(id)) => Some(format!("openlibrary:edition:{id}")),
+            _ => None,
+        });
     } else if is("PodcastSeries") {
         media_tables.push(crate::also_on::podcasts::WIKIDATA);
     }
@@ -732,6 +745,16 @@ fn card(
     related_uris.extend(repo.map(|r| r.url()));
     let editions = articles.len() as f64;
     let fame = ((1.0 + editions).ln() / (1.0 + FAME_EDITIONS).ln()).min(1.0) as f32;
+    // The file of its image on Wikimedia Commons: shown only once Commons says it is free
+    // (`catalogue::enrichment`).
+    let mut details = serde_json::Map::new();
+    if let Some(file) = best(&entity, "P18", 8)
+        .into_iter()
+        .filter_map(Value::as_str)
+        .find_map(crate::wikimedia::file_name)
+    {
+        details.insert("image_file".into(), file.into());
+    }
     let genres = best_items(&entity, "P136");
     let label_items: Vec<u32> = genres
         .iter()
@@ -758,7 +781,7 @@ fn card(
             related_uris,
             point: point(&entity),
             fame,
-            details: serde_json::Map::new(),
+            details,
             ids,
         },
         label_items,

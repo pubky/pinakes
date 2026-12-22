@@ -111,6 +111,27 @@ fn cut(s: &str) -> &str {
     }
     &s[..end]
 }
+/// The Commons file a `wikimedia_commons` or `image` tag names: `File:…`, or its page's URL. A
+/// category, or an image elsewhere, is none.
+fn commons_file(tag: &str) -> Option<String> {
+    let page = tag
+        .strip_prefix("https://commons.wikimedia.org/wiki/")
+        .or_else(|| tag.strip_prefix("http://commons.wikimedia.org/wiki/"));
+    let name = match page {
+        // The page's name as its URL writes it, without a query or a fragment.
+        Some(page) => {
+            let name = page.split(['?', '#']).next().unwrap_or_default();
+            percent_encoding::percent_decode_str(name)
+                .decode_utf8()
+                .ok()?
+                .into_owned()
+        }
+        None => tag.to_owned(),
+    };
+    let (kind, file) = name.split_once(':')?;
+    kind.eq_ignore_ascii_case("file")
+        .then(|| crate::wikimedia::file_name(file))?
+}
 fn name_of<'a>(tags: &Tags<'a>) -> Option<&'a str> {
     tags.get("name").map(|n| n.trim()).filter(|n| !n.is_empty())
 }
@@ -308,6 +329,15 @@ pub fn card(kind: &str, id: i64, tags: &Tags<'_>, kept: &Kept, geometry: Geometr
     }
     if !kept_tags.is_empty() {
         details.insert("tags".into(), Value::Object(kept_tags));
+    }
+    // The file of its picture on Wikimedia Commons (not a category), shown only once Commons says
+    // it is free (`catalogue::enrichment`).
+    if let Some(file) = ["wikimedia_commons", "image"]
+        .iter()
+        .filter_map(|k| label(k))
+        .find_map(commons_file)
+    {
+        details.insert("image_file".into(), file.into());
     }
     if let Some(b) = geometry.bbox.filter(|_| kind != "node") {
         details.insert("bbox".into(), json!(b));

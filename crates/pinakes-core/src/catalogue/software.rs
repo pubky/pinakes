@@ -1243,6 +1243,7 @@ struct Component {
     keywords: Vec<String>,
     homepage: Option<String>,
     vcs: Option<String>,
+    icon: Option<String>,
     license: Option<String>,
     developer: Option<String>,
     /// Every `<url>` by its type (`homepage`, `bugtracker`, `vcs-browser`, `donation`, …).
@@ -1265,6 +1266,7 @@ fn flathub<R: Read>(xml: R, at: &str, sink: &mut dyn FnMut(Vec<Card>) -> bool) -
     let mut path: Vec<(Vec<u8>, bool)> = Vec::new();
     let mut component: Option<Component> = None;
     let mut url_type: Option<String> = None;
+    let mut icon_type: Option<String> = None;
     let mut text = String::new();
     let mut components = 0usize;
     let mut part = Vec::new();
@@ -1302,6 +1304,8 @@ fn flathub<R: Read>(xml: R, at: &str, sink: &mut dyn FnMut(Vec<Card>) -> bool) -
                 }
                 if name == b"url" {
                     url_type = kind;
+                } else if name == b"icon" {
+                    icon_type = kind;
                 }
                 path.push((name, lang));
                 text.clear();
@@ -1361,6 +1365,11 @@ fn flathub<R: Read>(xml: R, at: &str, sink: &mut dyn FnMut(Vec<Card>) -> bool) -
                                 Some("vcs-browser") => c.vcs = Some(value),
                                 _ => {}
                             }
+                        }
+                        (b"icon", Some(b"component"))
+                            if icon_type.as_deref() == Some("remote") && c.icon.is_none() =>
+                        {
+                            c.icon = Some(value);
                         }
                         _ => {}
                     }
@@ -1425,6 +1434,9 @@ fn flathub_card(c: &Component) -> Option<Card> {
         if let Some(link) = link.as_deref().and_then(web_link) {
             details.insert(key.into(), json!(link));
         }
+    }
+    if let Some(icon) = c.icon.as_deref().and_then(super::artwork) {
+        details.insert("card".into(), json!({"image": icon}));
     }
     Some(Card {
         source: Registry::Flathub.source().into(),
@@ -1500,6 +1512,7 @@ pub(crate) mod tests {
         assert!(card.ids.contains_key("issueTracker") && card.ids.contains_key("sourceCode"));
         let xml = r#"<components><component type="desktop-application"><id>org.gimp.GIMP</id><name>GIMP</name>
             <project_license>GPL-3.0+</project_license>
+            <icon type="cached">org.gimp.GIMP.png</icon><icon type="remote">https://dl.flathub.org/media/gimp.png</icon>
             <url type="homepage">https://www.gimp.org/</url><url type="bugtracker">https://gitlab.gnome.org/GNOME/gimp/issues</url>
             <url type="donation">https://www.gimp.org/donating/</url></component></components>"#;
         let cards = cards_of(|sink| flathub(xml.as_bytes(), "t", sink)).unwrap();
@@ -1511,6 +1524,10 @@ pub(crate) mod tests {
         assert_eq!(ids["donation"], ["https://www.gimp.org/donating/"]);
         assert_eq!(ids["project_license"], ["GPL-3.0+"]);
         assert_eq!(ids["homepage"], ["https://www.gimp.org/"]);
+        assert_eq!(
+            cards[0].details["card"]["image"],
+            "https://dl.flathub.org/media/gimp.png"
+        );
     }
 
     fn cards_of(

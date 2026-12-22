@@ -1820,6 +1820,39 @@ CREATE TABLE catalogue_extras (
 );
 CREATE INDEX catalogue_extras_due_idx ON catalogue_extras USING btree (due_at, resource_id) WHERE due_at IS NOT NULL;
 
+-- What an open database said about one identifier of a catalogue card (`catalogue::enrichment`): an
+-- image with its credit, and the identifier's pages elsewhere. Keyed by the identifier alone, never
+-- by an OpenStreetMap object (ODbL): `keys` are the objects a Wikidata item names and `point` its
+-- coordinate, from the item's own statements. A row without an image says there is none, until
+-- `retry_at`: then opening a card asks again.
+CREATE TABLE catalogue_enrichment (
+    key text PRIMARY KEY CONSTRAINT catalogue_enrichment_key_check CHECK (key ~ '^(commons|imdb|isbn|mb|openlibrary|podcast|wikidata):.' AND octet_length(key) <= 512),
+    image text CONSTRAINT catalogue_enrichment_image_check CHECK (octet_length(image) <= 2048),
+    image_credit jsonb,
+    links jsonb NOT NULL DEFAULT '[]' CONSTRAINT catalogue_enrichment_links_check CHECK (jsonb_typeof(links) = 'array'),
+    keys text[] NOT NULL DEFAULT '{}',
+    point geometry(Point,4326),
+    -- The failed reads in a row.
+    failures integer NOT NULL DEFAULT 0 CONSTRAINT catalogue_enrichment_failures_check CHECK (failures >= 0),
+    retry_at timestamp with time zone NOT NULL,
+    -- From then on its image is not shown and the row is deleted; NULL: an image without a limit.
+    expires_at timestamp with time zone,
+    -- A Commons file never stands without its credit.
+    CONSTRAINT catalogue_enrichment_credit_check CHECK (CASE WHEN key ~ '^(commons|wikidata):' THEN (image IS NULL) = (image_credit IS NULL) ELSE image IS NOT NULL OR image_credit IS NULL END)
+);
+CREATE INDEX catalogue_enrichment_expires_idx ON catalogue_enrichment USING btree (expires_at) WHERE expires_at IS NOT NULL;
+-- A search shows these: a write that changes what a card shows moves its revision.
+CREATE TRIGGER catalogue_enrichment_revision_insert AFTER INSERT ON catalogue_enrichment FOR EACH ROW
+    WHEN (NEW.image IS NOT NULL OR NEW.links <> '[]')
+    EXECUTE FUNCTION bump_search_revision();
+CREATE TRIGGER catalogue_enrichment_revision_update AFTER UPDATE OF image, image_credit, links, keys, point, expires_at ON catalogue_enrichment FOR EACH ROW
+    WHEN ((OLD.image, OLD.image_credit, OLD.links, OLD.keys) IS DISTINCT FROM (NEW.image, NEW.image_credit, NEW.links, NEW.keys) OR NOT coalesce(OLD.point ~= NEW.point, OLD.point IS NULL AND NEW.point IS NULL)
+        OR (OLD.image IS NOT NULL AND OLD.expires_at <= now()))
+    EXECUTE FUNCTION bump_search_revision();
+CREATE TRIGGER catalogue_enrichment_revision_delete AFTER DELETE ON catalogue_enrichment FOR EACH ROW
+    WHEN (OLD.image IS NOT NULL OR OLD.links <> '[]')
+    EXECUTE FUNCTION bump_search_revision();
+
 -- The sites of Tranco's daily top-million list (`catalogue::tranco`): each site's rank, the day of
 -- the last list that named it (moved at most weekly), when its homepage is read next, and the
 -- last read's outcome (`ok`, `robots`, `wall`, `not_html`, `status`, `busy`, `unreached`, `other`) with the

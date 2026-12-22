@@ -990,6 +990,12 @@ pub struct ApiConfig {
     pub facet_cost: usize,
     #[serde(skip)]
     pub trending_cost: usize,
+    /// Identifiers of opened catalogue cards asked about at once, and how long the read that asks
+    /// waits for first answers (`catalogue::enrichment`).
+    #[serde(skip)]
+    pub catalogue_image_reads: usize,
+    #[serde(skip)]
+    pub catalogue_image_wait_ms: u64,
     /// Browser origins allowed to call the public listener (CORS): `["*"]` (any origin; the
     /// public API takes no cookies or tokens), a list of `scheme://host[:port]` origins, or `[]`
     /// to send no CORS headers. Never applied to the admin listener.
@@ -1045,6 +1051,8 @@ impl Default for ApiConfig {
             related_cost: 6,
             facet_cost: 2,
             trending_cost: 1,
+            catalogue_image_reads: 4,
+            catalogue_image_wait_ms: 1500,
             cors_allow_origins: vec!["*".into()],
             swagger_ui: true,
             mcp: true,
@@ -1556,6 +1564,12 @@ impl Config {
         }
         if !(1..=8).contains(&self.search.plain_reads) {
             bail!("limits.search_plain_reads must be 1 to 8");
+        }
+        if !(1..=32).contains(&self.api.catalogue_image_reads) {
+            bail!("limits.catalogue_image_reads must be 1 to 32");
+        }
+        if self.api.catalogue_image_wait_ms > 5_000 {
+            bail!("limits.catalogue_image_wait_ms must be 0 to 5000");
         }
         if !(501..=100_000).contains(&self.search.prefix_rows) {
             bail!("limits.search_prefix_rows must be 501 to 100000");
@@ -3394,6 +3408,10 @@ limits! {
     request_timeout_secs: u64 = |c| c.api.request_timeout_secs => [|c, v| c.api.request_timeout_secs = v],
     /// Seconds a stopping daemon gives open requests, running jobs and background passes to finish.
     shutdown_grace_secs: u64 = |c| c.shutdown_grace_secs => [|c, v| c.shutdown_grace_secs = v],
+    /// Identifiers of opened catalogue cards asked about at once, for images and links (1–32).
+    catalogue_image_reads: usize = |c| c.api.catalogue_image_reads => [|c, v| c.api.catalogue_image_reads = v],
+    /// How long the read that opens a catalogue card waits for first answers about it (0–5000 ms; 0: a later read shows it).
+    catalogue_image_wait_ms: u64 = |c| c.api.catalogue_image_wait_ms => [|c, v| c.api.catalogue_image_wait_ms = v],
     /// Budget units a search costs for each of `reach` and `boost`, and a map clusters count with `reach`.
     reach_cost: usize = |c| c.api.reach_cost => [|c, v| c.api.reach_cost = v],
     /// Budget units a related search costs.

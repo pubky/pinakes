@@ -27,6 +27,7 @@ pub mod bulk;
 pub mod counts;
 pub mod csv;
 pub mod diff;
+pub mod enrichment;
 pub mod extras;
 pub mod failure;
 pub mod fetch;
@@ -572,6 +573,39 @@ pub fn add_id(ids: &mut Ids, scheme: &str, value: impl Into<String>) {
     if !values.contains(&value) {
         values.push(value);
     }
+}
+
+/// The address of an image a catalogue's file names for an item, when a card can show it: `https`,
+/// bounded, without a credential, and no file of Wikimedia's, whose image shows only with its
+/// licence checked and its credit (`wikimedia::credited_image`).
+pub(crate) fn artwork(link: &str) -> Option<String> {
+    let link = link.trim();
+    let url = crate::sources::web_url(link)?;
+    let host = url.host_str()?.trim_end_matches('.');
+    // Its wikis serve Commons' files too (`Special:FilePath`), and an image proxy names the file.
+    const WIKIMEDIA: [&str; 11] = [
+        "wikimedia.org",
+        "wikipedia.org",
+        "wikidata.org",
+        "wiktionary.org",
+        "wikisource.org",
+        "wikivoyage.org",
+        "wikibooks.org",
+        "wikiquote.org",
+        "wikinews.org",
+        "wikiversity.org",
+        "mediawiki.org",
+    ];
+    let wikimedia = link.to_ascii_lowercase().contains("upload.wikimedia.org")
+        || WIKIMEDIA.iter().any(|w| {
+            host.strip_suffix(w)
+                .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
+        });
+    (url.scheme() == "https"
+        && link.len() <= 512
+        && !wikimedia
+        && !crate::capability::contains_credential(link))
+    .then(|| link.to_owned())
 }
 
 /// The key a link people share for an item is stored under in `keys`: `url:` and the resource ID

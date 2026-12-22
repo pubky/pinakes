@@ -59,7 +59,7 @@ catalogue without a fetch.
 | `labels` | Its keywords and its categories' last part | Its categories | Its categories as words (`AudioVideo` is `audio-video`, toolkits left out) and its keywords |
 | `related_uris` | Its repository and homepage | Its source code and website | Its homepage and source code |
 | `fame` | `ln(1 + downloads) / ln(1 + 10^9)`, in steps of 0.01 (so a day's downloads rarely rewrite a card) | 0 | 0 |
-| `details` | `repository`, `homepage`, `documentation`, `updated` | `license`, `author`, `added`, `updated`, `source_code`, `website` | `license`, `developer`, `homepage`, `source_code` |
+| `details` | `repository`, `homepage`, `documentation`, `updated` | `license`, `author`, `added`, `updated`, `source_code`, `website` | `license`, `developer`, `homepage`, `source_code`, `card.image` for its remote icon, unless it is a file of Wikimedia's |
 | `ids` | `repository`, `homepage`, `documentation` | `sourceCode`, `webSite`, `issueTracker`, `changelog`, `translation`, `donate`, `liberapay`, `openCollective`, `license` | Each `<url>` by its type (`homepage`, `bugtracker`, `vcs-browser`, `donation`, `help`, …), `project_license` |
 
 F-Droid's and Flathub's catalogue files name no install count, so their fame is 0. A repository

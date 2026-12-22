@@ -217,7 +217,7 @@ const CARD_COLUMNS: &str = "id,catalogue,source,source_id,uri,type,name,descript
 /// key folds (`.git`, a trailing slash, letter case).
 const RELATING: &[&str] = &["repo"];
 /// Whether a key is of a [`RELATING`] kind.
-fn relating(key: &str) -> bool {
+pub(crate) fn relating(key: &str) -> bool {
     key.split_once(':')
         .is_some_and(|(kind, _)| RELATING.contains(&kind))
 }

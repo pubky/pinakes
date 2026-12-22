@@ -1202,7 +1202,7 @@ pub fn catalogue_joins(catalogue: &str, outcome: &'static str) -> u64 {
 /// `pinakes_background_last_success_timestamp_seconds` name them (`loop`): the grouping writer,
 /// the catalogue sweep, joins, extras and counts, the also-on worker, the same-event and same-recording
 /// passes and their hourly sweeps, each step of the hourly maintenance (change retention, orphan
-/// cleanup, OSM place pruning, also-on pruning, refill, the switched-off sources' values on cards
+/// cleanup, OSM place, also-on and catalogue image pruning, refill, the switched-off sources' values on cards
 /// no refresh reads) and its minutely search revision fold,
 /// and the ODbL dump.
 pub const BACKGROUND_LOOPS: &[&str] = &[
@@ -1220,6 +1220,7 @@ pub const BACKGROUND_LOOPS: &[&str] = &[
     "cleanup",
     "osm_prune",
     "also_on_prune",
+    "catalogue_images_prune",
     "refill",
     "unhint",
     "search_fold",
