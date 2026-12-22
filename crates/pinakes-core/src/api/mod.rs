@@ -2332,9 +2332,16 @@ enum Plan {
     /// read every card in the circle or box and sort them, which reads far more.
     Nearest,
     /// Through the key index's bitmap alone (no plain index or table scan): a bounded read per
-    /// key that the planner would otherwise take in a btree's order, or across the table.
+    /// key that the planner would otherwise take in a btree's order, or across the table. The
+    /// cards it names are asked of the disk many at a time ([`KEY_INDEX_SETTINGS`]), not one by
+    /// one.
     KeyIndex,
 }
+/// The settings of [`Plan::KeyIndex`]: a bitmap's heap pages are asked for 64 ahead
+/// (`effective_io_concurrency`, the server's own when higher), so many cards not in memory take a
+/// few disk reads' time, not one each. A server that cannot read ahead has 0 there and refuses
+/// any other value: it keeps its own.
+const KEY_INDEX_SETTINGS: &str = "SELECT set_config('max_parallel_workers_per_gather','0',true),set_config('enable_indexscan','off',true),set_config('enable_seqscan','off',true),set_config('effective_io_concurrency',CASE current_setting('effective_io_concurrency')::int WHEN 0 THEN 0 ELSE greatest(64,current_setting('effective_io_concurrency')::int) END::text,true)";
 /// The rows the statement `build` writes reads, in a transaction of its own planned as `plan`
 /// says, never with parallel workers (they take longer to start than a bounded read takes); its
 /// plan recorded first while a test asks (`record_card_read_plans`).
@@ -2352,7 +2359,7 @@ where
     sqlx::query(match plan {
         Plan::Ordered => "SELECT set_config('max_parallel_workers_per_gather','0',true)",
         Plan::Nearest => "SELECT set_config('max_parallel_workers_per_gather','0',true),set_config('enable_bitmapscan','off',true),set_config('enable_seqscan','off',true)",
-        Plan::KeyIndex => "SELECT set_config('max_parallel_workers_per_gather','0',true),set_config('enable_indexscan','off',true),set_config('enable_seqscan','off',true)",
+        Plan::KeyIndex => KEY_INDEX_SETTINGS,
     })
     .execute(&mut *tx)
     .await
@@ -2534,6 +2541,9 @@ fn each_by_fame(
     }
     sql.push(") b");
 }
+/// A row of the labels index's read ([`CardRead::label_holders`]): a card, whether every filter
+/// lets it in, and whether it is the last one the read looks at.
+type LabelHolder = (i64, String, String, String, Vec<String>, f32, bool, bool);
 /// Without text: the best known catalogue cards (by `fame`; by distance with `sort=distance`)
 /// the filters let in, at most `cap`. Each read stops after a bounded number of rows, and reads
 /// catalogue by catalogue, so the cards of a catalogue switched off but not dropped are never
@@ -2547,12 +2557,13 @@ fn each_by_fame(
 ///   every catalogue (a branch of a type a catalogue lacks reads nothing).
 /// - With `near`, `bbox` or `tags`: the [`FAMOUS_PROBE`] times `cap` best known cards (the
 ///   `(catalogue, fame, id)` index in order) and those of them through every filter kept, the
-///   whole answer when they are `cap`. When they are fewer: with `tags`, also those holding the
-///   labels among each catalogue's best known (its fame index, a bounded number of cards: a
-///   common label) and the best known of the first [`CARD_SCAN`] times `cap` cards holding them
-///   the labels index gives, the place and the other filters checked on those alone (a rare
-///   label's every card); with a place, the [`NEAREST_CARDS`] times `cap` cards nearest to the
-///   circle's or each box's centre in it (the `point` indexes); with a type or host filter, the
+///   whole answer when they are `cap`. When they are fewer: with `tags`, the best known of the
+///   first [`CARD_SCAN`] times `cap` cards holding them the labels index gives, the place and the
+///   other filters checked on those alone; when these are every card holding the labels (a rare
+///   label), they are the whole answer, and no read below runs: it could only find them again.
+///   For a common label, also those holding it among each catalogue's best known (its fame index,
+///   a bounded number of cards); with a place, the [`NEAREST_CARDS`] times `cap` cards nearest to
+///   the circle's or each box's centre in it (the `point` indexes); with a type or host filter, the
 ///   best known of each type (or host) let in, kept in the place (the types or hosts sharing
 ///   [`CARD_SCAN`] times `cap` cards); the best known of all. Each of these follow-up reads runs
 ///   only while fewer than `cap` cards were found. With `sort=distance` and `near`, the `cap` nearest.
@@ -2905,14 +2916,20 @@ impl<'a> CardRead<'a> {
             return Ok(rows);
         }
         if !self.tags.is_empty() {
-            // Fewer: a common label's cards among each catalogue's best known (its fame index in
-            // order, looking at a bounded number of cards), in the place, and a rare label's
-            // cards.
+            let (held, every_holder) = self.label_holders().await?;
+            rows.extend(held);
+            // Every card holding the labels was looked at, through every filter: the reads below
+            // could only find some of them again, a card at a time in an order that has nothing to
+            // do with where the cards are stored.
+            if every_holder {
+                return Ok(rows);
+            }
+            // A common label's cards among each catalogue's best known (its fame index in order,
+            // looking at a bounded number of cards), in the place.
             rows.extend(
                 self.branches(self.each(), false, false, true, false)
                     .await?,
             );
-            rows.extend(self.label_holders().await?);
         }
         // The rows so far, each card once: the reads below run only while they are fewer than
         // `cap`.
@@ -2979,30 +2996,46 @@ impl<'a> CardRead<'a> {
     /// The best known of the first [`CARD_SCAN`] times `cap` cards holding the labels, through the
     /// labels index alone, the place and every other filter checked on those alone, so a common
     /// label in a small place looks at no more (a label on more cards gives the best known of
-    /// those read first, never all of them). The index still lists every holder before the limit:
-    /// its bitmap grows with the label's cards (`stepF` PERF).
-    async fn label_holders(&self) -> Result<Vec<FamedCard>, ApiError> {
-        read_cards(self.pool, Plan::KeyIndex, self.deadline, |sql| {
-            sql.push("SELECT ")
-                .push(CARD_READ_COLUMNS)
-                .push(" FROM (SELECT ")
-                .push(SCAN_COLUMNS)
-                .push(" FROM catalogue_card c WHERE ");
-            self.labelled(sql);
-            sql.push(" LIMIT ")
-                .push_bind((CARD_SCAN * self.cap) as i64)
-                // The catalogues that are on are kept among those read, so the cards of one
-                // switched off but not dropped count toward the limit: they cost the read no more
-                // than any other card.
-                .push(") c WHERE c.catalogue=ANY(")
-                .push_bind(self.catalogues.clone())
-                .push(")");
-            self.filters(sql, false, false);
-            self.place(sql);
-            sql.push(" ORDER BY c.fame DESC,c.id LIMIT ")
-                .push_bind(self.cap as i64);
-        })
-        .await
+    /// those read first, never all of them); and whether these were every card holding the labels.
+    /// The index still lists every holder before the limit: its bitmap grows with the label's
+    /// cards (`stepF` PERF).
+    async fn label_holders(&self) -> Result<(Vec<FamedCard>, bool), ApiError> {
+        let most = (CARD_SCAN * self.cap) as i64;
+        let mut read: Vec<LabelHolder> =
+            read_cards(self.pool, Plan::KeyIndex, self.deadline, |sql| {
+                // The last holder the read looks at is given whether or not it is kept: without
+                // one the index had no more.
+                sql.push("SELECT * FROM (SELECT ")
+                    .push(CARD_READ_COLUMNS)
+                    // The catalogues that are on are kept among those read, so the cards of one
+                    // switched off but not dropped count toward the limit: they cost the read no
+                    // more than any other card.
+                    .push(",coalesce(c.catalogue=ANY(")
+                    .push_bind(self.catalogues.clone())
+                    .push(")");
+                self.filters(sql, false, false);
+                self.place(sql);
+                sql.push(",false) AS kept,c.nth=")
+                    .push_bind(most)
+                    .push(" AS last FROM (SELECT ")
+                    .push(SCAN_COLUMNS)
+                    .push(",row_number() OVER () AS nth FROM catalogue_card c WHERE ");
+                self.labelled(sql);
+                sql.push(" LIMIT ")
+                    .push_bind(most)
+                    .push(") c) h WHERE h.kept OR h.last ORDER BY h.last DESC,h.fame DESC,h.id LIMIT ")
+                    .push_bind(self.cap as i64 + 1);
+            })
+            .await?;
+        let every_holder = !read.iter().any(|(.., last)| *last);
+        read.retain(|(.., kept, _)| *kept);
+        let held = read
+            .into_iter()
+            .map(|(id, uri, type_name, catalogue, keys, fame, ..)| {
+                (id, uri, type_name, catalogue, keys, fame)
+            })
+            .collect();
+        Ok((held, every_holder))
     }
     /// Without a place or tags: the best known by the index of what is asked, a type's, a host's
     /// or a catalogue's.
