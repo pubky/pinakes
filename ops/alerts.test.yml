@@ -501,6 +501,43 @@ tests:
           - exp_labels: {severity: warning, instance: a, job: pinakes, loop: same_event_sweep}
             exp_annotations:
               summary: "The hourly same_event_sweep has failed and finished no pass for an hour and a quarter: hint pairs of units that entered or left the window wait; its warning log line names the error"
+  # Counting catalogue cards by type (the clock begins at 0, so a loop with no success yet is two
+  # hours old at 2h): on a every count is stopped at its ten minutes from the start
+  # on, one try each 111 minutes; on b the first try after the start fails and the next, as late as
+  # that, succeeds; on c one try fails after hours of passes and the next succeeds.
+  - interval: 1m
+    input_series:
+      - series: 'pinakes_background_failures_total{instance="a",job="pinakes",loop="catalogue_counts"}'
+        values: '0x9 1x110 2x110 3x110 4x110'
+      - series: 'pinakes_background_last_success_timestamp_seconds{instance="a",job="pinakes",loop="catalogue_counts"}'
+        values: '0x460'
+      - series: 'pinakes_background_failures_total{instance="b",job="pinakes",loop="catalogue_counts"}'
+        values: '0x9 1x450'
+      - series: 'pinakes_background_last_success_timestamp_seconds{instance="b",job="pinakes",loop="catalogue_counts"}'
+        values: '0x120 7260x339'
+      - series: 'pinakes_background_failures_total{instance="c",job="pinakes",loop="catalogue_counts"}'
+        values: '0x199 1x260'
+      - series: 'pinakes_background_last_success_timestamp_seconds{instance="c",job="pinakes",loop="catalogue_counts"}'
+        values: '0+60x189 11340x120 18660x149'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: BackgroundLoopFailing
+      - eval_time: 2h5m
+        alertname: CatalogueCountsFailing
+      - eval_time: 3h
+        alertname: CatalogueCountsFailing
+      - eval_time: 5h
+        alertname: CatalogueCountsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a, job: pinakes, loop: catalogue_counts}
+            exp_annotations:
+              summary: "The daemon keeps failing to count the stored catalogue cards by type: facet=type answers from the last finished counts, or from the cards a search lists while a catalogue has none; its warning log line names the catalogue"
+      - eval_time: 7h
+        alertname: CatalogueCountsFailing
+        exp_alerts:
+          - exp_labels: {severity: warning, instance: a, job: pinakes, loop: catalogue_counts}
+            exp_annotations:
+              summary: "The daemon keeps failing to count the stored catalogue cards by type: facet=type answers from the last finished counts, or from the cards a search lists while a catalogue has none; its warning log line names the catalogue"
   # Map cluster counts answered 503: about 30 per ten minutes on a, 5 on b.
   - interval: 1m
     input_series:

@@ -7,7 +7,7 @@
 //! ended, and else, while its cards change, once every [`RECOUNT_EVERY`]: so its counts follow
 //! an import at most that much later, plus the count itself. One whose count takes long waits
 //! [`PAUSE_PER_COUNT`] times as long, so that counting never reads all the time. A count that
-//! fails keeps the one before it and is tried again after [`RECOUNT_EVERY`].
+//! fails keeps the one before it and is tried again after the same pause.
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use sqlx::{Connection, PgPool};
@@ -52,7 +52,7 @@ struct Entry {
     failed: bool,
 }
 
-/// How long a catalogue waits after a count that finished in `took`.
+/// How long a catalogue waits after a count that took `took`, finished or failed.
 fn pause(took: Duration) -> Duration {
     RECOUNT_EVERY.max(took * PAUSE_PER_COUNT)
 }
@@ -139,10 +139,7 @@ impl TypeCounts {
     ) -> Result<()> {
         let began = Instant::now();
         let counted = count(pool, catalogue, timeout).await;
-        let pause = match &counted {
-            Ok(_) => pause(began.elapsed()),
-            Err(_) => RECOUNT_EVERY,
-        };
+        let pause = pause(began.elapsed());
         let mut entries = self.entries();
         let before = entries.remove(catalogue).and_then(|e| e.counts);
         let (counts, result) = match counted {
@@ -274,7 +271,7 @@ mod tests {
         assert_eq!(pause(secs(90)), RECOUNT_EVERY);
         assert_eq!(pause(secs(300)), secs(3000));
     }
-    /// A failed count is tried again after 15 minutes, whether or not the cards changed.
+    /// A failed count is tried again after its pause, whether or not the cards changed.
     #[tokio::test(start_paused = true)]
     async fn a_failed_count_waits_for_its_next_try() {
         let failed = entry(mark(0, true), true);
