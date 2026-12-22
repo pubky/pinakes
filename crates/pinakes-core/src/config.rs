@@ -996,6 +996,10 @@ pub struct ApiConfig {
     pub catalogue_image_reads: usize,
     #[serde(skip)]
     pub catalogue_image_wait_ms: u64,
+    /// The best known cards of each type in each catalogue asked about in the background
+    /// (`catalogue::enrichment::fill`).
+    #[serde(skip)]
+    pub catalogue_image_fill: usize,
     /// Browser origins allowed to call the public listener (CORS): `["*"]` (any origin; the
     /// public API takes no cookies or tokens), a list of `scheme://host[:port]` origins, or `[]`
     /// to send no CORS headers. Never applied to the admin listener.
@@ -1053,6 +1057,7 @@ impl Default for ApiConfig {
             trending_cost: 1,
             catalogue_image_reads: 4,
             catalogue_image_wait_ms: 1500,
+            catalogue_image_fill: 1000,
             cors_allow_origins: vec!["*".into()],
             swagger_ui: true,
             mcp: true,
@@ -1570,6 +1575,9 @@ impl Config {
         }
         if self.api.catalogue_image_wait_ms > 5_000 {
             bail!("limits.catalogue_image_wait_ms must be 0 to 5000");
+        }
+        if self.api.catalogue_image_fill > 100_000 {
+            bail!("limits.catalogue_image_fill must be 0 to 100000");
         }
         if !(501..=100_000).contains(&self.search.prefix_rows) {
             bail!("limits.search_prefix_rows must be 501 to 100000");
@@ -3412,6 +3420,8 @@ limits! {
     catalogue_image_reads: usize = |c| c.api.catalogue_image_reads => [|c, v| c.api.catalogue_image_reads = v],
     /// How long the read that opens a catalogue card waits for first answers about it (0–5000 ms; 0: a later read shows it).
     catalogue_image_wait_ms: u64 = |c| c.api.catalogue_image_wait_ms => [|c, v| c.api.catalogue_image_wait_ms = v],
+    /// The best known cards of each type in each catalogue whose images and links are asked about in the background (0–100000; 0: only those of cards a search or a lookup showed without an image).
+    catalogue_image_fill: usize = |c| c.api.catalogue_image_fill => [|c, v| c.api.catalogue_image_fill = v],
     /// Budget units a search costs for each of `reach` and `boost`, and a map clusters count with `reach`.
     reach_cost: usize = |c| c.api.reach_cost => [|c, v| c.api.reach_cost = v],
     /// Budget units a related search costs.

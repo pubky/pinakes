@@ -7,7 +7,7 @@ use pinakes_core::{
     catalogue::{enrichment, openalex, osm, store, wikidata, Card, Catalogue},
     config::Config,
     model::Point,
-    resolver::egress::{Egress, Fetched, Transport},
+    resolver::egress::{Egress, FetchOptions, Fetched, Transport, ALLOWED_TYPES},
     search_index::SearchIndex,
 };
 use serde_json::{json, Value};
@@ -33,7 +33,11 @@ struct Net {
     items: BTreeMap<&'static str, Value>,
     /// Every answer is a 503.
     down: Mutex<bool>,
+    /// Every answer of this host is a 503.
+    busy: Mutex<&'static str>,
     slow: Option<Duration>,
+    /// Wikidata refuses a request about more items than this.
+    most: Option<usize>,
     seen: Mutex<Vec<String>>,
 }
 impl Net {
@@ -47,53 +51,76 @@ impl Net {
         let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
         match (url.host_str().unwrap(), url.path()) {
             ("commons.wikimedia.org", "/w/api.php") => {
-                let title = &query["titles"];
-                let file = title.trim_start_matches("File:").replace(' ', "_");
                 let text = |v: &str| json!({"value": v, "source": "commons-desc-page"});
-                let meta = if file == "NonFree.jpg" {
-                    json!({"NonFree": text("true"), "LicenseShortName": text("Fair use")})
-                } else {
-                    json!({
-                        "Artist": text("Photog"),
-                        "LicenseShortName": text("CC BY-SA 4.0"),
-                        "LicenseUrl": text("https://creativecommons.org/licenses/by-sa/4.0"),
-                    })
-                };
-                (
-                    200,
-                    json!({"query": {"pages": [{"ns": 6, "title": title, "imageinfo": [{
+                let page = |title: &str| {
+                    let file = title.trim_start_matches("File:").replace(' ', "_");
+                    let meta = if file == "NonFree.jpg" {
+                        json!({"NonFree": text("true"), "LicenseShortName": text("Fair use")})
+                    } else {
+                        json!({
+                            "Artist": text("Photog"),
+                            "LicenseShortName": text("CC BY-SA 4.0"),
+                            "LicenseUrl": text("https://creativecommons.org/licenses/by-sa/4.0"),
+                        })
+                    };
+                    json!({"ns": 6, "title": title, "imageinfo": [{
                         "url": format!("https://upload.wikimedia.org/wikipedia/commons/a/a1/{file}"),
                         "thumburl": format!("{THUMB}{file}/500px-{file}"),
                         "mime": "image/jpeg",
                         "descriptionurl": format!("https://commons.wikimedia.org/wiki/File:{file}"),
                         "extmetadata": meta,
-                    }]}]}}),
-                )
+                    }]})
+                };
+                let pages: Vec<Value> = query["titles"].split('|').map(page).collect();
+                (200, json!({"query": {"pages": pages}}))
             }
             ("www.wikidata.org", "/w/api.php") => {
-                let id = query["ids"].as_str();
-                let item = self.items.get(id).cloned();
-                (
-                    200,
-                    json!({"entities": {id: item.unwrap_or(json!({"id": id, "missing": ""}))}}),
-                )
+                let ids: Vec<&str> = query["ids"].split('|').collect();
+                if self.most.is_some_and(|most| ids.len() > most) {
+                    return (400, json!({}));
+                }
+                let entity = |id: &&str| {
+                    let item = self.items.get(id).cloned();
+                    (
+                        (*id).to_owned(),
+                        item.unwrap_or(json!({"id": id, "missing": ""})),
+                    )
+                };
+                let entities: BTreeMap<String, Value> = ids.iter().map(entity).collect();
+                (200, json!({"entities": entities}))
             }
-            ("openlibrary.org", "/isbn/9780140328721.json") => (
-                200,
-                json!({
-                    "key": "/books/OL7353617M", "title": "Fantastic Mr. Fox",
-                    "isbn_13": ["9780140328721"], "covers": [-1, 15152634],
-                    "works": [{"key": "/works/OL45804W"}],
-                }),
-            ),
-            ("itunes.apple.com", "/lookup") => (
-                200,
-                json!({"resultCount": 1, "results": [{
-                    "kind": "podcast", "collectionId": 77,
-                    "artworkUrl600": "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg",
-                    "collectionViewUrl": "https://podcasts.apple.com/us/podcast/a-show/id77",
-                }]}),
-            ),
+            ("openlibrary.org", "/isbn/9780140328721.json") => (200, edition()),
+            ("openlibrary.org", "/works/OL45804W.json") => (200, work()),
+            // Many ISBNs, or many records, in one request.
+            ("openlibrary.org", "/api/books") => {
+                let asked = query["bibkeys"].contains("ISBN:9780140328721");
+                let answer = json!({"ISBN:9780140328721": {"details": edition()}});
+                (200, if asked { answer } else { json!({}) })
+            }
+            ("openlibrary.org", "/api/get_many") => {
+                let known = BTreeMap::from([("/works/OL45804W", work())]);
+                let keys: Vec<String> = serde_json::from_str(&query["keys"]).unwrap();
+                let records: BTreeMap<_, _> = known
+                    .into_iter()
+                    .filter(|(k, _)| keys.iter().any(|asked| asked == k))
+                    .collect();
+                (200, json!({"status": "ok", "result": records}))
+            }
+            // Shows 77 and 78; no other.
+            ("itunes.apple.com", "/lookup") => {
+                let shows: Vec<Value> = query["id"]
+                    .split(',')
+                    .filter(|id| ["77", "78"].contains(id))
+                    .map(|id| {
+                        json!({
+                            "kind": "podcast", "collectionId": id.parse::<u64>().unwrap(),
+                            "artworkUrl600": "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg",
+                            "collectionViewUrl": format!("https://podcasts.apple.com/us/podcast/a-show/id{id}"),
+                        })
+                    })
+                    .collect();
+                (200, json!({"resultCount": shows.len(), "results": shows}))
+            }
             ("api.themoviedb.org", "/3/find/tt0133093") => (
                 200,
                 serde_json::from_slice(
@@ -111,12 +138,29 @@ impl Net {
 }
 #[async_trait::async_trait]
 impl Transport for Net {
+    /// Refuses, as the daemon's own does, an answer of a type the request does not admit.
+    async fn get_with(
+        &self,
+        url: &url::Url,
+        addresses: &[SocketAddr],
+        options: &FetchOptions,
+    ) -> anyhow::Result<Fetched> {
+        let fetched = self.get(url, addresses).await?;
+        let kind = fetched.content_type.as_str();
+        anyhow::ensure!(
+            fetched.status != 200
+                || ALLOWED_TYPES.contains(&kind)
+                || options.extra_types.contains(&kind),
+            "content type is not allowed"
+        );
+        Ok(fetched)
+    }
     async fn get(&self, url: &url::Url, _: &[SocketAddr]) -> anyhow::Result<Fetched> {
         self.seen.lock().unwrap().push(url.to_string());
         if let Some(wait) = self.slow {
             tokio::time::sleep(wait).await;
         }
-        if *self.down.lock().unwrap() {
+        if *self.down.lock().unwrap() || url.host_str() == Some(*self.busy.lock().unwrap()) {
             return Ok(common::fetched(
                 url.clone(),
                 503,
@@ -132,15 +176,34 @@ impl Transport for Net {
             return Ok(cover);
         }
         let (status, body) = self.answer(url);
+        // As Apple serves its JSON.
+        let kind = match url.host_str() {
+            Some("itunes.apple.com") => "text/javascript",
+            _ => "application/json",
+        };
         Ok(common::fetched(
             url.clone(),
             status,
-            "application/json".into(),
+            kind.into(),
             body.to_string().into_bytes(),
         ))
     }
 }
 
+/// Open Library's records of an edition and its work.
+fn edition() -> Value {
+    json!({
+        "key": "/books/OL7353617M", "title": "Fantastic Mr. Fox",
+        "isbn_13": ["9780140328721"], "covers": [-1, 15152634],
+        "works": [{"key": "/works/OL45804W"}],
+    })
+}
+fn work() -> Value {
+    json!({
+        "key": "/works/OL45804W", "type": {"key": "/type/work"},
+        "title": "Fantastic Mr. Fox", "covers": [6498519],
+    })
+}
 fn claim(value: Value) -> Value {
     json!([{"rank": "normal", "mainsnak": {
         "snaktype": "value", "datatype": "external-id", "datavalue": {"value": value},
@@ -210,15 +273,22 @@ async fn import(pool: &PgPool, catalogue: Catalogue, cards: &[Card]) {
         .await
         .unwrap();
 }
-/// The API as the daemon runs it, its image reads through `net`.
-async fn app(pool: &PgPool, config: Config, net: &Arc<Net>) -> axum::Router {
+fn reader(config: &Config, net: &Arc<Net>) -> enrichment::Reader {
     let egress = Egress::with_backends(
         common::unpaced_egress_config(),
         Arc::new(PublicDns),
         net.clone(),
     );
+    enrichment::Reader::new(egress, config)
+}
+/// The API as the daemon runs it, its image reads through `net`.
+async fn app(pool: &PgPool, config: Config, net: &Arc<Net>) -> axum::Router {
+    let reader = reader(&config, net);
+    app_with(pool, config, reader).await
+}
+async fn app_with(pool: &PgPool, config: Config, reader: enrichment::Reader) -> axum::Router {
     let mut state = AppState::new(pool.clone(), config.clone()).unwrap();
-    state.images = Some(enrichment::Reader::new(egress, &config));
+    state.images = Some(reader);
     let index = SearchIndex::in_memory();
     index.set_catalogues(&config.catalogues.enabled_names());
     index.sync(pool).await.unwrap();
@@ -918,4 +988,326 @@ async fn catalogues_off_change_nothing(pool: PgPool) {
     let card = open(&app, uri).await;
     assert!(card["image"].is_null(), "{card}");
     assert_eq!(net.seen(), Vec::<String>::new());
+}
+
+/// Every stored answer, without its times.
+async fn answers(pool: &PgPool) -> Vec<Value> {
+    sqlx::query_scalar(
+        "SELECT to_jsonb(e)-'retry_at'-'expires_at' FROM catalogue_enrichment e ORDER BY key",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+/// `n` people, the best known first, each with a file and an item.
+fn people(n: usize) -> (Vec<Card>, BTreeMap<&'static str, Value>) {
+    let mut items = BTreeMap::new();
+    let cards = (1..=n).map(|i| {
+        let id: &'static str = Box::leak(format!("Q{i}").into_boxed_str());
+        let file: &'static str = Box::leak(format!("P{i}.jpg").into_boxed_str());
+        items.insert(id, item(id, &[("P18", file)], id));
+        let uri = format!("https://en.wikipedia.org/wiki/{id}");
+        let mut card = with(
+            plain(id, &uri, "Person", &[&format!("wikidata:{id}")]),
+            json!({"image_file": file}),
+        );
+        card.fame = 1.0 - i as f32 / 1000.0;
+        card
+    });
+    (cards.collect(), items)
+}
+fn filling(cards: usize) -> Config {
+    let mut config = patient();
+    config.api.catalogue_image_fill = cards;
+    config
+}
+
+/// The fill asks about the best known cards of each type, many in a request; a search then shows
+/// their images, and a later start asks nothing again.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_best_known_cards_are_filled_in_few_requests(pool: PgPool) {
+    let (mut cards, items) = people(120);
+    cards.push(with(
+        plain("Q900", "https://en.wikipedia.org/wiki/Q900", "Museum", &[]),
+        json!({"image_file": "M.jpg"}),
+    ));
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let show = "https://feeds.example.org/a";
+    let show = plain("1", show, "PodcastSeries", &["podcast:apple:77"]);
+    import(&pool, Catalogue::Podcastindex, &[show]).await;
+    let net = Arc::new(Net {
+        items,
+        ..Default::default()
+    });
+    let config = filling(100);
+    enrichment::fill::once(pool.clone(), reader(&config, &net))
+        .await
+        .unwrap();
+    let images = "catalogue_enrichment WHERE image IS NOT NULL AND key LIKE";
+    assert_eq!(count(&pool, &format!("{images} 'commons:P%'")).await, 100);
+    assert_eq!(count(&pool, &format!("{images} 'wikidata:%'")).await, 100);
+    assert_eq!(count(&pool, &format!("{images} 'commons:M.jpg'")).await, 1);
+    assert_eq!(count(&pool, &format!("{images} '%P101.jpg'")).await, 0);
+    let asked = net.seen().len();
+    assert!(asked <= 7, "{asked}: {:?}", net.seen());
+    // The files are asked about once, not for their items again.
+    let files: usize = net
+        .seen()
+        .iter()
+        .map(|u| u.matches("File%3AP").count())
+        .sum();
+    assert_eq!(files, 100);
+    // Of the one catalogue no other test here fills: the gauges are the process's.
+    let shows = pinakes_core::telemetry::catalogue_image_cards("podcastindex");
+    assert_eq!(shows, [1, 1]);
+
+    let found = {
+        let app = app(&pool, config.clone(), &net).await;
+        get(&app, "/v1/search?type=Person&limit=50").await
+    };
+    let rows = found["items"].as_array().unwrap();
+    assert_eq!(rows.len(), 50);
+    for row in rows {
+        assert!(row["image"].is_string(), "{row}");
+        assert_eq!(row["credits"][0]["license"], "CC-BY-SA-4.0", "{row}");
+        assert!(!row["also_on"].as_array().unwrap().is_empty(), "{row}");
+    }
+    enrichment::fill::once(pool.clone(), reader(&config, &net))
+        .await
+        .unwrap();
+    assert_eq!(net.seen().len(), asked, "a restart asks nothing again");
+}
+
+/// What the fill stores is what opening each card stores, whatever the source: many identifiers
+/// in one request, or one.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_fill_stores_what_opening_the_cards_stores(pool: PgPool) {
+    let page = |name: &str| format!("https://en.wikipedia.org/wiki/{name}");
+    let mut film = plain("Q2", &page("The_Matrix"), "Movie", &["imdb:tt0133093"]);
+    film.fame = 0.5;
+    let cards = [
+        plain("Q1", &page("Fox"), "Book", &["isbn:9780140328721"]),
+        plain("Q11", &page("No_book"), "Book", &["isbn:9780000000019"]),
+        plain(
+            "Q12",
+            &page("Fox_work"),
+            "Book",
+            &["openlibrary:work:OL45804W"],
+        ),
+        plain("Q13", &page("No_work"), "Book", &["openlibrary:work:OL1W"]),
+        film,
+        plain(
+            "Q3",
+            &page("A_Show"),
+            "PodcastSeries",
+            &["podcast:apple:77"],
+        ),
+        plain(
+            "Q31",
+            &page("B_Show"),
+            "PodcastSeries",
+            &["podcast:apple:78"],
+        ),
+        plain(
+            "Q32",
+            &page("C_Show"),
+            "PodcastSeries",
+            &["podcast:apple:79"],
+        ),
+        with(
+            plain("Q4", &page("A_museum"), "Museum", &["wikidata:Q4"]),
+            json!({"image_file": "NonFree.jpg"}),
+        ),
+        plain("Q5", &page("B_museum"), "Museum", &["wikidata:Q5"]),
+        plain("Q6", &page("Gone"), "Museum", &["wikidata:Q6"]),
+    ];
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let group = format!("mb:release-group:{GROUP}");
+    let album = plain(
+        &format!("release-group/{GROUP}"),
+        &format!("https://musicbrainz.org/release-group/{GROUP}"),
+        "MusicAlbum",
+        &[&group],
+    );
+    import(&pool, Catalogue::Musicbrainz, std::slice::from_ref(&album)).await;
+    // A place that is its item, by the item's word, and a shop tagged with its chain.
+    let tower = [("wikidata", "Q243"), ("wikimedia_commons", "File:T.jpg")];
+    let places = [place(5013364, &tower), place(7, &[("wikidata", "Q5")])];
+    import(&pool, Catalogue::Osm, &places).await;
+    let tower = item("Q243", &[("P18", "I.jpg"), ("P10689", "5013364")], "Tower");
+    let net = || {
+        Arc::new(Net {
+            items: BTreeMap::from([
+                ("Q4", item("Q4", &[("P18", "NonFree.jpg")], "A museum")),
+                ("Q5", item("Q5", &[("P18", "B.jpg")], "B museum")),
+                ("Q243", tower.clone()),
+            ]),
+            ..Default::default()
+        })
+    };
+    let mut config = filling(10);
+    let key = json!({"api_key": "0123456789abcdef0123456789abcdef"});
+    config.sections.set("tmdb", key);
+
+    let opened = net();
+    let app = app(&pool, config.clone(), &opened).await;
+    for card in cards.iter().chain([&album]).chain(&places) {
+        open(&app, &card.uri).await;
+    }
+    let one_by_one = answers(&pool).await;
+    assert!(one_by_one.len() >= 14, "{one_by_one:#?}");
+    sqlx::query("TRUNCATE catalogue_enrichment")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let filled = net();
+    enrichment::fill::once(pool.clone(), reader(&config, &filled))
+        .await
+        .unwrap();
+    let mut at_once = answers(&pool).await;
+    // The files of items' images are kept too: each is asked about once.
+    at_once.retain(|a| {
+        one_by_one.iter().any(|b| b["key"] == a["key"])
+            || a["key"] != "commons:B.jpg" && a["key"] != "commons:I.jpg"
+    });
+    assert_eq!(at_once, one_by_one);
+    for host in ["openlibrary.org", "itunes.apple.com", "wikidata.org"] {
+        assert!(
+            filled.to(host) < opened.to(host),
+            "{host}: {:?}",
+            filled.seen()
+        );
+    }
+    for table in ["resource", "resource_key", "also_on_dirty"] {
+        assert_eq!(count(&pool, table).await, 0, "{table}");
+    }
+    assert_eq!(
+        count(&pool, "catalogue_enrichment WHERE key LIKE 'osm:%'").await,
+        0
+    );
+}
+
+/// A search names the cards it showed without an image and waits for none of them; the fill asks
+/// about those though it walks no catalogue, and about no other.
+#[sqlx::test(migrations = "../../migrations")]
+async fn cards_a_search_showed_are_filled(pool: PgPool) {
+    let (cards, items) = people(5);
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let net = Arc::new(Net {
+        items,
+        ..Default::default()
+    });
+    let config = filling(0);
+    let reader = reader(&config, &net);
+    enrichment::fill::once(pool.clone(), reader.clone())
+        .await
+        .unwrap();
+    let app = app_with(&pool, config, reader.clone()).await;
+    for _ in 0..2 {
+        let found = get(&app, "/v1/search?type=Person&limit=2").await;
+        assert!(found["items"][0]["image"].is_null(), "{found}");
+    }
+    assert_eq!(net.seen(), Vec::<String>::new(), "a search asks nobody");
+    enrichment::fill::once(pool.clone(), reader.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        count(&pool, "catalogue_enrichment WHERE key LIKE 'commons:%'").await,
+        2
+    );
+    let found = get(&app, "/v1/search?type=Person&limit=3").await;
+    let shown = |n: usize| found["items"][n]["image"].is_string();
+    assert_eq!(
+        [shown(0), shown(1), shown(2)],
+        [true, true, false],
+        "{found}"
+    );
+}
+
+/// A request that is too much is asked again in halves; a service that is busy is asked once and
+/// then left alone, its cards still open; a catalogue whose first import runs is not walked, and
+/// with the catalogues off nobody is asked.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_fill_asks_for_less_or_waits(pool: PgPool) {
+    let (cards, items) = people(12);
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let config = filling(100);
+    let mut off = config.clone();
+    off.catalogues.enabled = false;
+    let net = Arc::new(Net {
+        items,
+        most: Some(3),
+        ..Default::default()
+    });
+    let fill = |config: &Config| enrichment::fill::once(pool.clone(), reader(config, &net));
+    fill(&off).await.unwrap();
+    let first = "UPDATE catalogue_state SET last_import_at=";
+    for (time, asked) in [("NULL", false), ("now()", true)] {
+        sqlx::query(&format!("{first}{time}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+        *net.down.lock().unwrap() = true;
+        fill(&config).await.unwrap();
+        assert_eq!(
+            net.to("wikidata.org"),
+            usize::from(asked),
+            "{:?}",
+            net.seen()
+        );
+        assert_eq!(net.to("commons.wikimedia.org"), usize::from(asked));
+    }
+    assert_eq!(count(&pool, "catalogue_enrichment").await, 0);
+    *net.down.lock().unwrap() = false;
+    fill(&config).await.unwrap();
+    let items = "catalogue_enrichment WHERE key LIKE 'wikidata:%' AND image IS NOT NULL";
+    assert_eq!(count(&pool, items).await, 12);
+    assert_eq!(
+        count(&pool, "catalogue_enrichment WHERE failures>0").await,
+        0
+    );
+}
+
+/// A busy Commons is asked once, for one card's file or one item's too, and then left alone: a
+/// file that went unread, or whose answer without an image is past its time, is not taken for one
+/// that has none.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_fill_leaves_a_busy_commons_alone(pool: PgPool) {
+    // A person with a file of their own, and one with an item only.
+    let (mut cards, items) = people(2);
+    cards[1].details.clear();
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let net = Arc::new(Net {
+        items,
+        ..Default::default()
+    });
+    let config = filling(10);
+    let fill = || enrichment::fill::once(pool.clone(), reader(&config, &net));
+    sqlx::query("INSERT INTO catalogue_enrichment(key,retry_at) VALUES('commons:P2.jpg',now())")
+        .execute(&pool)
+        .await
+        .unwrap();
+    *net.busy.lock().unwrap() = "commons.wikimedia.org";
+    fill().await.unwrap();
+    assert_eq!(net.to("commons.wikimedia.org"), 1, "{:?}", net.seen());
+    assert_eq!(
+        count(&pool, "catalogue_enrichment WHERE failures>0").await,
+        0
+    );
+    // Asked again within the hour, not after a week.
+    let soon = "catalogue_enrichment WHERE key='wikidata:Q2' AND image IS NULL AND retry_at<now()+interval '2 hours'";
+    assert_eq!(count(&pool, soon).await, 1);
+
+    *net.busy.lock().unwrap() = "";
+    due_now(&pool).await;
+    fill().await.unwrap();
+    let images = "catalogue_enrichment WHERE image IS NOT NULL AND image_credit IS NOT NULL";
+    assert_eq!(
+        count(&pool, &format!("{images} AND key LIKE 'commons:%'")).await,
+        2
+    );
+    assert_eq!(
+        count(&pool, &format!("{images} AND key='wikidata:Q2'")).await,
+        1
+    );
 }

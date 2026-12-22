@@ -1483,6 +1483,23 @@ pub mod wikidata {
     pub(crate) async fn entities_answer(egress: &Egress, qids: &[String]) -> Result<Option<Value>> {
         get(egress, &entities_lookup(qids), "wikidata").await
     }
+    /// [`entities_answer`] for many items in one request that takes `deadline` at most, kept in no
+    /// cache: such an answer is megabytes.
+    pub(crate) async fn entities_once(
+        egress: &Egress,
+        qids: &[String],
+        deadline: std::time::Duration,
+    ) -> Result<Value> {
+        let options = FetchOptions {
+            request_deadline: Some(deadline),
+            ..options(egress, "wikidata")
+        };
+        let fetched = egress.fetch_with(&entities_lookup(qids), &options).await?;
+        match json(&fetched, "wikidata")? {
+            Some(answer) => Ok(answer),
+            None => bail!("wikidata answered 404"),
+        }
+    }
     /// The one item carrying `value` for `property` at its best rank. The search index only
     /// proposes; each hit is read back and its claim compared byte for byte, so a stale index
     /// or a deprecated claim never joins. Two or more verified items are ambiguous.

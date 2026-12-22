@@ -16,8 +16,9 @@
 //!
 //! The answers are read when someone opens a card ([`Reader`]): once per identifier, in the
 //! background, a few cards at once; the read that asked waits a moment for a first answer. A
-//! search or a lookup asks no other service: it shows what is stored. With every catalogue off
-//! nothing here reads or asks anything.
+//! search or a lookup asks no other service: it shows what is stored, and names the cards it
+//! showed without an image to the background fill ([`fill`]), which asks about them and about the
+//! best known cards of each type. With every catalogue off nothing here reads or asks anything.
 //!
 //! OpenStreetMap's values stay in its own cards (ODbL): an answer is stored under the open
 //! identifier alone (`wikidata:Q…`, `commons:…`), never with the object that named it, and no
@@ -35,13 +36,15 @@ use crate::{
 use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex},
     time::Duration,
 };
 use tokio::sync::{watch, Semaphore};
+
+pub mod fill;
 
 /// How long an answer with an image is kept before opening a card asks again, and one without.
 const KEEP_DAYS: i32 = 30;
@@ -353,6 +356,21 @@ async fn plans(pool: &PgPool, config: &Config, cards: &[&mut Card]) -> Result<Ve
     .bind(&on)
     .fetch_all(pool)
     .await?;
+    let own = own.into_iter().map(|Own { n, card }| Wanted {
+        n: n as usize,
+        shared: stored.contains(&cards[n as usize].id),
+        card,
+    });
+    planned(pool, &on, own.collect()).await
+}
+/// A catalogue card to plan for: its place in the list, and whether its link is stored.
+struct Wanted {
+    n: usize,
+    shared: bool,
+    card: Held,
+}
+/// The plans of the catalogue cards `own`, of the catalogues `on`.
+async fn planned(pool: &PgPool, on: &[&str], own: Vec<Wanted>) -> Result<Vec<(usize, Plan)>> {
     if own.is_empty() {
         return Ok(vec![]);
     }
@@ -376,7 +394,7 @@ async fn plans(pool: &PgPool, config: &Config, cards: &[&mut Card]) -> Result<Ve
     };
     let mut keys: BTreeSet<String> = own.iter().flat_map(|o| o.card.joins().cloned()).collect();
     keys.extend(own.iter().filter_map(|o| o.card.tagged()));
-    let holding = holders_of(pool, &on, &keys).await?;
+    let holding = holders_of(pool, on, &keys).await?;
     let mut holders: HashMap<&str, Vec<&Held>> = HashMap::new();
     for card in &holding {
         for key in card.joins() {
@@ -394,7 +412,7 @@ async fn plans(pool: &PgPool, config: &Config, cards: &[&mut Card]) -> Result<Ve
         .flat_map(|m| m.joins().cloned())
         .filter(|k| !keys.contains(k))
         .collect();
-    let others = holders_of(pool, &on, &more).await?;
+    let others = holders_of(pool, on, &more).await?;
     let (mut seen, mut doubled) = (HashSet::new(), HashSet::new());
     let cards_read: BTreeMap<i64, &Held> =
         holding.iter().chain(&others).map(|c| (c.id, c)).collect();
@@ -407,7 +425,7 @@ async fn plans(pool: &PgPool, config: &Config, cards: &[&mut Card]) -> Result<Ve
         }
     }
     let mut plans: Vec<(usize, Plan, Vec<&Held>)> = vec![];
-    for (Own { n, card }, matched) in own.iter().zip(matched) {
+    for (Wanted { n, shared, card }, matched) in own.iter().zip(matched) {
         let mut asks = card.asks(&doubled);
         // Nothing that comes from an OpenStreetMap card goes on another catalogue's.
         let lenders = matched.iter().filter(|m| !m.osm());
@@ -421,13 +439,13 @@ async fn plans(pool: &PgPool, config: &Config, cards: &[&mut Card]) -> Result<Ve
             .and_then(super::artwork)
             .or_else(|| matched.iter().find_map(|m| m.lent()));
         let plan = Plan {
-            shared: stored.contains(&cards[*n as usize].id),
+            shared: *shared,
             image,
             asks,
             place: Tagged::of(card, &alone),
             links: vec![],
         };
-        plans.push((*n as usize, plan, matched));
+        plans.push((*n, plan, matched));
     }
     // The stored links of the matched cards: entries with an ID, whose tags show with the card's.
     let listed: Vec<i64> = plans
@@ -616,10 +634,17 @@ fn apply(
 }
 
 /// `cards` with what is stored for them, asking no other service: a search's page or a lookup's
-/// cards, each with at most `cap` links. When Postgres fails, the cards stay as they are:
-/// whether it did not.
-pub async fn show(pool: &PgPool, config: &Config, cards: &mut [&mut Card], cap: usize) -> bool {
-    let shown = show_stored(pool, config, cards, cap).await;
+/// cards, each with at most `cap` links. The cards left without an image that a database can still
+/// be asked about are named to `reader`'s background fill. When Postgres fails, the cards stay as
+/// they are: whether it did not.
+pub async fn show(
+    pool: &PgPool,
+    config: &Config,
+    reader: Option<&Reader>,
+    cards: &mut [&mut Card],
+    cap: usize,
+) -> bool {
+    let shown = show_stored(pool, config, reader, cards, cap).await;
     if let Err(error) = &shown {
         unshown(error);
     }
@@ -634,13 +659,20 @@ fn unshown(error: &anyhow::Error) {
 async fn show_stored(
     pool: &PgPool,
     config: &Config,
+    reader: Option<&Reader>,
     cards: &mut [&mut Card],
     cap: usize,
 ) -> Result<()> {
     let plans = plans(pool, config, cards).await?;
     let rows = stored(pool, plans.iter().map(|(_, p)| p)).await?;
-    for (n, plan) in &plans {
-        apply(cards[*n], plan, &rows, config, cap);
+    for (n, plan) in plans {
+        let card = &mut *cards[n];
+        apply(card, &plan, &rows, config, cap);
+        if let Some(reader) = reader.filter(|_| card.image.is_none()) {
+            if !due(&plan, &rows, config, true).0.is_empty() {
+                reader.shown.push(&card.id, plan);
+            }
+        }
     }
     Ok(())
 }
@@ -719,6 +751,8 @@ pub struct Reader {
     cx: also_on::Context,
     turns: Arc<Semaphore>,
     flights: Flights,
+    /// The cards searches and lookups showed without an image, for the background fill.
+    shown: Arc<fill::Shown>,
 }
 /// The identifiers being asked about, each with a receiver that wakes when its flight ends.
 type Flights = Arc<Mutex<HashMap<String, watch::Receiver<()>>>>;
@@ -744,7 +778,26 @@ impl Reader {
                 config: Arc::new(config.clone()),
             },
             flights: Arc::default(),
+            shown: Arc::default(),
         }
+    }
+    /// Whether an opened card's identifiers are being asked about.
+    fn asking(&self) -> bool {
+        self.turns.available_permits() < self.cx.config.api.catalogue_image_reads
+    }
+    /// Take the flight of `key`, or the receiver of the one under way.
+    fn flight(&self, key: &str) -> Result<Flight, watch::Receiver<()>> {
+        let mut flights = self.flights.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(other) = flights.get(key) {
+            return Err(other.clone());
+        }
+        let (done, wake) = watch::channel(());
+        flights.insert(key.to_owned(), wake);
+        Ok(Flight {
+            flights: self.flights.clone(),
+            key: key.to_owned(),
+            _done: done,
+        })
     }
     /// Ask `asks` in a task of its own, in order: until one gives an image (none is wanted
     /// without `image`), and a Wikidata item with `links` in any case. Waits for them `wait` ms at
@@ -786,51 +839,23 @@ impl Reader {
     /// Ask about one identifier, or wait for the flight that does, which takes no turn. Whether it
     /// has an image now; `None` with no turn free.
     async fn once(&self, pool: &PgPool, ask: &Ask) -> Result<Option<bool>> {
-        let (done, wake) = watch::channel(());
-        let under_way = {
-            let mut flights = self.flights.lock().unwrap_or_else(|e| e.into_inner());
-            match flights.get(&ask.key) {
-                Some(other) => Some(other.clone()),
-                None => {
-                    flights.insert(ask.key.clone(), wake);
-                    None
-                }
-            }
-        };
-        if let Some(mut other) = under_way {
+        match self.flight(&ask.key) {
             // Ends when the flight drops its sender.
-            while other.changed().await.is_ok() {}
-        } else {
-            let _flight = Flight {
-                flights: self.flights.clone(),
-                key: ask.key.clone(),
-                _done: done,
-            };
-            let Ok(_turn) = self.turns.try_acquire() else {
-                return Ok(None);
-            };
-            // Another card's read may have stored it since this one was planned.
-            let fresh: bool = sqlx::query_scalar(
-                "SELECT EXISTS(SELECT 1 FROM catalogue_enrichment WHERE key=$1 AND retry_at>now())",
-            )
-            .bind(&ask.key)
-            .fetch_one(pool)
-            .await?;
-            if !fresh {
-                match self.ask(ask).await {
-                    Ok(answer) => save(pool, &ask.key, &answer).await?,
-                    Err(error) => {
-                        tracing::debug!(
-                            key = %ask.key,
-                            kind = crate::resolver::error_class(&error),
-                            "an open database did not answer about a catalogue card"
-                        );
-                        let paced = error
-                            .downcast_ref::<crate::resolver::RetryLater>()
-                            .filter(|r| r.class == "rate_limited")
-                            .map(|r| r.seconds);
-                        failed(pool, &ask.key, paced).await?;
-                    }
+            Err(mut other) => while other.changed().await.is_ok() {},
+            Ok(_flight) => {
+                let Ok(_turn) = self.turns.try_acquire() else {
+                    return Ok(None);
+                };
+                // Another card's read may have stored it since this one was planned.
+                let fresh: bool = sqlx::query_scalar(
+                    "SELECT EXISTS(SELECT 1 FROM catalogue_enrichment WHERE key=$1 AND retry_at>now())",
+                )
+                .bind(&ask.key)
+                .fetch_one(pool)
+                .await?;
+                if !fresh {
+                    let answer = self.ask(ask).await;
+                    keep(&mut *pool.acquire().await?, &ask.key, &answer).await?;
                 }
             }
         }
@@ -863,9 +888,12 @@ impl Reader {
         }
     }
     async fn json(&self, url: &str) -> Result<Fetched> {
+        self.fetch(url, &FetchOptions::json()).await
+    }
+    async fn fetch(&self, url: &str, options: &FetchOptions) -> Result<Fetched> {
         let egress = &self.cx.egress;
         let fetched = egress
-            .discover(url, &FetchOptions::json(), egress.config().discovery_secs)
+            .discover(url, options, egress.config().discovery_secs)
             .await?;
         crate::resolver::busy(&fetched, "catalogue_image_busy")?;
         Ok(fetched)
@@ -873,97 +901,28 @@ impl Reader {
     /// A Commons file, when its licence is free, with its credit.
     async fn commons(&self, file: &str) -> Result<Answer> {
         let width = self.cx.config.web.music_image_width;
-        match wikimedia::credited_image(&self.cx.egress, file, width, "catalogue card").await {
-            Found::Value(image, credit) => Ok(Answer {
-                image: Some((image, Some(credit))),
-                ..Default::default()
-            }),
-            Found::Missing => Ok(Answer::default()),
-            Found::Unread => anyhow::bail!("Commons did not answer"),
-        }
+        file_answer(wikimedia::credited_image(&self.cx.egress, file, width, CARD).await)
     }
     /// A Wikidata item: its image, its pages and the OpenStreetMap objects it names.
     async fn item(&self, qid: &str) -> Result<Answer> {
-        use crate::lookups::wikidata::{links, APP, GAME, PLACE};
         let Some((raw, item)) = crate::lookups::item(&self.cx, qid).await? else {
             return Ok(Answer::default());
         };
-        let file = crate::hubs::wikidata::best(&raw["claims"]["P18"])
-            .into_iter()
-            .find_map(|s| s["datavalue"]["value"].as_str())
-            .and_then(wikimedia::file_name);
-        let read = match file {
+        let read = match item_file(&raw) {
             Some(file) => self.commons(&file).await,
             None => Ok(Answer::default()),
         };
-        let none = crate::wikipedia::Article {
-            lang: String::new(),
-            title: String::new(),
-            canonical: String::new(),
-        };
-        // Its own page and encyclopedias, then its pages by its identifiers, one a service.
-        let mut found: Vec<Link> = vec![];
-        for table in [PLACE, APP, GAME] {
-            found.extend(links(&raw, table).into_iter().map(|l| Link {
-                uri: l.uri,
-                site: l.site,
-                via: "wikidata".into(),
-                kind: None,
-            }));
-        }
-        for table in [
-            books::WIKIDATA,
-            podcasts::WIKIDATA,
-            also_on::films::WIKIDATA,
-        ] {
-            found.extend(kept(also_on::media::links(&item, table)));
-        }
-        let mut pages = kept(crate::wikipedia::article_found(&item, &none).links);
-        pages.truncate(LINKS / 2);
-        pages.extend(found);
-        Ok(Answer {
-            partial: read.is_err(),
-            image: read.unwrap_or_default().image,
-            links: pages,
-            keys: crate::lookups::places::objects(&raw)
-                .into_iter()
-                .map(|o| format!("osm:{o}"))
-                .collect(),
-            point: super::wikidata::entity::point(&raw),
-        })
+        Ok(item_answer(&raw, &item, read))
     }
     /// An edition on Open Library: its cover and its pages.
     async fn edition(&self, book: books::Book) -> Result<Answer> {
         let fetched = self.json(&books::edition_request(&book)).await?;
-        let Some(edition) = books::parse_edition(fetched.status, &fetched.body, &book)? else {
-            return Ok(Answer::default());
-        };
-        let isbn = match &book {
-            books::Book::Isbn(isbn) => Some(isbn.as_str()),
-            _ => None,
-        };
-        Ok(Answer {
-            image: book_cover(&fetched.body),
-            links: kept(books::found(&edition, isbn).links),
-            ..Default::default()
-        })
+        edition_answer(&book, fetched.status, &fetched.body)
     }
     /// A work on Open Library: its cover and its page.
     async fn work(&self, id: &str) -> Result<Answer> {
         let fetched = self.json(&books::work_request(id)).await?;
-        if books::parse_work(fetched.status, &fetched.body, id)? != books::WorkRecord::Work {
-            return Ok(Answer::default());
-        }
-        Ok(Answer {
-            image: book_cover(&fetched.body),
-            links: vec![Link {
-                uri: format!("https://openlibrary.org/works/{id}"),
-                site: "Open Library".into(),
-                via: "openlibrary".into(),
-                kind: Some("work".into()),
-            }],
-            ..Default::default()
-        })
+        work_answer(id, fetched.status, &fetched.body)
     }
     /// The front cover of a release group or a release (`release-group:<mbid>`).
     async fn cover(&self, entity: &str) -> Result<Answer> {
@@ -998,34 +957,12 @@ impl Reader {
     }
     /// A show's artwork and page in Apple's lookup.
     async fn podcast(&self, value: &str) -> Result<Answer> {
-        let Some(show) = value
-            .strip_prefix("apple:")
-            .and_then(|v| v.parse::<u64>().ok())
-        else {
+        let Some(show) = apple_show(value) else {
             return Ok(Answer::default());
         };
         let url = podcasts::show_request(show, &self.cx.config.also_on.apple_storefront);
-        let fetched = self.json(&url).await?;
-        // The one show asked for, or none.
-        if podcasts::parse_show(fetched.status, &fetched.body, show)?.is_none() {
-            return Ok(Answer::default());
-        }
-        let answer: Value = serde_json::from_slice(&fetched.body)?;
-        let one = &answer["results"][0];
-        Ok(Answer {
-            image: one["artworkUrl600"].as_str().map(|u| (u.to_owned(), None)),
-            links: one["collectionViewUrl"]
-                .as_str()
-                .map(|uri| Link {
-                    uri: uri.to_owned(),
-                    site: "Apple Podcasts".into(),
-                    via: "itunes".into(),
-                    kind: None,
-                })
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        })
+        let fetched = self.fetch(&url, &also_on::itunes_api::options()).await?;
+        show_answer(show, fetched.status, &fetched.body)
     }
     /// A film's or series' poster, from the also-on source that fills such cards.
     async fn film(&self, ask: &Ask, title: &str) -> Result<Answer> {
@@ -1064,6 +1001,122 @@ impl Reader {
         Ok(Answer::default())
     }
 }
+/// The card's name in Commons' logs.
+const CARD: &str = "catalogue card";
+fn file_answer(found: Found) -> Result<Answer> {
+    match found {
+        Found::Value(image, credit) => Ok(Answer {
+            image: Some((image, Some(credit))),
+            ..Default::default()
+        }),
+        Found::Missing => Ok(Answer::default()),
+        Found::Unread => anyhow::bail!("Commons did not answer"),
+    }
+}
+/// The Commons file of a Wikidata item's image (P18).
+fn item_file(raw: &Value) -> Option<String> {
+    crate::hubs::wikidata::best(&raw["claims"]["P18"])
+        .into_iter()
+        .find_map(|s| s["datavalue"]["value"].as_str())
+        .and_then(wikimedia::file_name)
+}
+/// What a Wikidata item says, with the answer `read` about its image's file.
+fn item_answer(raw: &Value, item: &crate::hubs::wikidata::Item, read: Result<Answer>) -> Answer {
+    use crate::lookups::wikidata::{links, APP, GAME, PLACE};
+    let none = crate::wikipedia::Article {
+        lang: String::new(),
+        title: String::new(),
+        canonical: String::new(),
+    };
+    // Its own page and encyclopedias, then its pages by its identifiers, one a service.
+    let mut found: Vec<Link> = vec![];
+    for table in [PLACE, APP, GAME] {
+        found.extend(links(raw, table).into_iter().map(|l| Link {
+            uri: l.uri,
+            site: l.site,
+            via: "wikidata".into(),
+            kind: None,
+        }));
+    }
+    for table in [
+        books::WIKIDATA,
+        podcasts::WIKIDATA,
+        also_on::films::WIKIDATA,
+    ] {
+        found.extend(kept(also_on::media::links(item, table)));
+    }
+    let mut pages = kept(crate::wikipedia::article_found(item, &none).links);
+    pages.truncate(LINKS / 2);
+    pages.extend(found);
+    Answer {
+        partial: read.is_err(),
+        image: read.unwrap_or_default().image,
+        links: pages,
+        keys: crate::lookups::places::objects(raw)
+            .into_iter()
+            .map(|o| format!("osm:{o}"))
+            .collect(),
+        point: super::wikidata::entity::point(raw),
+    }
+}
+/// An Open Library edition's record: its cover and its pages.
+fn edition_answer(book: &books::Book, status: u16, body: &[u8]) -> Result<Answer> {
+    let Some(edition) = books::parse_edition(status, body, book)? else {
+        return Ok(Answer::default());
+    };
+    let isbn = match book {
+        books::Book::Isbn(isbn) => Some(isbn.as_str()),
+        _ => None,
+    };
+    Ok(Answer {
+        image: book_cover(body),
+        links: kept(books::found(&edition, isbn).links),
+        ..Default::default()
+    })
+}
+/// An Open Library work's record: its cover and its page.
+fn work_answer(id: &str, status: u16, body: &[u8]) -> Result<Answer> {
+    if books::parse_work(status, body, id)? != books::WorkRecord::Work {
+        return Ok(Answer::default());
+    }
+    Ok(Answer {
+        image: book_cover(body),
+        links: vec![Link {
+            uri: format!("https://openlibrary.org/works/{id}"),
+            site: "Open Library".into(),
+            via: "openlibrary".into(),
+            kind: Some("work".into()),
+        }],
+        ..Default::default()
+    })
+}
+/// The Apple ID of a podcast's key, without its `podcast:`.
+fn apple_show(value: &str) -> Option<u64> {
+    value.strip_prefix("apple:")?.parse().ok()
+}
+/// Apple's lookup of the one show `show`: its artwork and its page.
+fn show_answer(show: u64, status: u16, body: &[u8]) -> Result<Answer> {
+    // The one show asked for, or none.
+    if podcasts::parse_show(status, body, show)?.is_none() {
+        return Ok(Answer::default());
+    }
+    let answer: Value = serde_json::from_slice(body)?;
+    let one = &answer["results"][0];
+    Ok(Answer {
+        image: one["artworkUrl600"].as_str().map(|u| (u.to_owned(), None)),
+        links: one["collectionViewUrl"]
+            .as_str()
+            .map(|uri| Link {
+                uri: uri.to_owned(),
+                site: "Apple Podcasts".into(),
+                via: "itunes".into(),
+                kind: None,
+            })
+            .into_iter()
+            .collect(),
+        ..Default::default()
+    })
+}
 /// An Open Library record's first cover, 500 pixels at most.
 fn book_cover(body: &[u8]) -> Option<(String, Option<Credit>)> {
     let record: Value = serde_json::from_slice(body).ok()?;
@@ -1091,10 +1144,41 @@ fn kept(links: Vec<also_on::Link>) -> Vec<Link> {
         .collect()
 }
 
+/// Store what asking about `key` gave: the answer ([`save`]), or that there was none ([`failed`]).
+async fn keep(db: &mut PgConnection, key: &str, answer: &Result<Answer>) -> Result<()> {
+    let kind = key.split(':').next().unwrap_or_default();
+    match answer {
+        Ok(answer) => {
+            let result = if answer.image.is_some() {
+                "image"
+            } else {
+                "none"
+            };
+            crate::telemetry::catalogue_image_answer(kind, result);
+            save(db, key, answer).await
+        }
+        Err(error) => {
+            tracing::debug!(
+                key,
+                kind = crate::resolver::error_class(error),
+                "an open database did not answer about a catalogue card"
+            );
+            crate::telemetry::catalogue_image_answer(kind, "failed");
+            failed(db, key, paced(error)).await
+        }
+    }
+}
+/// How long until the asked host's next turn here, when that is why nothing was asked.
+fn paced(error: &anyhow::Error) -> Option<u64> {
+    error
+        .downcast_ref::<crate::resolver::RetryLater>()
+        .filter(|r| r.class == "rate_limited")
+        .map(|r| r.seconds)
+}
 /// Store an answer: kept [`KEEP_DAYS`] with an image, [`KEEP_MISSING_DAYS`] without, an hour when
 /// a part of it went unread. `expires_at`: when its row is deleted, never for an image without a
 /// limit.
-async fn save(pool: &PgPool, key: &str, answer: &Answer) -> Result<()> {
+async fn save(db: &mut PgConnection, key: &str, answer: &Answer) -> Result<()> {
     let (image, credit) = match &answer.image {
         Some((image, credit)) => (image_url(image), credit.as_ref()),
         None => (None, None),
@@ -1144,14 +1228,14 @@ async fn save(pool: &PgPool, key: &str, answer: &Answer) -> Result<()> {
     .bind(f64::from(keep))
     .bind(expires)
     .bind(answer.partial)
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok(())
 }
 /// A database did not answer: what it said before stays, and it is asked again after a wait that
 /// doubles with each failure, to a day; after `paced` seconds when its host's turn was too far
 /// away, which is no failure of it.
-async fn failed(pool: &PgPool, key: &str, paced: Option<u64>) -> Result<()> {
+async fn failed(db: &mut PgConnection, key: &str, paced: Option<u64>) -> Result<()> {
     sqlx::query(
         "INSERT INTO catalogue_enrichment AS e(key,failures,retry_at,expires_at) VALUES($1,$4,now()+make_interval(secs=>$2),now()+make_interval(days=>$3)) \
          ON CONFLICT (key) DO UPDATE SET failures=e.failures+$4,retry_at=now()+make_interval(secs=>CASE WHEN $4=0 THEN $2 ELSE least(86400,$2*power(2,least(e.failures,12))) END)",
@@ -1160,7 +1244,7 @@ async fn failed(pool: &PgPool, key: &str, paced: Option<u64>) -> Result<()> {
     .bind(paced.map_or(f64::from(RETRY_SECS), |s| s.clamp(1, 86_400) as f64))
     .bind(FORGET_DAYS)
     .bind(i32::from(paced.is_none()))
-    .execute(pool)
+    .execute(db)
     .await?;
     Ok(())
 }

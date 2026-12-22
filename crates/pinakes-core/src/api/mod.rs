@@ -5929,6 +5929,7 @@ async fn search_response(
         whole = enrichment::show(
             &state.pool,
             &state.config,
+            state.images.as_ref(),
             &mut cards.iter_mut().collect::<Vec<_>>(),
             LINKS_LISTED,
         )
@@ -6964,6 +6965,7 @@ pub async fn lookup(
     enrichment::show(
         &state.pool,
         &state.config,
+        state.images.as_ref(),
         &mut cards.iter_mut().map(|(_, card)| card).collect::<Vec<_>>(),
         LINKS_LISTED,
     )

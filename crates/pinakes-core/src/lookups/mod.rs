@@ -402,6 +402,7 @@ use crate::{
     resolver::{egress::FetchOptions, RetryLater},
 };
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 impl Found {
@@ -470,14 +471,18 @@ pub(crate) async fn item(cx: &Context, qid: &str) -> Result<Option<(Value, hubs:
         }
         bail!("wikidata error: {}", error["code"]);
     }
+    Ok(items(answer)?.remove(qid))
+}
+/// The items of a `wbgetentities` answer by their own ID, each as the raw entity and as the hub
+/// reads it.
+pub(crate) fn items(answer: Value) -> Result<BTreeMap<String, (Value, hubs::wikidata::Item)>> {
     // One parse of the body (up to the hubs' cap) for both readings.
-    let hub = hubs::wikidata::parse_entities(&answer)
+    let hub = hubs::wikidata::parse_entities(&answer);
+    let mut raw = wikidata::entities(answer)?;
+    Ok(hub
         .into_iter()
-        .find(|i| i.qid == qid);
-    let Some(raw) = wikidata::entities(answer)?.remove(qid) else {
-        return Ok(None);
-    };
-    Ok(hub.map(|hub| (raw, hub)))
+        .filter_map(|item| Some((item.qid.clone(), (raw.remove(&item.qid)?, item))))
+        .collect())
 }
 
 /// A request a builder made, through the shared discovery cache (an hour), with its `Accept`.

@@ -377,6 +377,14 @@ pub fn read_feed(body: &[u8], feed: &url::Url, item: Option<ItemBy<'_>>) -> Resu
 pub fn show_request(show: u64, storefront: &str) -> String {
     format!("https://itunes.apple.com/lookup?id={show}&entity=podcast&country={storefront}")
 }
+/// [`show_request`] for many shows: one result each, none for a show iTunes doesn't know.
+pub fn shows_request(shows: &[u64], storefront: &str) -> String {
+    let ids: Vec<String> = shows.iter().map(u64::to_string).collect();
+    format!(
+        "https://itunes.apple.com/lookup?id={}&entity=podcast&country={storefront}",
+        ids.join(",")
+    )
+}
 /// The show's latest 200 episodes.
 pub fn episodes_request(show: u64, storefront: &str) -> String {
     format!(
