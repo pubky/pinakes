@@ -2238,7 +2238,8 @@ async fn card_units(
     .bind(&ids)
     .bind(catalogues)
     .fetch_all(pool)
-    .await?;
+    .await
+    .map_err(|e| card_read_error(e, None))?;
     // In the candidates' order: the best of a merged unit's cards gives its relevance.
     let at: std::collections::HashMap<i64, usize> =
         ids.iter().enumerate().map(|(i, id)| (*id, i)).collect();
@@ -2439,20 +2440,25 @@ fn is_card_read_busy(error: &ApiError) -> bool {
     error.0 == StatusCode::SERVICE_UNAVAILABLE && error.1 == CARD_READ_BUSY
 }
 /// `error` as a search read's error: cancelled by the `statement_timeout` of its turn's budget
-/// (`deadline`) it is [`card_read_busy`] (counted as `budget`); else (a read with no turn, or
-/// another error) an internal error.
+/// (`deadline`) it is [`card_read_busy`] (counted as `budget`); without one, cancelled by the
+/// pool's, [`search_timed_out`] (counted as `timeout`); else an internal error.
 fn card_read_error(error: sqlx::Error, deadline: Option<std::time::Instant>) -> ApiError {
-    match &error {
-        sqlx::Error::Database(e) if deadline.is_some() && e.code().as_deref() == Some("57014") => {
-            crate::telemetry::search_index_busy("budget");
-            card_read_busy()
-        }
-        _ => error.into(),
+    let cancelled =
+        matches!(&error, sqlx::Error::Database(e) if e.code().as_deref() == Some("57014"));
+    if !cancelled {
+        return error.into();
+    }
+    if deadline.is_some() {
+        crate::telemetry::search_index_busy("budget");
+        card_read_busy()
+    } else {
+        crate::telemetry::search_plain_busy("timeout");
+        search_timed_out()
     }
 }
-/// The error of a page read without a turn's budget that ran past the pool's statement timeout
-/// (5 s, [`pool_options`]): the search answers 503 with `Retry-After: 1` ([`search_ran_past`]), as
-/// a search with no turn does, but its units stay spent: it read.
+/// The error of a read without a turn's budget that ran past the pool's statement timeout (5 s,
+/// [`pool_options`]): the search answers 503 with `Retry-After: 1` ([`search_ran_past`]), as a
+/// search with no turn does, but its units stay spent: it read.
 fn search_timed_out() -> ApiError {
     ApiError(StatusCode::SERVICE_UNAVAILABLE, SEARCH_TIMED_OUT.into())
 }
@@ -2461,18 +2467,6 @@ const SEARCH_TIMED_OUT: &str = "search ran past its time";
 /// Whether `error` is [`search_timed_out`]'s (no other 503).
 fn is_search_timed_out(error: &ApiError) -> bool {
     error.0 == StatusCode::SERVICE_UNAVAILABLE && error.1 == SEARCH_TIMED_OUT
-}
-/// `error` as a search page read's error: under a turn's budget (`deadline`) as
-/// [`card_read_error`] maps it; without one, cancelled by the pool's statement timeout it is
-/// [`search_timed_out`] (counted as `timeout`); else an internal error.
-fn page_read_error(error: sqlx::Error, deadline: Option<std::time::Instant>) -> ApiError {
-    match &error {
-        sqlx::Error::Database(e) if deadline.is_none() && e.code().as_deref() == Some("57014") => {
-            crate::telemetry::search_plain_busy("timeout");
-            search_timed_out()
-        }
-        _ => card_read_error(error, deadline),
-    }
 }
 /// One branch of a card read in fame order: a catalogue, and a column equal to a value in it.
 type Branch = (String, Option<(&'static str, String)>);
@@ -3094,6 +3088,28 @@ impl<'a> CardRead<'a> {
             .collect();
         Ok((held, every_holder))
     }
+    /// The catalogues whose own read ([`Self::branches`] over [`Self::each`]) looked at its share
+    /// of cards and ended before the last of `found`, a full read: excluded types fill its best
+    /// known, and a card past them may belong before that last one. None for one catalogue: its
+    /// own cards filled the read.
+    async fn cut_short(&self, found: &[FamedCard]) -> Result<Vec<String>, ApiError> {
+        let each = self.each();
+        // In fame order, then by ID, as the read merges them.
+        let before = |a: (f32, i64), b: (f32, i64)| a.0 > b.0 || (a.0 == b.0 && a.1 < b.1);
+        let places = found.iter().map(|(id, .., fame)| (*fame, *id));
+        let Some(last) = places.reduce(|a, b| if before(a, b) { b } else { a }) else {
+            return Ok(vec![]);
+        };
+        if each.len() < 2 {
+            return Ok(vec![]);
+        }
+        let ends = self
+            .ends(&each, scan_per_branch(self.cap, each.len()))
+            .await?;
+        let short = each.into_iter().zip(ends);
+        let short = short.filter(|(_, end)| end.is_some_and(|end| before(end, last)));
+        Ok(short.map(|((catalogue, _), _)| catalogue).collect())
+    }
     /// Without a place or tags: the best known by the index of what is asked, a type's, a host's
     /// or a catalogue's.
     async fn by_index(&self) -> Result<Vec<FamedCard>, ApiError> {
@@ -3101,9 +3117,14 @@ impl<'a> CardRead<'a> {
             if self.excluded.is_some() && self.types.is_none() {
                 // Fast path for `exclude_type` alone: try one fame-ordered read per remaining
                 // catalogue first, falling back to per-type branches only when fewer than `cap`
-                // cards match.
+                // cards match, or for the catalogues whose read ended above the last of them.
                 let mut found = self.branches(self.each(), false, false).await?;
-                if found.len() < self.cap {
+                let mut branches = branches;
+                if found.len() >= self.cap {
+                    let short = self.cut_short(&found).await?;
+                    branches.retain(|(catalogue, _)| short.contains(catalogue));
+                }
+                if !branches.is_empty() {
                     found.extend(self.branches(branches, true, false).await?);
                 }
                 return Ok(found);
@@ -4162,7 +4183,7 @@ async fn rank_prefix(
         whole: next.is_none(),
     }))
 }
-#[utoipa::path(get,tag="Search",path="/v1/search",params(SearchQuery),responses((status=200,body=SearchResponse,description="A page of cards"),(status=304,description="ETag unchanged"),(status=400,description="Invalid or unavailable filter"),(status=501,description="wot_2 asked of an instance whose Nexus serves no reach set"),(status=502,description="Nexus reach unavailable"),(status=503,description="Search is busy: the text index had no turn for a text search, the search ran past its time (`limits.search_index_budget_ms`), or its client runs its share of turns already; or a facet, trending or related search found none of its turns (`limits.search_heavy_searches`) within `limits.search_heavy_wait_ms`; or a search Postgres reads whole outside a text turn found none of `limits.search_plain_reads` within it, or its read ran past the statement timeout",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))))]
+#[utoipa::path(get,tag="Search",path="/v1/search",params(SearchQuery),responses((status=200,body=SearchResponse,description="A page of cards"),(status=304,description="ETag unchanged"),(status=400,description="Invalid or unavailable filter"),(status=501,description="wot_2 asked of an instance whose Nexus serves no reach set"),(status=502,description="Nexus reach unavailable"),(status=429,description="Over the per-client budget: a search costs a unit, and more with `reach`, `boost`, `related`, `facet` or `sort=trending`"),(status=503,description="Search is busy: the text index had no turn for a text search, the search ran past its time (`limits.search_index_budget_ms`), or its client runs its share of turns already; or a facet, trending or related search found none of its turns (`limits.search_heavy_searches`) within `limits.search_heavy_wait_ms`; or a search Postgres reads whole outside a text turn found none of `limits.search_plain_reads` within it, or its read ran past the statement timeout",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))))]
 pub async fn search(
     State(state): State<AppState>,
     Query(q): Query<SearchQuery>,
@@ -4174,6 +4195,8 @@ pub async fn search(
     // wait for the answer, while Postgres still reads on the search's connection.
     use tracing::Instrument;
     match tokio::spawn(search_in_turn(state, q, headers, client).in_current_span()).await {
+        // Whichever of its reads it was.
+        Ok(Err(error)) if is_search_timed_out(&error) => Ok(search_ran_past()),
         Ok(answer) => answer,
         Err(error) if error.is_panic() => std::panic::resume_unwind(error.into_panic()),
         Err(_) => Err(ApiError(StatusCode::SERVICE_UNAVAILABLE, "stopping".into())),
@@ -4924,7 +4947,7 @@ async fn read_prefix(
         .bind(late_most + 1)
         .fetch_all(&mut *tx)
         .await
-        .map_err(|e| page_read_error(e, postgres_deadline))?;
+        .map_err(|e| card_read_error(e, postgres_deadline))?;
         // An old cursor, or a reset that wrote every score anew: the page reads every match.
         if late.len() as i64 > late_most {
             return Ok(None);
@@ -4938,15 +4961,11 @@ async fn read_prefix(
             &late,
         )
         .await
-        .map_err(|e| page_read_error(e, postgres_deadline))
+        .map_err(|e| card_read_error(e, postgres_deadline))
     };
-    // Past the pool's statement timeout (no turn's budget), a 503 as the page read's.
     let prefix = match read.await {
         Err(error) if is_card_read_busy(&error) => {
             return Ok(ControlFlow::Break(text_search_busy()))
-        }
-        Err(error) if is_search_timed_out(&error) => {
-            return Ok(ControlFlow::Break(search_ran_past()))
         }
         read => read?,
     };
@@ -5713,14 +5732,11 @@ async fn read_page_row(
         };
         // `query_canceled` under a turn: its budget ran out during the read; without one, the
         // pool's statement timeout did.
-        read.map_err(|e| page_read_error(e, postgres_deadline))
+        read.map_err(|e| card_read_error(e, postgres_deadline))
     };
     let row = match read.await {
         Err(error) if is_card_read_busy(&error) => {
             return Ok(ControlFlow::Break(text_search_busy()))
-        }
-        Err(error) if is_search_timed_out(&error) => {
-            return Ok(ControlFlow::Break(search_ran_past()))
         }
         read => read?,
     };
@@ -5926,11 +5942,16 @@ async fn search_response(
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         let mut cards = items.iter().map(card).collect::<Result<Vec<_>, _>>()?;
+        // The rows read from their catalogue: a stored link's has no `fame`.
+        let unshared = cards.iter().zip(&items);
+        let unshared = unshared.filter(|(_, item)| !item["fame"].is_null());
+        let unshared = unshared.map(|(card, _)| card.id.clone()).collect();
         whole = enrichment::show(
             &state.pool,
             &state.config,
             state.images.as_ref(),
             &mut cards.iter_mut().collect::<Vec<_>>(),
+            &unshared,
             LINKS_LISTED,
         )
         .await;
@@ -5942,16 +5963,11 @@ async fn search_response(
                 .as_array()
                 .into_iter()
                 .flatten()
-        // The rows read from their catalogue: a stored link's has no `fame`.
-        let unshared = cards.iter().zip(&items);
-        let unshared = unshared.filter(|(_, item)| !item["fame"].is_null());
-        let unshared = unshared.map(|(card, _)| card.id.clone()).collect();
                 .filter_map(|l| l.as_str().map(str::to_owned))
                 .collect();
             card.labels = Some(if listed.is_empty() {
                 card.labels.take().unwrap_or_default()
             } else {
-            &unshared,
                 listed
             });
         }
@@ -6125,6 +6141,11 @@ async fn read_unshared_with(
     config: &Config,
     listed: bool,
 ) -> Result<Option<ResourceDetail>, ApiError> {
+    let caps = if listed {
+        UNSHARED_LOOKUP_CAPS
+    } else {
+        UNSHARED_READ_CAPS
+    };
     // An imported OSM place nobody shared: the card the OSM route builds from it, as a shared
     // OSM link shows it (its values come from the catalogue, never from a resource row).
     let osm = if config.catalogues.enabled(crate::catalogue::Catalogue::Osm) {
@@ -6141,11 +6162,6 @@ async fn read_unshared_with(
             let category = doc.category.clone();
             (
                 card.uri.clone(),
-    let caps = if listed {
-        UNSHARED_LOOKUP_CAPS
-    } else {
-        UNSHARED_READ_CAPS
-    };
                 card.name.clone(),
                 doc,
                 vec![format!("osm:{}", card.source_id)],
@@ -6362,7 +6378,7 @@ pub fn map_turn(client: Option<std::net::IpAddr>) -> Option<MapTurn> {
         client,
     })
 }
-#[utoipa::path(get,tag="Search",path="/v1/map/clusters",params(ClusterQuery),responses((status=200,body=MapClusters,description="A count per map cell in the view"),(status=400,description="Invalid parameters, or a view of more than `limits.map_cluster_cells` cells at its zoom"),(status=502,description="Nexus reach unavailable"),(status=503,description="Busy, or the view too large for its filter (a `tags` filter over a wide view)")))]
+#[utoipa::path(get,tag="Search",path="/v1/map/clusters",params(ClusterQuery),responses((status=200,body=MapClusters,description="A count per map cell in the view"),(status=400,description="Invalid parameters, or a view of more than `limits.map_cluster_cells` cells at its zoom"),(status=429,description="Over the per-client budget: a count costs a unit, `limits.reach_cost` with `reach`"),(status=501,description="wot_2 asked of an instance whose Nexus serves no reach set"),(status=502,description="Nexus reach unavailable"),(status=503,description="Busy, or the view too large for its filter (a `tags` filter over a wide view)")))]
 pub async fn map_clusters(
     State(state): State<AppState>,
     client: Option<axum::Extension<ClientAddr>>,
@@ -6984,6 +7000,7 @@ pub async fn lookup(
         &state.config,
         state.images.as_ref(),
         &mut cards.iter_mut().map(|(_, card)| card).collect::<Vec<_>>(),
+        &Default::default(),
         LINKS_LISTED,
     )
     .await;
@@ -7000,7 +7017,6 @@ pub async fn lookup(
     {
         // The misses that are a card's own link, in one read; only those are built.
         let wanted: Vec<String> = missed.iter().map(|(_, id)| format!("url:{id}")).collect();
-        &Default::default(),
         let held: std::collections::HashSet<String> = sqlx::query_scalar(
             "SELECT DISTINCT substr(k,5) FROM catalogue_card c CROSS JOIN LATERAL unnest(c.keys) k WHERE c.keys && $1 AND c.catalogue=ANY($2) AND k=ANY($1)",
         )
@@ -8245,7 +8261,7 @@ mod tests {
 
     /// A statement cancelled by its `statement_timeout` is a busy search (503, counted as
     /// `budget`) only when the read had a turn's deadline; without one (a read of the pool's own
-    /// timeout) it stays an internal error and counts nothing.
+    /// timeout) it is a search that ran past its time, and not counted as `budget`.
     #[sqlx::test(migrations = "../../migrations")]
     async fn a_cancelled_read_is_busy_only_with_a_deadline(pool: PgPool) {
         let cancelled = || async {
@@ -8261,7 +8277,7 @@ mod tests {
         };
         let spent = crate::telemetry::search_index_busy_count("budget");
         let error = card_read_error(cancelled().await, None);
-        assert_eq!(error.0, StatusCode::INTERNAL_SERVER_ERROR);
+        assert!(is_search_timed_out(&error));
         assert!(!is_card_read_busy(&error));
         assert_eq!(crate::telemetry::search_index_busy_count("budget"), spent);
         let deadline = Some(std::time::Instant::now() + std::time::Duration::from_secs(1));

@@ -73,16 +73,11 @@ pub struct ChangeLookup {
 /// journal's own columns, never the two documents a line holds.
 async fn query(
     state: &AppState,
-    cursor: Option<i64>,
-    limit: Option<usize>,
+    cursor: i64,
+    limit: usize,
     ids: Vec<String>,
     since: chrono::DateTime<chrono::Utc>,
 ) -> Result<Json<ChangePage>, ApiError> {
-    let cursor = cursor.unwrap_or(0);
-    let limit = limit.unwrap_or(100);
-    if cursor < 0 || !(1..=500).contains(&limit) {
-        return Err(ApiError::bad("invalid change cursor or limit"));
-    }
     let mut sql=QueryBuilder::<Postgres>::new("WITH head AS (SELECT coalesce(min(seq)-1,0) AS oldest,coalesce(max(seq),0) AS newest FROM resource_change), filtered AS (SELECT c.seq,c.resource_id,c.occurrence_key,c.changed_at,c.class,c.fields,CASE WHEN c.class='aliased' THEN c.after->>'root' END AS root FROM resource_change c WHERE c.seq>");
     sql.push_bind(cursor);
     // An alias's changes are its root's, beside its own (the line that made it one).
@@ -156,6 +151,12 @@ pub async fn lookup(
         None => chrono::DateTime::<chrono::Utc>::UNIX_EPOCH,
     };
     let ids = crate::api::lookup_ids(body.resource_ids, body.uris)?;
+    // Before the turn: a request that asks for no page waits for none and pays for none.
+    let cursor = body.cursor.unwrap_or(0);
+    let limit = body.limit.unwrap_or(100);
+    if cursor < 0 || !(1..=500).contains(&limit) {
+        return Err(ApiError::bad("invalid change cursor or limit"));
+    }
     // Its reads run under the lookup's turn (held to the end: a binding, not `_`).
     let _turn = match crate::api::lookup_turn(&state, client.map(|c| c.0 .0), ids.len()).await {
         Ok(turn) => turn,
@@ -164,17 +165,17 @@ pub async fn lookup(
     // A relative `since` is the window start of the first page. A later page continues after
     // its cursor, a line at or past that start, so cap the window at the cursor line's time:
     // re-resolving `now` would otherwise skip lines from the minutes between the pages.
-    if relative && body.cursor.is_some_and(|c| c > 0) {
+    if relative && cursor > 0 {
         let cursor_at: Option<chrono::DateTime<chrono::Utc>> =
             sqlx::query_scalar("SELECT changed_at FROM resource_change WHERE seq=$1")
-                .bind(body.cursor)
+                .bind(cursor)
                 .fetch_optional(&state.pool)
                 .await?;
         if let Some(at) = cursor_at {
             since = capped_since(since, at);
         }
     }
-    Ok(query(&state, body.cursor, body.limit, ids, since)
+    Ok(query(&state, cursor, limit, ids, since)
         .await?
         .into_response())
 }

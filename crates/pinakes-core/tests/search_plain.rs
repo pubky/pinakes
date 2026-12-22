@@ -94,6 +94,38 @@ async fn a_page_read_past_the_statement_timeout_answers_503(pool: PgPool) {
     assert_eq!(status_of(&app, path).await.0, 200);
 }
 
+/// A text search reads its cards after it gave its turn back, under the pool's statement timeout
+/// alone: past it (here a lock on `catalogue_card`, or on `resource` where the text found only
+/// links) it answers 503 with `Retry-After: 1` too, not 500.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_text_search_past_the_statement_timeout_answers_503(pool: PgPool) {
+    let _counted = COUNTED.lock().await;
+    import_cards(&pool, 3).await;
+    common::save_card(&pool, "https://shop.example/aurora", "WebPage").await;
+    let config = Config::default();
+    let mut state = AppState::new(short_pool(&pool).await, config.clone()).unwrap();
+    let index = pinakes_core::search_index::SearchIndex::in_memory();
+    index.set_catalogues(&config.catalogues.enabled_names());
+    index.sync(&pool).await.unwrap();
+    state.search_index = index;
+    let app = api::router(state);
+    for (path, table) in [
+        ("/v1/search?q=mountain", "catalogue_card"),
+        ("/v1/search?q=nothing-is-called-this", "resource"),
+    ] {
+        assert_eq!(status_of(&app, path).await.0, 200, "{path}");
+        let mut lock = pool.begin().await.unwrap();
+        sqlx::query(&format!("LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE"))
+            .execute(&mut *lock)
+            .await
+            .unwrap();
+        let answer = status_of(&app, path).await;
+        lock.rollback().await.unwrap();
+        assert_eq!(answer, (503, Some("1".into())), "{path}");
+        assert_eq!(status_of(&app, path).await.0, 200, "{path}");
+    }
+}
+
 /// With every plain-read turn taken, a burst of filtered searches that list no catalogue card
 /// (a category, `referenced=true`, `sort=trending`) each waits
 /// `limits.search_heavy_wait_ms` and answers 503 with `Retry-After: 1` (counted as `turn`), while

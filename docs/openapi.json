@@ -2903,6 +2903,12 @@
           "400": {
             "description": "Invalid parameters, or a view of more than `limits.map_cluster_cells` cells at its zoom"
           },
+          "429": {
+            "description": "Over the per-client budget: a count costs a unit, `limits.reach_cost` with `reach`"
+          },
+          "501": {
+            "description": "wot_2 asked of an instance whose Nexus serves no reach set"
+          },
           "502": {
             "description": "Nexus reach unavailable"
           },
@@ -4969,6 +4975,9 @@
           },
           "400": {
             "description": "Invalid or unavailable filter"
+          },
+          "429": {
+            "description": "Over the per-client budget: a search costs a unit, and more with `reach`, `boost`, `related`, `facet` or `sort=trending`"
           },
           "501": {
             "description": "wot_2 asked of an instance whose Nexus serves no reach set"
