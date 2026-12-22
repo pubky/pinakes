@@ -306,8 +306,8 @@ enabled = true
 # importer starts until [http] contact is set.
 # Sizes below are rough estimates from docs/deployment.md ("Sizes", "Small regional profile",
 # "Staging and production"); "measured" marks a measured figure. The text index takes 360-380 B a
-# card in every catalogue. All catalogues whole: about 126 million cards, 190-230 GB of database, a
-# 48 GB text index and 15-25 hours of large imports, one at a time. Ready-made profiles:
+# card in every catalogue. All catalogues whole: about 133 million cards, 235-270 GB of database, a
+# 50 GB text index and 15-25 hours of large imports, one at a time. Ready-made profiles:
 # deploy/staging.toml (one region, limited Wikidata and MusicBrainz) and deploy/production.toml
 # (everything whole).
 [catalogues]

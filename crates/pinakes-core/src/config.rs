@@ -3113,6 +3113,8 @@ mod tests {
                     assert_eq!(catalogues.wikidata.limit, Some(100_000));
                     assert_eq!(catalogues.musicbrainz.limit, Some(100_000));
                     assert!(!catalogues.openalex.enabled && !catalogues.podcastindex.enabled);
+                    // Whole, each needs several times what this profile is sized for.
+                    assert!(!catalogues.gleif.enabled && !catalogues.openfoodfacts.enabled);
                 }
                 other => panic!("a TOML block of docs/deployment.md with region {other}"),
             }
