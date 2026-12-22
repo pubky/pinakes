@@ -59,24 +59,48 @@ impl OccurrenceCursor {
             .ok_or_else(|| ApiError::bad("invalid occurrence cursor"))
     }
 }
-#[utoipa::path(get,path="/v1/resources/{id}/occurrences",operation_id="list_occurrences",tag="Events",params(("id"=String,Path),OccurrenceQuery),responses((status=200,body=OccurrencePage,description="A page of calendar instances"),(status=400,description="Invalid window, limit or cursor"),(status=404,description="Resource not found")),description="Calendar instances ordered by start, UID and recurrence ID. Inclusive window, default limit 100, maximum 500. Superseded keys are omitted.")]
+#[utoipa::path(get,path="/v1/resources/{id}/occurrences",operation_id="list_occurrences",tag="Events",params(("id"=String,Path),OccurrenceQuery),responses((status=200,body=OccurrencePage,description="A page of calendar instances"),(status=400,description="Invalid window, limit or cursor"),(status=404,description="Resource not found"),(status=429,description="Over the per-client budget: a page costs one unit for each started 50 of its `limit`"),(status=503,description="No turn of `limits.search_plain_reads` within `limits.search_heavy_wait_ms`, or its client runs half of them while others wait",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))),description="Calendar instances ordered by start, UID and recurrence ID. Inclusive window, default limit 100, maximum 500. Superseded keys are omitted.")]
 pub async fn list(
     axum::extract::State(state): axum::extract::State<AppState>,
+    client: Option<axum::Extension<super::ClientAddr>>,
     axum::extract::Path(id): axum::extract::Path<String>,
     axum::extract::Query(q): axum::extract::Query<OccurrenceQuery>,
-) -> Result<axum::Json<OccurrencePage>, ApiError> {
+) -> Result<axum::response::Response, ApiError> {
+    use axum::response::IntoResponse;
     if !crate::model::valid_id(&id) {
         return Err(ApiError::bad("invalid occurrence id or limit"));
     }
-    let page = page(&state, std::slice::from_ref(&id), Some(id.clone()), q).await?;
-    page.map(axum::Json).ok_or_else(|| {
-        ApiError(
-            axum::http::StatusCode::NOT_FOUND,
-            "resource not found".into(),
-        )
-    })
+    let limit = page_limit(q.limit)?;
+    // Its reads run under a batch lookup's turn (held to the end: a binding, not `_`).
+    let _turn = match super::lookup_turn(&state, client.map(|c| c.0 .0), limit).await {
+        Ok(turn) => turn,
+        Err(answer) => return Ok(*answer),
+    };
+    let page = page(
+        &state,
+        std::slice::from_ref(&id),
+        Some(id.clone()),
+        q,
+        limit,
+    )
+    .await?;
+    page.map(|page| axum::Json(page).into_response())
+        .ok_or_else(|| {
+            ApiError(
+                axum::http::StatusCode::NOT_FOUND,
+                "resource not found".into(),
+            )
+        })
 }
-#[utoipa::path(post,path="/v1/occurrences/lookup",operation_id="lookup_occurrences",tag="Events",request_body=OccurrenceLookup,responses((status=200,body=OccurrencePage,description="A page of calendar instances"),(status=400,description="1–500 valid IDs, a valid window, limit or cursor"),(status=429,description="Over the per-client budget: a lookup costs one unit for each started 50 entries"),(status=503,description="No turn of `limits.search_plain_reads` within `limits.search_heavy_wait_ms`, or its client runs half of them while others wait",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))),description="The calendar instances of several feeds in one time-ordered page: by start, then feed, UID and recurrence ID. Each card's `id` is its feed. The window and limits are those of `GET /v1/resources/{id}/occurrences`; unknown IDs add nothing.")]
+/// The rows of a page: `limit`, 100 without one, 1 to 500.
+fn page_limit(limit: Option<usize>) -> Result<usize, ApiError> {
+    let limit = limit.unwrap_or(100);
+    if !(1..=500).contains(&limit) {
+        return Err(ApiError::bad("invalid occurrence id or limit"));
+    }
+    Ok(limit)
+}
+#[utoipa::path(post,path="/v1/occurrences/lookup",operation_id="lookup_occurrences",tag="Events",request_body=OccurrenceLookup,responses((status=200,body=OccurrencePage,description="A page of calendar instances"),(status=400,description="1–500 valid IDs, a valid window, limit or cursor"),(status=429,description="Over the per-client budget: a lookup costs one unit for each started 50 of its feeds or of its `limit`, whichever is more"),(status=503,description="No turn of `limits.search_plain_reads` within `limits.search_heavy_wait_ms`, or its client runs half of them while others wait",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))),description="The calendar instances of several feeds in one time-ordered page: by start, then feed, UID and recurrence ID. Each card's `id` is its feed. The window and limits are those of `GET /v1/resources/{id}/occurrences`; unknown IDs add nothing.")]
 pub async fn lookup(
     axum::extract::State(state): axum::extract::State<AppState>,
     client: Option<axum::Extension<super::ClientAddr>>,
@@ -95,12 +119,15 @@ pub async fn lookup(
         limit: body.limit,
         cursor: body.cursor,
     };
-    // Its reads run under the lookup's turn (held to the end: a binding, not `_`).
-    let _turn = match super::lookup_turn(&state, client.map(|c| c.0 .0), ids.len()).await {
+    let limit = page_limit(query.limit)?;
+    // Its reads run under the lookup's turn (held to the end: a binding, not `_`). One feed can
+    // fill a page, so a lookup costs by the rows it may answer where they are more than its feeds.
+    let entries = ids.len().max(limit);
+    let _turn = match super::lookup_turn(&state, client.map(|c| c.0 .0), entries).await {
         Ok(turn) => turn,
         Err(answer) => return Ok(*answer),
     };
-    let page = page(&state, &ids, None, query).await?;
+    let page = page(&state, &ids, None, query, limit).await?;
     Ok(axum::Json(page.unwrap_or(OccurrencePage {
         items: vec![],
         cursor: None,
@@ -108,18 +135,16 @@ pub async fn lookup(
     .into_response())
 }
 /// One page of the occurrences of `ids` (aliases read as their roots), ordered by start, feed,
-/// UID and recurrence ID; `None` when no ID names a resource. `scope` binds the cursor; without
+/// UID and recurrence ID, at most `limit` ([`page_limit`] of `q`'s) of them; `None` when no ID
+/// names a resource. `scope` binds the cursor; without
 /// one, a hash of the resolved feeds does, so any spelling of the same feeds continues it.
 async fn page(
     state: &AppState,
     ids: &[String],
     scope: Option<String>,
     q: OccurrenceQuery,
+    limit: usize,
 ) -> Result<Option<OccurrencePage>, ApiError> {
-    let limit = q.limit.unwrap_or(100);
-    if !(1..=500).contains(&limit) {
-        return Err(ApiError::bad("invalid occurrence id or limit"));
-    }
     if [q.from, q.to]
         .iter()
         .flatten()

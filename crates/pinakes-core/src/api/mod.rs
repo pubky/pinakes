@@ -3094,151 +3094,47 @@ async fn probe_catalogue_types(
         .map(|list| (list.len() as i64 <= CATALOGUE_TYPES_MAX).then_some(list))
         .collect())
 }
-/// Stored card counts per type for each of `catalogues`, cached by database and catalogue with
-/// the same invalidation as [`catalogue_types`].
-type TypeCountsRead = (DateTime<Utc>, std::time::Instant, Vec<(String, i64)>);
-static CATALOGUE_TYPE_COUNTS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<(String, String), TypeCountsRead>>,
-> = std::sync::LazyLock::new(Default::default);
-/// Per-type card counts stored in each of `catalogues`, refreshed when `catalogue_state.updated_at`
-/// moves (or after [`CATALOGUE_TYPES_FRESH`] while a run is active).
-async fn catalogue_type_counts(
-    pool: &PgPool,
-    catalogues: &[String],
-    deadline: Option<std::time::Instant>,
-) -> Result<Vec<Vec<(String, i64)>>, ApiError> {
-    if catalogues.is_empty() {
-        return Ok(vec![]);
-    }
-    let marks = catalogue_marks(pool, catalogues, deadline).await?;
-    let mark = |catalogue: &str| {
-        marks
-            .iter()
-            .find(|(_, c, _, _)| c == catalogue)
-            .map(|(db, c, at, running)| ((db.clone(), c.clone()), *at, *running))
-    };
-    let mut known: Vec<Option<Vec<(String, i64)>>> = catalogues
-        .iter()
-        .map(|c| {
-            let (key, at, running) = mark(c)?;
-            let cache = CATALOGUE_TYPE_COUNTS.lock().ok()?;
-            cache
-                .get(&key)
-                .filter(|(read_at, read, _)| {
-                    *read_at == at || (running && read.elapsed() < CATALOGUE_TYPES_FRESH)
-                })
-                .map(|(_, _, counts)| counts.clone())
-        })
-        .collect();
-    let unknown: Vec<String> = catalogues
-        .iter()
-        .zip(&known)
-        .filter(|(_, k)| k.is_none())
-        .map(|(c, _)| c.clone())
-        .collect();
-    if !unknown.is_empty() {
-        let read = probe_catalogue_type_counts(pool, &unknown, deadline).await?;
-        let mut read = unknown.iter().zip(read);
-        for (catalogue, slot) in catalogues.iter().zip(known.iter_mut()) {
-            if slot.is_some() {
-                continue;
-            }
-            let Some((_, counts)) = read.next() else {
-                break;
-            };
-            if let (Some((key, at, _)), Ok(mut cache)) =
-                (mark(catalogue), CATALOGUE_TYPE_COUNTS.lock())
-            {
-                if cache.len() >= CATALOGUE_TYPES_KEPT {
-                    cache.clear();
-                }
-                cache.insert(key, (at, std::time::Instant::now(), counts.clone()));
-            }
-            *slot = Some(counts);
-        }
-    }
-    Ok(known.into_iter().map(Option::unwrap_or_default).collect())
-}
-/// [`catalogue_type_counts`] read from the `(catalogue, type, fame, id)` index.
-async fn probe_catalogue_type_counts(
-    pool: &PgPool,
-    catalogues: &[String],
-    deadline: Option<std::time::Instant>,
-) -> Result<Vec<Vec<(String, i64)>>, ApiError> {
-    let found: Vec<(i32, String, i64)> = read_cards(pool, Plan::Ordered, deadline, |sql| {
-        for (i, catalogue) in catalogues.iter().enumerate() {
-            sql.push(if i > 0 { " UNION ALL " } else { "" })
-                .push(format!(
-                    "(SELECT {i}::int4,c.type,count(*)::bigint FROM catalogue_card c WHERE c.catalogue="
-                ))
-                .push_bind(catalogue.clone())
-                .push(" GROUP BY c.type)");
-        }
-    })
-    .await?;
-    let mut counts: Vec<Vec<(String, i64)>> = vec![vec![]; catalogues.len()];
-    for (i, t, n) in found {
-        if let Some(list) = counts.get_mut(i as usize) {
-            list.push((t, n));
-        }
-    }
-    Ok(counts)
-}
-/// Full stored catalogue type counts across `catalogues` (filtered by `type` / `exclude_type`)
-/// when their total exceeds `text_candidates`; `None` when `best_known_cards` returned every
-/// matching card without truncation.
-async fn full_catalogue_type_counts(
-    pool: &PgPool,
+/// The stored cards by type of `catalogues` together, of the types `type` and `exclude_type`
+/// leave, as the daemon last counted them (`catalogue::counts`: no request counts them), when
+/// they are more than `text_candidates`. `None` when they are no more, so that the search lists
+/// every matching card, or while a catalogue has no finished counts: `facet=type` then counts the
+/// cards the search lists.
+fn full_catalogue_type_counts(
+    stored: &crate::catalogue::counts::TypeCounts,
     q: &SearchQuery,
     catalogues: &[String],
     text_candidates: usize,
-    deadline: Option<std::time::Instant>,
-) -> Stage<Option<std::collections::BTreeMap<String, i64>>> {
-    let wanted: Option<std::collections::HashSet<String>> = q
-        .type_name
-        .as_deref()
-        .map(|t| {
-            search_types("type", t, SEARCH_TYPES_MAX)
-                .map(|t| model::subtypes(&t).into_iter().collect())
-        })
-        .transpose()?;
-    let unwanted: std::collections::HashSet<String> = q
-        .exclude_type
-        .as_deref()
-        .map(|t| {
-            search_types("exclude_type", t, SEARCH_EXCLUDED_TYPES_MAX)
-                .map(|t| model::subtypes(&t).into_iter().collect())
-        })
-        .transpose()?
-        .unwrap_or_default();
-    let per_catalogue =
-        match within_turn(deadline, catalogue_type_counts(pool, catalogues, deadline)).await {
-            Some(Err(error)) if is_card_read_busy(&error) => {
-                return Ok(ControlFlow::Break(text_search_busy()))
-            }
-            Some(counts) => counts?,
-            None => return Ok(ControlFlow::Break(text_search_busy())),
-        };
-    let mut stored: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
-    let mut total: i64 = 0;
-    for list in per_catalogue {
-        for (type_name, count) in list {
-            if count <= 0 {
-                continue;
-            }
-            if wanted.as_ref().is_some_and(|w| !w.contains(&type_name)) {
-                continue;
-            }
-            if unwanted.contains(&type_name) {
-                continue;
-            }
-            *stored.entry(type_name).or_insert(0) += count;
-            total += count;
+) -> Result<Option<std::collections::BTreeMap<String, i64>>, ApiError> {
+    let types = |name: &'static str, asked: Option<&str>, most| {
+        asked
+            .map(|t| {
+                search_types(name, t, most).map(|t| {
+                    model::subtypes(&t)
+                        .into_iter()
+                        .collect::<std::collections::HashSet<String>>()
+                })
+            })
+            .transpose()
+    };
+    let wanted = types("type", q.type_name.as_deref(), SEARCH_TYPES_MAX)?;
+    let unwanted = types(
+        "exclude_type",
+        q.exclude_type.as_deref(),
+        SEARCH_EXCLUDED_TYPES_MAX,
+    )?;
+    let Some(finished) = stored.finished(catalogues) else {
+        return Ok(None);
+    };
+    let mut counts: std::collections::BTreeMap<String, i64> = std::collections::BTreeMap::new();
+    for (type_name, count) in finished.iter().flat_map(|c| c.iter()) {
+        if wanted.as_ref().is_none_or(|w| w.contains(type_name))
+            && !unwanted.as_ref().is_some_and(|u| u.contains(type_name))
+        {
+            *counts.entry(type_name.clone()).or_insert(0) += count;
         }
     }
-    Ok(ControlFlow::Continue(
-        (total > text_candidates as i64).then_some(stored),
-    ))
+    let total: i64 = counts.values().sum();
+    Ok((total > text_candidates as i64).then_some(counts))
 }
 /// `AND` any of the boxes (west, south, east, north) holds `c.point`.
 fn push_boxes(sql: &mut QueryBuilder<'_, Postgres>, boxes: &[[f64; 4]]) {
@@ -3335,7 +3231,8 @@ async fn take_turn(
     turns.take(client, deadline).await
 }
 /// The entries of a batch lookup (`POST /v1/resources/lookup`, `/v1/changes/lookup`,
-/// `/v1/occurrences/lookup`) that cost one unit of the per-client budget ([`lookup_cost`]).
+/// `/v1/occurrences/lookup`), or the occurrences a page may hold (`limit`), that cost one unit of
+/// the per-client budget ([`lookup_cost`]).
 pub const LOOKUP_ENTRIES_PER_UNIT: usize = 50;
 /// The first entries of a resource lookup whose overdue resources move to the front of the
 /// refresh queue; the entries past them keep their place.
@@ -3345,10 +3242,11 @@ pub const LOOKUP_EXPEDITED: usize = 50;
 pub(crate) fn lookup_cost(entries: usize) -> usize {
     entries.div_ceil(LOOKUP_ENTRIES_PER_UNIT).max(1)
 }
-/// A batch lookup's turn, held while it reads: one of `limits.search_plain_reads`, the turns of
-/// the searches Postgres reads whole, so lookups and those searches together never hold the whole
-/// API pool; waited for at most `limits.search_heavy_wait_ms`, one client address taking at most
-/// half of them while others wait. With it, the units of [`lookup_cost`] past the one the budget
+/// A batch lookup's turn, or an occurrences page's, held while it reads: one of
+/// `limits.search_plain_reads`, the turns of the searches Postgres reads whole, so lookups and
+/// those searches together never hold the whole API pool; waited for at most
+/// `limits.search_heavy_wait_ms`, one client address taking at most half of them while others
+/// wait. With it, the units of [`lookup_cost`] past the one the budget
 /// layer took are charged to `client`. No turn in time: 503 with `Retry-After: 1`, nothing more
 /// charged; over the budget: 429 (the answer boxed: a response is large for an `Err`).
 pub(crate) async fn lookup_turn(
@@ -4131,8 +4029,8 @@ struct SearchPage<'a> {
     /// Some resource is built from a catalogue card.
     backed: bool,
     asked: FacetsAsked,
-    /// Full stored catalogue counts by type when `facet=type` covers unfiltered catalogues beyond
-    /// `limits.search_text_candidates`.
+    /// The stored catalogue cards by type when `facet=type` counts them all
+    /// ([`full_catalogue_type_counts`]).
     full_type_counts: Option<&'a std::collections::BTreeMap<String, i64>>,
     /// The catalogue is large enough (`limits.search_prefix_filtered_from`) that a bounded page
     /// reads its rows by their resources' IDs ([`bounded_resources`]).
@@ -4336,18 +4234,12 @@ async fn search_in_turn(
         && q.host.is_none()
         && q.closed != Some(true);
     let full_type_counts = if full_type_facets {
-        match full_catalogue_type_counts(
-            &state.pool,
+        full_catalogue_type_counts(
+            &state.type_counts,
             &q,
             &catalogues,
             state.config.search.text_candidates,
-            postgres_deadline,
-        )
-        .await?
-        {
-            ControlFlow::Break(answer) => return Ok(answer),
-            ControlFlow::Continue(counts) => counts,
-        }
+        )?
     } else {
         None
     };
@@ -5803,7 +5695,7 @@ fn page_etag(
             page.candidates.as_ref().map(|c| c.revision),
             // The catalogues that are on: switching one off changes what is listed.
             (page.with_cards || page.backed).then_some(page.catalogues),
-            // Cached full-catalogue type counts when used: an import moves them without moving
+            // The stored cards by type when used: a new count moves them without moving
             // `search_revision`.
             page.full_type_counts,
         ))?)

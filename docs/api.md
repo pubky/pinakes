@@ -175,7 +175,8 @@ are skipped. The answer lists the cards in request order. Duplicates are kept an
 
 A lookup costs one unit of the [rate budget](#rate-budget) for each started 50 entries, and moves
 the due resources of only its first 50 entries to the front of the refresh queue. With the
-instance busy it answers 503 with `Retry-After: 1`; so do the change and occurrence lookups.
+instance busy it answers 503 with `Retry-After: 1`; so do the change and occurrence lookups and a
+feed's occurrences.
 
 ### Info
 
@@ -1518,6 +1519,12 @@ on every page, whatever `limit`, `cursor` or `sort`; `collapse` changes the rows
 its labels too, where the search may list catalogue cards).
 Each list is most frequent first, ties by value.
 
+The stored cards of a catalogue are counted in the background, not by the search
+([type counts](operations.md#type-counts)): while an import writes a catalogue, `facets.type` can
+lag it by 15 minutes, or by ten times as long as a count takes when that is more. Until every
+enabled catalogue has been counted once (after a start), `facets.type` counts the catalogue cards
+the search lists.
+
 | Facet | Entries |
 | --- | --- |
 | `type` | `facets.type`: `{type, type_path, count}` per card type. `type_path` runs from `Thing` down to the type, enough to build the type tree and roll counts up into families. |
@@ -2119,7 +2126,8 @@ and recurrence key. Superseded rows are left out.
 
 The signed `cursor` fixes the resource and window, and expires when the daemon restarts. A
 tampered or mismatched cursor is a 400. A known resource that is not a calendar returns an empty
-list; an unknown ID is a 404.
+list; an unknown ID is a 404. A page costs one unit of the [rate budget](#rate-budget) for each
+started 50 of its `limit`.
 
 ### Several feeds
 
@@ -2132,7 +2140,8 @@ nothing.
 
 The window, `limit` and `cursor` work as for one feed, but `from` defaults to the earliest
 horizon start among the feeds. The cursor is bound to the resolved feeds (an alias as its root),
-in any order and however they were named.
+in any order and however they were named. A lookup costs one unit of the
+[rate budget](#rate-budget) for each started 50 of its feeds or of its `limit`, whichever is more.
 
 ### Other dates of an event page
 
@@ -3570,7 +3579,8 @@ entry that is not one of them; an IPv6 address counts by its /64
 | A search with `facet` | `limits.facet_cost` (2) for each facet asked |
 | A search with `sort=trending` | `limits.trending_cost` (1) for each started week of its window (90 days: 13) |
 | A search with several of these | All of them together |
-| A batch lookup (`POST /v1/resources/lookup`, `/v1/changes/lookup`, `/v1/occurrences/lookup`) | 1 for each started 50 entries (500: 10) |
+| A batch lookup (`POST /v1/resources/lookup`, `/v1/changes/lookup`, `/v1/occurrences/lookup`) | 1 for each started 50 entries (500: 10); an occurrence lookup by its `limit` (default 100) when that is more |
+| A feed's occurrences (`GET /v1/resources/{id}/occurrences`) | 1 for each started 50 of its `limit` (default 100: 2; 500: 10) |
 | Any other request | 1 |
 
 The reach and boost costs are charged before any Nexus call, because each reads a set from Nexus.
@@ -3578,9 +3588,10 @@ A map clusters count takes its turn before its reach read: one answered 503 for 
 read nothing from Nexus and costs one unit.
 A search or map count that costs more than the whole budget (an operator's high costs over a low
 `api.requests_per_minute`) always answers 429.
-A batch lookup reads under a turn of `limits.search_plain_reads`, shared with the searches
-Postgres reads whole; with none within `limits.search_heavy_wait_ms` (or its client running half
-of them while others wait) it answers 503 with `Retry-After: 1`, read nothing and costs one unit.
+A batch lookup, or a page of a feed's occurrences, reads under a turn of
+`limits.search_plain_reads`, shared with the searches Postgres reads whole; with none within
+`limits.search_heavy_wait_ms` (or its client running half of them while others wait) it answers 503
+with `Retry-After: 1`, read nothing and costs one unit.
 Over budget, the answer is 429 with `Retry-After: 60`.
 
 Facet, trending and related searches also share `limits.search_heavy_searches` (4) turns for the

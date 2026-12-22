@@ -271,7 +271,7 @@ resolver limits apply to pubky and to each card route.
 | `search_index_budget_ms` | `2000` | 100–30000 | The most a text search's index stage takes, its wait for a turn included; past it the search answers 503. |
 | `search_heavy_searches` | `4` | 1–8 | Facet, trending and related searches Postgres runs at once. At 8 or fewer, at least two of the API pool's 10 connections stay free of them. One read outside a text-search turn also takes a turn of `search_plain_reads`. One more waits for a turn; one client address runs at most half of them while others wait. |
 | `search_heavy_wait_ms` | `1000` | 0–30000 | How long a search waits for its turns: a facet, trending or related search's turn and a turn of `search_plain_reads`, together (one wait from the first; a text search's starts after its index stage, `search_index_budget_ms`, except a heavy search with one character of text, which waits for its heavy turn before the index stage); past it the search answers 503 with `Retry-After: 1`. Must be under `request_timeout_secs` less two seconds (an MCP tool call's time), so a waiting search answers 503, not 504. |
-| `search_plain_reads` | `6` | 1–8 | Searches whose page Postgres reads whole outside a text-search turn run at once. Outside a text-search turn is a search with no text the text index serves, and with the catalogues off or a filter that lists no catalogue card (`category`, `sort=start`, `sort=trending`, `venue`, a time, a social filter). Its pages that take a turn: a filtered page below `search_prefix_filtered_from`; a page whose prefixes did not hold (`search_prefix_rows`; from the gate on, a filtered page's larger one, `search_prefix_filtered_rows`, whose read takes the turn too); a page ranked otherwise (`sort=start`, `sort=distance`); a page with `boost` or `collapse`; a text search the text index does not serve (with `author`, `reach`, `key`, `related`, a collection, `remote`, `ingredient`); a facet, trending or related search read that way. One more waits for a turn (`search_heavy_wait_ms`), then answers 503 with `Retry-After: 1`; one client address runs at most half of them while others wait. Pages read under a text-search turn (text, catalogue cards) and a page its first prefix holds take none, so at 6 four of the API pool's 10 connections stay for them. Each batch lookup takes one too ([batch lookups](#clients-and-budgets)). |
+| `search_plain_reads` | `6` | 1–8 | Searches whose page Postgres reads whole outside a text-search turn run at once. Outside a text-search turn is a search with no text the text index serves, and with the catalogues off or a filter that lists no catalogue card (`category`, `sort=start`, `sort=trending`, `venue`, a time, a social filter). Its pages that take a turn: a filtered page below `search_prefix_filtered_from`; a page whose prefixes did not hold (`search_prefix_rows`; from the gate on, a filtered page's larger one, `search_prefix_filtered_rows`, whose read takes the turn too); a page ranked otherwise (`sort=start`, `sort=distance`); a page with `boost` or `collapse`; a text search the text index does not serve (with `author`, `reach`, `key`, `related`, a collection, `remote`, `ingredient`); a facet, trending or related search read that way. One more waits for a turn (`search_heavy_wait_ms`), then answers 503 with `Retry-After: 1`; one client address runs at most half of them while others wait. Pages read under a text-search turn (text, catalogue cards) and a page its first prefix holds take none, so at 6 four of the API pool's 10 connections stay for them. Each batch lookup, and each page of a feed's occurrences, takes one too ([batch lookups](#clients-and-budgets)). |
 | `search_prefix_rows` | `1000` | 501–100000 | The best ranked resources a search page by activity or newest reference without text, facets, `related`, `boost` or `collapse` reads first; a filtered one too from `search_prefix_filtered_from` on. The page stands when its last row outranks every resource left out. Else, from the gate on, a filtered page reads `search_prefix_filtered_rows`; then every match. At least a page of the most rows (500) and the row past it. |
 | `search_prefix_filtered_rows` | `10000` | 501–100000 | The best ranked resources a filtered page reads (from `search_prefix_filtered_from` on) when its first prefix did not hold; a narrow filter matches few of the best ranked. Not read when the first prefix already held every score below the cursor, nor when the first one's referenced matches, as dense in the larger one, could not fill the page (catalogue cards are in no prefix). Outside a text-search turn it waits for a `search_plain_reads` turn first. The page stands as with the first, else it reads every match. Read only when larger than `search_prefix_rows` and at most `search_prefix_ties`. |
 | `search_prefix_filtered_from` | `20000` | 0–1000000000 | The scored resources (Postgres' row estimate of `resource_score`, from its statistics, read at most once a minute; a failed read keeps the last one) from which a filtered page reads prefixes too, and a page of a prefix's or the text index's resources reads them one by one (their references and occurrences by resource). Below it a filtered page reads every match and those pages read their resources' rows as one set, which costs less in a catalogue this small. 0: always. |
@@ -352,7 +352,8 @@ resolver limits apply to pubky and to each card route.
 Supported: PostgreSQL 16, 17 and 18 (all tested in CI: 16 on every change, 17 and 18 weekly and
 on schema changes) with PostGIS 3.4+ and `pg_trgm`. The daemon opens at most 20
 connections for its workers and background passes and at most 10 for the API, whose statements
-time out after five seconds.
+time out after five seconds. The instance lock, each running importer's lock and a
+[type count](#type-counts) hold one connection more each.
 
 ### Roles and extensions
 
@@ -834,10 +835,12 @@ top.
 | ODbL dump downloads | client address, an hour | `limits.osm_dump_downloads_per_hour` |
 
 **Batch lookups.** `POST /v1/resources/lookup`, `/v1/changes/lookup` and `/v1/occurrences/lookup`
-cost one unit of `api.requests_per_minute` for each started 50 entries: 1 for 1–50, 10 for 500. Each
-reads under a turn of `limits.search_plain_reads`, the turns of the searches Postgres reads whole, so
-lookups and those searches together never hold the whole API pool; it waits for one at most
-`limits.search_heavy_wait_ms`, one client address taking at most half of them while others wait. With
+cost one unit of `api.requests_per_minute` for each started 50 entries: 1 for 1–50, 10 for 500. A
+page of occurrences costs by the rows it may hold: `GET /v1/resources/{id}/occurrences` one unit for
+each started 50 of its `limit` (default 100: 2), an occurrence lookup by its feeds or its `limit`,
+whichever is more. Each reads under a turn of `limits.search_plain_reads`, the turns of the searches
+Postgres reads whole, so lookups and those searches together never hold the whole API pool; it waits
+for one at most `limits.search_heavy_wait_ms`, one client address taking at most half of them while others wait. With
 no turn in time it answers 503 with `Retry-After: 1`, read nothing and costs one unit
 (`pinakes_lookup_busy_total`). A resource lookup moves the overdue resources of only its first 50
 entries to the front of the refresh queue.
@@ -1875,6 +1878,27 @@ unchanged card can stay on its page: its heap is about a quarter larger than a p
 (1.03 KB per card measured over 1.3 million real cards, against about 0.8 KB packed). About one
 stamp in four is heap-only on a full re-import.
 
+### Type counts
+
+`facet=type` counts the stored cards of the enabled catalogues by type. No search reads them: a
+background task counts one catalogue at a time, in one statement on a connection of its own, and a
+search uses the last finished counts, kept in memory. A catalogue is counted
+
+- when the daemon starts;
+- at the next check (every minute, after the count under way) once an import or update that its last
+  count met has ended;
+- else, while its cards change, 15 minutes after its last count, or ten times as long as that count
+  took when that is more.
+
+A count reads the catalogue's `(catalogue, type, fame, id)` index whole, or, while an import runs
+ahead of vacuum, the whole card table. Measured on a table of 5 million cards in the page cache,
+0.2 to 0.3 seconds a million cards; from disk it takes longer. Meanwhile vacuum keeps every row
+version the count's snapshot can see. It is stopped after 10 minutes. One that fails keeps the
+counts before it, logs a warning with the catalogue and the error's kind, and is tried again after
+the same pause (`pinakes_background_failures_total` with `loop="catalogue_counts"`; alert
+`CatalogueCountsFailing`). Until every enabled catalogue has finished counts, `facet=type` counts
+the cards a search lists.
+
 ### Turn a catalogue off
 
 Set `[catalogues.<name>] enabled = false`, or `[catalogues] enabled = false` for all of them
@@ -2280,7 +2304,7 @@ setup, the alert rules (`ops/alerts.yml`) and the Grafana dashboard (`ops/grafan
 | `HeavySearchBusy` | warning | Over ten facet, trending or related searches an instance answered 503 in ten minutes, for ten minutes (`pinakes_search_heavy_busy_total`): every turn of `limits.search_heavy_searches` was taken for `limits.search_heavy_wait_ms`. Raise `limits.search_heavy_searches` (at most 8) or the wait, or find the client address that sends them (`reason="share"`: one address held half the turns). |
 | `CatalogueNeedsContact`, `CatalogueFirstImportStalled` | warning | `pinakesd catalogue status`: a catalogue that is on has had no importer for an hour (set `http.contact`, or switch it off), or has finished no import in two days (it waits for free disk, the large-import turn or `http.contact`; [an import that keeps waiting](#an-import-that-keeps-waiting)). |
 | `MapClustersBusy` | warning | Over ten map cluster counts answered 503 in ten minutes, for ten minutes: every turn was taken (counts with `reach` hold theirs while Nexus answers: a slow Nexus fills them), a client held its share, or views too wide for their filter ran past `limits.map_cluster_timeout_ms` ([API](api.md#map-clusters)). |
-| `BackgroundLoopFailing`, `HintSweepFailing`, `MaintenanceStepFailing`, `OdblDumpFailing` | warning | A background loop keeps failing (`pinakes_background_failures_total{loop}`, `ops/README.md`); its warning log line names the error. A loop that has failed and finished no pass for 25 minutes (grouping, also-on, the hint passes, catalogue joins and extras, the search fold), an hourly hint sweep for an hour and a quarter, a [maintenance](#maintenance) step three passes in a row (two after a start), the [ODbL dump](#odbl-dump) for 25 minutes. |
+| `BackgroundLoopFailing`, `HintSweepFailing`, `MaintenanceStepFailing`, `OdblDumpFailing`, `CatalogueCountsFailing` | warning | A background loop keeps failing (`pinakes_background_failures_total{loop}`, `ops/README.md`); its warning log line names the error. A loop that has failed and finished no pass for 25 minutes (grouping, also-on, the hint passes, catalogue joins and extras, the search fold), an hourly hint sweep for an hour and a quarter, a [maintenance](#maintenance) step three passes in a row (two after a start), the [ODbL dump](#odbl-dump) for 25 minutes, the [type counts](#type-counts) for two hours after a start or four after a pass. |
 | `CatalogueCardsRejected`, `CatalogueCardsRemoved` | warning | [Importer rules](#importer-rules): a catalogue's runs rejected over a tenth of the cards they read in an hour (a dump format change, an importer bug: the debug log names the rejected cards), or removed over a tenth of the catalogue in a day (check upstream; a full import under half its cards fails instead). |
 
 A new key needs a restart.

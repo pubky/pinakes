@@ -2983,7 +2983,7 @@
             "description": "Body of another shape than the route takes"
           },
           "429": {
-            "description": "Over the per-client budget: a lookup costs one unit for each started 50 entries"
+            "description": "Over the per-client budget: a lookup costs one unit for each started 50 of its feeds or of its `limit`, whichever is more"
           },
           "503": {
             "description": "No turn of `limits.search_plain_reads` within `limits.search_heavy_wait_ms`, or its client runs half of them while others wait",
@@ -4135,6 +4135,22 @@
           },
           "404": {
             "description": "Resource not found"
+          },
+          "429": {
+            "description": "Over the per-client budget: a page costs one unit for each started 50 of its `limit`"
+          },
+          "503": {
+            "description": "No turn of `limits.search_plain_reads` within `limits.search_heavy_wait_ms`, or its client runs half of them while others wait",
+            "headers": {
+              "Retry-After": {
+                "description": "Seconds to wait before asking again: 1",
+                "schema": {
+                  "format": "int64",
+                  "minimum": 0,
+                  "type": "integer"
+                }
+              }
+            }
           }
         },
         "tags": [

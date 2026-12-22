@@ -24,6 +24,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeSet;
 
 pub mod bulk;
+pub mod counts;
 pub mod csv;
 pub mod diff;
 pub mod extras;
