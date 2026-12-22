@@ -260,7 +260,8 @@ Add it to a client as a remote (HTTP) MCP server at `{{BASE}}/mcp`.
   `related` search 6, each facet asked 2, and a `sort=trending` page 1 per started week of its
   window (`window=90d`: 13); a search with several pays them all. A batch lookup
   (`POST /v1/resources/lookup`, `/v1/changes/lookup`, `/v1/occurrences/lookup`) costs 1 per
-  started 50 entries (500: 10). Over budget is a 429 with
+  started 50 entries (500: 10); a page of occurrences costs 1 per started 50 of its `limit`
+  (default 100: 2). Over budget is a 429 with
   `Retry-After: 60`. An MCP message costs one, and a tool
   call costs what its REST call costs on top; the `social` tool costs one per 100 URIs it asks.
 - **Pages**: `limit` 1–500, default 50. Follow `cursor`; a full page does not mean there is no
