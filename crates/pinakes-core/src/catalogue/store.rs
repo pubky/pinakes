@@ -18,6 +18,19 @@ pub const BATCH_ROWS: usize = 1000;
 /// transaction.
 pub const SWEEP_ROWS: i64 = 10_000;
 
+/// A transaction that reads cards through the index of their `keys` (or of their links), never
+/// across the table: Postgres has no statistics on a key only one card holds, takes it for one of
+/// thousands and would rather read every card. A statement here reads the keys in a subquery with
+/// `OFFSET 0` and filters by catalogue outside it: filtered beside the keys, the planner may add
+/// every card of the catalogue to the read.
+pub(crate) async fn key_reads(pool: &PgPool) -> Result<Transaction<'static, Postgres>> {
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT set_config('max_parallel_workers_per_gather','0',true),set_config('enable_indexscan','off',true),set_config('enable_seqscan','off',true)")
+        .execute(&mut *tx)
+        .await?;
+    Ok(tx)
+}
+
 /// What a write did.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 pub struct WriteReport {

@@ -7,7 +7,7 @@ use axum::{body::Body, http::Request};
 use http_body_util::BodyExt;
 use pinakes_core::{
     api::{self, AppState},
-    catalogue::{join, link_key, store, Card, Catalogue},
+    catalogue::{join, link_key, osm, store, Card, Catalogue},
     config::{Config, QueueConfig},
     model::{self, ResourceMeta, Status},
     queue,
@@ -207,6 +207,63 @@ async fn a_shared_link_joins_its_card_by_link_and_by_key(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!(lines_after, 1);
+}
+
+/// How often `catalogue_card` was read whole, or a catalogue of it in the order of fame.
+async fn whole_reads(pool: &PgPool) -> i64 {
+    sqlx::query("SELECT pg_stat_force_next_flush()")
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query_scalar("SELECT (SELECT seq_scan FROM pg_stat_user_tables WHERE relname='catalogue_card')+(SELECT sum(idx_scan) FROM pg_stat_user_indexes WHERE relname='catalogue_card' AND indexrelname NOT IN ('catalogue_card_keys_idx','catalogue_card_uri_idx','catalogue_card_related_uris_idx'))::bigint")
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+/// A link is looked for by its key alone, never among all cards, whether a card holds it or not:
+/// opened, looked up with others, or shared.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_link_is_never_looked_for_among_all_cards(pool: PgPool) {
+    sqlx::query("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,keys,related_uris,fame,content_hash,seen_generation) SELECT c,c,'Q'||n,'https://example.org/'||c||n,'Thing','Thing',ARRAY['wikidata:Q'||n,'url:'||md5(c||n)],ARRAY['https://site.example/'||c||n],0,decode(repeat('00',32),'hex'),1 FROM generate_series(1,20000) n, unnest(ARRAY['wikidata','osm']) c")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("ANALYZE catalogue_card")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // One connection, whose counts are written before they are read.
+    let options = (*pool.connect_options()).clone();
+    let one = sqlx::postgres::PgPoolOptions::new().max_connections(1);
+    let one = one.connect_with(options).await.unwrap();
+    let app = pinakes_core::api::router(
+        pinakes_core::api::AppState::new(one.clone(), Config::default()).unwrap(),
+    );
+    let before = whole_reads(&one).await;
+    let unknown = format!("{:032x}", 7);
+    let found = osm::card_by_link(&one, &unknown).await.unwrap();
+    assert!(found.is_none());
+    assert_eq!(whole_reads(&one).await, before, "an OpenStreetMap card");
+    let catalogues = ["wikidata"];
+    assert!(join::unshared(&one, &catalogues, &unknown)
+        .await
+        .unwrap()
+        .is_none());
+    assert_eq!(whole_reads(&one).await, before, "a card nobody shared");
+    join::find_with_places(&one, &catalogues, true, "https://example.org/none")
+        .await
+        .unwrap();
+    assert_eq!(whole_reads(&one).await, before, "a shared link");
+    let uris: Vec<String> = (0..200).map(|n| format!("https://a.example/{n}")).collect();
+    let peer: std::net::SocketAddr = "127.0.0.2:1234".parse().unwrap();
+    let request = axum::http::Request::post("/v1/resources/lookup")
+        .header("content-type", "application/json")
+        .extension(axum::extract::ConnectInfo(peer))
+        .body(axum::body::Body::from(json!({ "uris": uris }).to_string()))
+        .unwrap();
+    let answer = tower::ServiceExt::oneshot(app, request).await.unwrap();
+    assert_eq!(answer.status(), 200);
+    assert_eq!(whole_reads(&one).await, before, "a lookup");
 }
 
 #[sqlx::test(migrations = "../../migrations")]

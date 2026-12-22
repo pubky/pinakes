@@ -321,16 +321,16 @@ pub async fn find_with_places(
     }
     let mut keys: Vec<String> = link_keys(uri).into_iter().map(|(key, _)| key).collect();
     keys.extend(link_key(uri));
-    // The card whose link it is first, so no cap leaves it out. (`id+0`: the planner reads the
-    // two indexes instead of walking the table in ID order.)
+    // The card whose link it is first, so no cap leaves it out.
+    let mut tx = super::store::key_reads(pool).await?;
     let cards: Vec<CardRow> = sqlx::query_as(&format!(
-        "SELECT {CARD_COLUMNS} FROM catalogue_card WHERE catalogue=ANY($1) AND (uri=$2 OR keys && $3::text[]) ORDER BY (uri=$2) DESC,id+0 LIMIT $4"
+        "SELECT {CARD_COLUMNS} FROM (SELECT * FROM catalogue_card WHERE uri=$2 OR keys && $3::text[] OFFSET 0) c WHERE catalogue=ANY($1) ORDER BY (uri=$2) DESC,id LIMIT $4"
     ))
     .bind(catalogues)
     .bind(uri)
     .bind(&keys)
     .bind(CANDIDATES)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
     let full = cards.len() as i64 >= CANDIDATES;
     let (fetched, cards): (Vec<CardRow>, Vec<CardRow>) = cards
@@ -354,15 +354,15 @@ pub async fn find_with_places(
     // So many cards hold the link that one of them may be missing: no join, unless one is the
     // card whose link it is.
     let card = card.filter(|c| !full || c.uri == uri);
-    // The cards that relate the link, at most 64 (`id+0`: read through the GIN index, never by
-    // walking a catalogue in order); `related_keys` keeps one per catalogue.
+    // The cards that relate the link, at most 64; `related_keys` keeps one per catalogue.
     let mut related: Vec<(String, String)> = sqlx::query_as(
-        "SELECT catalogue,source_id FROM catalogue_card WHERE catalogue=ANY($1) AND related_uris @> ARRAY[$2]::text[] ORDER BY id+0 LIMIT 64",
+        "SELECT catalogue,source_id FROM (SELECT * FROM catalogue_card WHERE related_uris @> ARRAY[$2]::text[] OFFSET 0) c WHERE catalogue=ANY($1) ORDER BY id LIMIT 64",
     )
     .bind(catalogues)
     .bind(uri)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     related.extend(
         fetched
             .iter()
@@ -384,12 +384,14 @@ pub async fn find_with_places(
 /// one imported place names it: a chain's website, shared by its branches, joins none. An OSM
 /// card still backs no link.
 async fn osm_website(pool: &PgPool, uri: &str) -> Result<Option<String>> {
+    let mut tx = super::store::key_reads(pool).await?;
     let places: Vec<String> = sqlx::query_scalar(
-        "SELECT c.source_id FROM catalogue_card c WHERE c.catalogue='osm' AND c.related_uris @> ARRAY[$1]::text[] LIMIT 2",
+        "SELECT source_id FROM (SELECT * FROM catalogue_card WHERE related_uris @> ARRAY[$1]::text[] OFFSET 0) c WHERE catalogue='osm' LIMIT 2",
     )
     .bind(uri)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(match places.as_slice() {
         [one] => Some(format!("osm:{one}")).filter(|k| crate::also_on::valid_key(k)),
         _ => None,
@@ -1319,14 +1321,16 @@ pub async fn unshared(pool: &PgPool, catalogues: &[&str], id: &str) -> Result<Op
     if catalogues.is_empty() || !model::valid_id(id) {
         return Ok(None);
     }
+    let mut tx = super::store::key_reads(pool).await?;
     let cards: Vec<CardRow> = sqlx::query_as(&format!(
-        "SELECT {CARD_COLUMNS} FROM catalogue_card WHERE catalogue=ANY($1) AND keys @> ARRAY['url:'||$2]::text[] ORDER BY id+0 LIMIT $3"
+        "SELECT {CARD_COLUMNS} FROM (SELECT * FROM catalogue_card WHERE keys @> ARRAY['url:'||$2]::text[] OFFSET 0) c WHERE catalogue=ANY($1) ORDER BY id LIMIT $3"
     ))
     .bind(catalogues)
     .bind(id)
     .bind(CANDIDATES)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     // Not a link that carries a credential, nor a page on an OpenStreetMap host (no card values
     // there: they are OSM's only in `osm_place`).
     let own: Vec<CardRow> = cards

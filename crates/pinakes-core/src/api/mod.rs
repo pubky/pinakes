@@ -7017,15 +7017,17 @@ pub async fn lookup(
     {
         // The misses that are a card's own link, in one read; only those are built.
         let wanted: Vec<String> = missed.iter().map(|(_, id)| format!("url:{id}")).collect();
+        let mut tx = crate::catalogue::store::key_reads(&state.pool).await?;
         let held: std::collections::HashSet<String> = sqlx::query_scalar(
-            "SELECT DISTINCT substr(k,5) FROM catalogue_card c CROSS JOIN LATERAL unnest(c.keys) k WHERE c.keys && $1 AND c.catalogue=ANY($2) AND k=ANY($1)",
+            "SELECT substr(k,5) FROM unnest($1::text[]) k WHERE EXISTS(SELECT 1 FROM (SELECT x.catalogue FROM catalogue_card x WHERE x.keys @> ARRAY[k] OFFSET 0) c WHERE c.catalogue=ANY($2))",
         )
         .bind(&wanted)
         .bind(crate::catalogue::join::joinable(&state.config.catalogues))
-        .fetch_all(&state.pool)
+        .fetch_all(&mut *tx)
         .await?
         .into_iter()
         .collect();
+        tx.commit().await?;
         let mut read = 0;
         for (n, id) in missed {
             if read == LOOKUP_UNSHARED || !held.contains(id.as_str()) {

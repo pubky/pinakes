@@ -501,21 +501,12 @@ async fn planned(pool: &PgPool, on: &[&str], own: Vec<Wanted>) -> Result<Vec<(us
 const HOLDERS_OF: &str = "FROM unnest($2::text[]) k CROSS JOIN LATERAL ( \
      SELECT h.* FROM (SELECT * FROM catalogue_card x WHERE x.keys@>ARRAY[k] OFFSET 0) h \
      WHERE h.catalogue=ANY($1) LIMIT $3) c ORDER BY c.id";
-/// A transaction that reads each key through the keys' index: for a page's keys Postgres would
-/// otherwise read the whole table (it has no statistics on keys only one card holds).
-async fn key_reads(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT set_config('max_parallel_workers_per_gather','0',true),set_config('enable_indexscan','off',true),set_config('enable_seqscan','off',true)")
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
-}
 /// The cards that hold one of `keys`, at most [`HOLDERS`] a key.
 async fn holders_of(pool: &PgPool, on: &[&str], keys: &BTreeSet<String>) -> Result<Vec<Held>> {
     if keys.is_empty() {
         return Ok(vec![]);
     }
-    let mut tx = key_reads(pool).await?;
+    let mut tx = super::store::key_reads(pool).await?;
     let cards = sqlx::query_as(&format!("SELECT DISTINCT ON (c.id) {HELD} {HOLDERS_OF}"))
         .bind(on)
         .bind(keys.iter().collect::<Vec<_>>())
@@ -1338,7 +1329,7 @@ mod tests {
             .await
             .unwrap();
         let keys: Vec<String> = (1..=500).map(|n| format!("wikidata:Q{n}")).collect();
-        let mut tx = key_reads(&pool).await.unwrap();
+        let mut tx = super::super::store::key_reads(&pool).await.unwrap();
         let plan: Vec<String> = sqlx::query_scalar(&format!(
             "EXPLAIN SELECT DISTINCT ON (c.id) {HELD} {HOLDERS_OF}"
         ))
