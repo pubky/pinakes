@@ -229,9 +229,21 @@ async fn openfoodfacts_imports_and_updates_from_a_delta_file(pool: PgPool) {
     assert_eq!(facts["gtin"], PICKLES);
 }
 
-/// Each path's body.
-#[derive(Clone, Default)]
-struct Files(Arc<Mutex<HashMap<String, Vec<u8>>>>);
+/// Each path's body, the paths read (`GET`), and the time every file names.
+#[derive(Clone)]
+struct Files(
+    Arc<Mutex<HashMap<String, Vec<u8>>>>,
+    Arc<Mutex<Vec<String>>>,
+    Arc<Mutex<&'static str>>,
+);
+impl Default for Files {
+    /// The export's version is its time: a day after the start of the delta file's span (the
+    /// importer reads the deltas from a day before it).
+    fn default() -> Self {
+        let modified = Arc::new(Mutex::new("Mon, 07 Dec 2026 00:00:00 GMT"));
+        Self(Default::default(), Default::default(), modified)
+    }
+}
 impl Files {
     fn put(&self, path: &str, body: Vec<u8>) {
         self.0.lock().unwrap().insert(path.to_owned(), body);
@@ -239,24 +251,23 @@ impl Files {
     async fn serve(&self) -> String {
         use axum::{http::StatusCode, response::IntoResponse};
         let files = self.clone();
-        let app = axum::Router::new().fallback(move |uri: axum::http::Uri| {
-            let files = files.clone();
-            async move {
-                match files.0.lock().unwrap().get(uri.path()).cloned() {
-                    // The export's version is its time: a day after the start of the delta file's span
-                    // (the importer reads the deltas from a day before it).
-                    Some(body) => (
-                        [(
-                            axum::http::header::LAST_MODIFIED,
-                            "Mon, 07 Dec 2026 00:00:00 GMT",
-                        )],
-                        body,
-                    )
-                        .into_response(),
-                    None => StatusCode::NOT_FOUND.into_response(),
+        let app = axum::Router::new().fallback(
+            move |method: axum::http::Method, uri: axum::http::Uri| {
+                let files = files.clone();
+                async move {
+                    if method == axum::http::Method::GET {
+                        files.1.lock().unwrap().push(uri.path().to_owned());
+                    }
+                    let modified = *files.2.lock().unwrap();
+                    match files.0.lock().unwrap().get(uri.path()).cloned() {
+                        Some(body) => {
+                            ([(axum::http::header::LAST_MODIFIED, modified)], body).into_response()
+                        }
+                        None => StatusCode::NOT_FOUND.into_response(),
+                    }
                 }
-            }
-        });
+            },
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -322,9 +333,68 @@ async fn openfoodfacts_reads_the_official_files(pool: PgPool) {
         "/data/delta/index.txt",
         format!("{name}\n{broken}\n").into_bytes(),
     );
-    let failed = run::run_once(importer, &ctx, Run::Update, |_| {}).await;
+    let failed = run::run_once(importer.clone(), &ctx, Run::Update, |_| {}).await;
     assert!(failed.is_err());
     assert_eq!(versions(&pool).await, before);
+
+    // The next update waits for a newer export: the one the cards hold is not read again.
+    let exports = || {
+        let read = files.1.lock().unwrap();
+        read.iter()
+            .filter(|p| *p == "/data/products.csv.gz")
+            .count()
+    };
+    let update = || run::run_once(importer.clone(), &ctx, Run::Update, |_| {});
+    update().await.unwrap();
+    assert_eq!(exports(), 1);
+    // Nor for a day missing from the list.
+    let later = "openfoodfacts_products_1796774400_1796860800.json.gz";
+    let list = |names: &str| files.put("/data/delta/index.txt", names.as_bytes().to_vec());
+    list(&format!("{name}\n{later}\n"));
+    update().await.unwrap();
+    assert_eq!(exports(), 1);
+    *files.2.lock().unwrap() = "Wed, 09 Dec 2026 00:00:00 GMT";
+    update().await.unwrap();
+    assert_eq!(exports(), 2);
+}
+
+/// The deltas after one refused before the export's time are applied, and end its refusal.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_newer_openfoodfacts_delta_ends_a_refusal(pool: PgPool) {
+    let root = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, root.path());
+    let files = Files::default();
+    let base = files.serve().await;
+    files.put("/data/products.csv.gz", gzipped(&fixture("products.csv")));
+    for (name, _) in TAXONOMIES {
+        files.put(&format!("/data/taxonomies/{name}"), fixture(name));
+    }
+    let importer = Arc::new(
+        openfoodfacts::OpenFoodFacts::new(openfoodfacts::Source::Official, "test@example.org")
+            .unwrap()
+            .with_files(
+                &format!("{base}/data/products.csv.gz"),
+                &format!("{base}/data/delta/index.txt"),
+                &format!("{base}/data/taxonomies/"),
+            ),
+    );
+    let broken = "openfoodfacts_products_1796515200_1796558400.json.gz";
+    let next = "openfoodfacts_products_1796558400_1796688000.json.gz";
+    let delta = |name: &str, body: Vec<u8>| files.put(&format!("/data/delta/{name}"), body);
+    delta(broken, b"\x1f\x8b broken".to_vec());
+    delta(next, gzipped(&fixture(DELTA)));
+    delta("index.txt", format!("{broken}\n{next}\n").into_bytes());
+    run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    let update = || run::run_once(importer.clone(), &ctx, Run::Update, |_| {});
+    assert!(update().await.is_err());
+    let refused = "SELECT position->>'refused' FROM catalogue_state";
+    let refused = || sqlx::query_scalar::<_, Option<String>>(refused).fetch_one(&pool);
+    assert_eq!(refused().await.unwrap().as_deref(), Some(broken));
+    let (_, written) = update().await.unwrap();
+    assert_eq!((written.inserted, written.removed), (2, 1), "{written:?}");
+    assert_eq!(refused().await.unwrap(), None);
 }
 
 /// A full import cut off on one export and taken up when a newer export is out starts over in a

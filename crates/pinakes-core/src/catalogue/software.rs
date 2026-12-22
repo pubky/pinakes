@@ -370,6 +370,9 @@ impl Software {
                 if same(done.get(name)) || same(refused.get(name)) {
                     return Ok(());
                 }
+                // Not the file this run refused before it was taken up again.
+                refused.remove(name);
+                empty.retain(|n| n != name);
                 if !import {
                     if same(position.get(name)) {
                         done.insert(name.to_owned(), position[name].clone());

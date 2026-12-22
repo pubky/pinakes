@@ -740,6 +740,38 @@ async fn a_software_update_that_removes_too_much_is_refused_once(pool: PgPool) {
     assert_eq!(state.run, None);
 }
 
+/// An update that refused a registry's file and then failed on another registry's is taken up
+/// again: a newer file of the first, read whole by then, is no refusal any more.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_software_update_taken_up_forgets_a_refusal_a_newer_file_ended(pool: PgPool) {
+    let dir = tempfile::tempdir().unwrap();
+    let ctx = context(&pool, dir.path(), |_| {});
+    let files = Files::default();
+    let sources = software_server(&files, 60).await;
+    let importer = Arc::new(software::Software::new(sources, "test@example.org").unwrap());
+    run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    age(&pool, Catalogue::Software).await;
+    files.put("/db-dump.tar.gz", crates_dump(20, "Serialization"), "c2");
+    let flathub = files.take("/appstream.xml.gz");
+    run::run_once(importer.clone(), &ctx, Run::Update, |_| {})
+        .await
+        .unwrap_err();
+    let cursor = state_of(&pool, Catalogue::Software).await.cursor.unwrap();
+    assert_eq!(cursor["refused"]["crates.io"], "\"c2\"", "{cursor}");
+    files.put("/db-dump.tar.gz", crates_dump(55, "Serialization"), "c3");
+    files.put_back("/appstream.xml.gz", flathub);
+    let (state, _) = run::run_once(importer, &ctx, Run::Update, |_| {})
+        .await
+        .unwrap();
+    assert_eq!(state.run, None);
+    let position = state.position.unwrap();
+    assert!(position.get("refused").is_none(), "{position}");
+    assert_eq!(position["crates.io"]["version"], "\"c3\"", "{position}");
+    assert_eq!(count(&pool, "software", Some("crates.io")).await, 61);
+}
+
 /// A full import of a registry whose file holds no card is refused (`empty`) and removes
 /// nothing.
 #[sqlx::test(migrations = "../../migrations")]
@@ -1726,6 +1758,11 @@ async fn an_openalex_update_cut_off_after_a_holder_changed_its_doi_gives_the_old
         openalex::OpenAlex::new(Input::File(snap.path().to_owned()), "test@example.org").unwrap(),
     );
     run::run_once(importer.clone(), &ctx, Run::Import, |_| {})
+        .await
+        .unwrap();
+    // A full import begun since and abandoned took a generation: no card is of the newest.
+    sqlx::query("UPDATE catalogue_state SET generation=generation+1 WHERE catalogue='openalex'")
+        .execute(&pool)
         .await
         .unwrap();
     let old_key = "doi:10.1016/j.kint.2022.02.042";

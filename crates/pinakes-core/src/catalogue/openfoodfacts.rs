@@ -293,6 +293,12 @@ impl OpenFoodFacts {
     }
     async fn update_run(&self, job: &mut Job<'_>, files: Vec<DeltaFile>) -> Result<()> {
         let mut position = job.position().cloned().unwrap_or_else(|| json!({}));
+        // A file refused before is none of `files`: the cards are past it once these are read.
+        if let Some(position) = position.as_object_mut() {
+            for key in super::run::REFUSAL_KEYS {
+                position.remove(key);
+            }
+        }
         let tax = Arc::new(self.taxonomies().await?);
         for file in files {
             job.reading(json!(file.name));
@@ -1075,8 +1081,9 @@ impl Importer for OpenFoodFacts {
         self.import_run(job).await
     }
     /// The delta files newer than what the cards hold, oldest first; a full import instead when
-    /// one was asked for, a month after the last full import, when the deltas listed no longer
-    /// reach back to what the cards hold, or when one of them was refused.
+    /// one was asked for, a month after the last full import, and, once the export is newer than
+    /// the one the cards hold, when the deltas listed no longer reach back to what the cards hold
+    /// or when one of them was refused.
     async fn update(&self, job: &mut Job<'_>) -> Result<UpdateEnd> {
         if job.state().import_requested.is_some() {
             return Ok(UpdateEnd::NeedsImport(super::run::REQUESTED));
@@ -1103,13 +1110,27 @@ impl Importer for OpenFoodFacts {
         files.retain(|f| {
             !(export_at.is_some_and(|at| f.until <= at) && job.refused_before(&json!(f.name)))
         });
-        if !covered {
-            return Ok(UpdateEnd::NeedsImport(
-                "the delta files listed leave a gap after what the cards hold",
-            ));
-        }
-        if files.iter().any(|f| job.refused_before(&json!(f.name))) {
-            return Ok(UpdateEnd::NeedsImport("a delta file was refused"));
+        let stuck = if !covered {
+            Some("the delta files listed leave a gap after what the cards hold")
+        } else if files.iter().any(|f| job.refused_before(&json!(f.name))) {
+            Some("a delta file was refused")
+        } else {
+            None
+        };
+        if let Some(why) = stuck {
+            if self.source == Source::Official {
+                // The same export again would leave the cards as they are, before the same file.
+                let (newest, _) = self.export_input()?.version(&self.client).await?;
+                if job.position().is_some_and(|p| p["version"] == newest) {
+                    tracing::info!(
+                        catalogue = "openfoodfacts",
+                        why,
+                        "the cards wait for a newer export"
+                    );
+                    return Ok(UpdateEnd::Done);
+                }
+            }
+            return Ok(UpdateEnd::NeedsImport(why));
         }
         if !files.is_empty() {
             self.update_run(job, files).await?;
