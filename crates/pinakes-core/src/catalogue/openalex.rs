@@ -900,6 +900,7 @@ where
 struct Ids {
     pmid: Option<String>,
     pmcid: Option<String>,
+    wikidata: Option<String>,
     /// Microsoft Academic Graph's ID (a number; OpenAlex writes it as text).
     mag: Option<serde_json::Value>,
 }
@@ -1158,7 +1159,7 @@ const ID_AUTHORS: usize = 64;
 const ID_LOCATIONS: usize = 16;
 /// A work's identifiers, kept as data under OpenAlex's own names, each as the bare ID (the URL
 /// form OpenAlex writes, `https://orcid.org/…`, cut to its last part): `openalex`, `doi`, `mag`,
-/// `pmid`, `pmcid`, `arxiv`; its locations' sources (`source`: OpenAlex's `S…`, `issn_l`,
+/// `pmid`, `pmcid`, `wikidata`, `arxiv`; its locations' sources (`source`: OpenAlex's `S…`, `issn_l`,
 /// `issn`), its authors' `orcid` and their institutions' `ror`.
 fn work_ids(
     id: &str,
@@ -1184,7 +1185,11 @@ fn work_ids(
         Some(serde_json::Value::Number(m)) => add_id(&mut ids, "mag", m.to_string()),
         _ => {}
     }
-    for (scheme, value) in [("pmid", &work.ids.pmid), ("pmcid", &work.ids.pmcid)] {
+    for (scheme, value) in [
+        ("pmid", &work.ids.pmid),
+        ("pmcid", &work.ids.pmcid),
+        ("wikidata", &work.ids.wikidata),
+    ] {
         if let Some(v) = value.as_deref().and_then(bare) {
             add_id(&mut ids, scheme, v);
         }

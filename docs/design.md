@@ -388,6 +388,7 @@ main tables:
 | `osm_place` | OpenStreetMap-derived facts (published as the ODbL dump) |
 | `catalogue_card`, `catalogue_state` | Items of the open catalogues, one card each, and each catalogue's import state ([catalogues](operations.md#catalogues)) |
 | `catalogue_join_due`, `catalogue_extras` | Links whose join with the catalogues is to be checked again, and the background extras (a Wikipedia summary) of cards built from catalogue cards ([shared links](operations.md#shared-links-a-catalogue-holds)) |
+| `catalogue_enrichment` | What open databases said about a catalogue card's identifiers: an image with its credit, its pages ([images](operations.md#images-of-catalogue-cards)) |
 
 The index is derived data: replaying the Nexus feed and reading every link again rebuilds it.
 Operator curation (`group_override`) and the change journal (`resource_change`) are not derived,

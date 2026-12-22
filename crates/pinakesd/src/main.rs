@@ -328,6 +328,10 @@ async fn start(
     });
     // One Egress for the resolvers and the also-on sources: the per-host budgets are shared.
     let egress = pinakes_core::resolver::egress::Egress::new(config.egress.clone());
+    state.images = Some(pinakes_core::catalogue::enrichment::Reader::new(
+        egress.clone(),
+        &config,
+    ));
     // The Tranco catalogue reads homepages through the same egress.
     let importer_egress = egress.clone();
     // The Wikidata importer's API requests take the egress's turn for www.wikidata.org.

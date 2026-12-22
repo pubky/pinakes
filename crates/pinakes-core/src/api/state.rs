@@ -83,6 +83,9 @@ pub struct AppState {
     pub(crate) plain_reads: Arc<crate::search_index::Turns>,
     /// `resource_score`'s row estimate and when it was read (`api::scored_at_least`).
     pub(crate) scored: Arc<std::sync::Mutex<Option<(std::time::Instant, f64)>>>,
+    /// Asks the open databases for the images of the catalogue cards people open; without it
+    /// (tests) a read shows what is stored.
+    pub images: Option<crate::catalogue::enrichment::Reader>,
 }
 impl AppState {
     pub fn new(pool: PgPool, mut config: Config) -> anyhow::Result<Self> {
@@ -122,6 +125,7 @@ impl AppState {
             heavy_searches,
             plain_reads,
             scored: Arc::default(),
+            images: None,
         })
     }
     /// Take one turn of the heavy searches now and keep it until the guard is dropped (tests: a

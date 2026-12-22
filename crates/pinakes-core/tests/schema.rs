@@ -498,6 +498,7 @@ async fn every_delete_branch_has_a_trigger_that_takes_it(pool: PgPool) {
         on_delete,
         [
             "also_on_source_off.also_on_source_switched also_on_source_switched",
+            "catalogue_enrichment.catalogue_enrichment_revision_delete bump_search_revision",
             "derived_link.derived_link_named_group_dirty mark_named_group_dirty",
             "osm_place.osm_search_index_insert queue_search_index_osm",
             "reference.reference_search_index queue_search_index",

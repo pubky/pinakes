@@ -45,7 +45,7 @@ fn ol_id(value: &str, kind: char) -> Option<String> {
 /// Open Library ID is left out first, and the same ID twice is one. Open Library IDs of every kind
 /// count: an author's beside the work's is a tie and gives none, as a person's IMDb ID beside a
 /// film's does (`films::item_imdb`).
-fn open_library(item: &wikidata::Item) -> Option<Book> {
+pub(crate) fn open_library(item: &wikidata::Item) -> Option<Book> {
     let ids = item.id("P648").iter().filter_map(|id| {
         ol_id(id, 'W')
             .map(|work| Some(Book::Work(work)))

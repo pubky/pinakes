@@ -1,4 +1,5 @@
 use crate::{
+    catalogue::enrichment,
     config::Config,
     forms::{present, unspaced_script, word_char},
     lookups::{service_site, site},
@@ -1456,7 +1457,7 @@ fn merge_facts(
 /// card is not read yet counts for the service its URL names, as the card itself does: no derived
 /// link on that service shows beside it (`also_on()` counts only what the stored cards say), and
 /// no entry on the card's own service shows at all.
-fn also_on_entries(rows: &Value, card: Option<&str>) -> Vec<AlsoOn> {
+pub(crate) fn also_on_entries(rows: &Value, card: Option<&str>) -> Vec<AlsoOn> {
     let entries: Vec<AlsoOn> = rows
         .as_array()
         .into_iter()
@@ -3689,7 +3690,8 @@ fn related_because(sql: &mut QueryBuilder<'_, Postgres>, item: &str, n: &str, au
 /// 16: a MusicBrainz catalogue card's `labels` (its genres there) carry their credit.
 /// 17: `sort=recent` lists unreferenced catalogue cards after referenced units.
 /// 18: unfiltered `q=""` `facets.type` returns full stored catalogue counts merged with referenced links.
-pub const SEARCH_SHAPE: u32 = 18;
+/// 19: a catalogue card's image and links from other catalogues and open databases.
+pub const SEARCH_SHAPE: u32 = 19;
 /// The most taggers a related row's `because` names.
 pub const BECAUSE_TAGGERS: usize = 3;
 
@@ -4430,7 +4432,7 @@ async fn search_in_turn(
     }
     let (items, next) = page_items(&row, q.limit.unwrap_or(50), at, filter, &state.cursor_mac)?;
     let facets = page_facets(&row, asked, page.full_type_counts)?;
-    let etag = page_etag(&page, &row, &reach_revision)?;
+    let etag = page_etag(&page, &row, &reach_revision, &state.config)?;
     search_response(&state, &headers, &page, etag, items, next, facets).await
 }
 /// The `reach` filter's set and the `boost` set of `q`'s viewer, `None` when not asked; a Nexus
@@ -5675,6 +5677,7 @@ fn page_etag(
     page: &SearchPage<'_>,
     row: &sqlx::postgres::PgRow,
     reach_revision: &ReachRevisions,
+    config: &Config,
 ) -> Result<String, ApiError> {
     let revision: Value = row.try_get("revision")?;
     Ok(format!(
@@ -5693,8 +5696,9 @@ fn page_etag(
             SEARCH_SHAPE,
             // The text index lags the database by a pass: its own revision.
             page.candidates.as_ref().map(|c| c.revision),
-            // The catalogues that are on: switching one off changes what is listed.
-            (page.with_cards || page.backed).then_some(page.catalogues),
+            // The catalogues that are on, and the sources their cards' images come from while they
+            // run: switching one off changes what is listed or shown.
+            (page.catalogues, enrichment::sources(config)),
             // The stored cards by type when used: a new count moves them without moving
             // `search_revision`.
             page.full_type_counts,
@@ -5704,7 +5708,7 @@ fn page_etag(
 }
 /// The search's answer: 304 when `If-None-Match` names `etag`, else the page's cards (with their
 /// references and labels), the next page's cursor and the facets; with the ETag and a 30 s
-/// `Cache-Control`.
+/// `Cache-Control`, or neither when the cards' catalogue images could not be read.
 async fn search_response(
     state: &AppState,
     headers: &HeaderMap,
@@ -5714,6 +5718,8 @@ async fn search_response(
     next: Option<String>,
     facets: Option<Facets>,
 ) -> Result<Response, ApiError> {
+    // A page whose catalogue images could not be read is not kept, nor answered 304 later.
+    let mut whole = true;
     let mut response = if headers
         .get(header::IF_NONE_MATCH)
         .and_then(|h| h.to_str().ok())
@@ -5724,6 +5730,13 @@ async fn search_response(
         StatusCode::NOT_MODIFIED.into_response()
     } else {
         let mut cards = items.iter().map(card).collect::<Result<Vec<_>, _>>()?;
+        whole = enrichment::show(
+            &state.pool,
+            &state.config,
+            &mut cards.iter_mut().collect::<Vec<_>>(),
+            LINKS_LISTED,
+        )
+        .await;
         with_refs(&state.pool, cards.iter_mut()).await?;
         for (card, item) in cards.iter_mut().zip(&items) {
             // A catalogue card's source labels, a resource built from one its card's (from its
@@ -5754,18 +5767,24 @@ async fn search_response(
         })
         .into_response()
     };
-    response
-        .headers_mut()
-        .insert(header::ETAG, etag.parse().expect("hash header"));
+    if whole {
+        response
+            .headers_mut()
+            .insert(header::ETAG, etag.parse().expect("hash header"));
+    }
     response.headers_mut().insert(
         header::CACHE_CONTROL,
-        header::HeaderValue::from_static("public, max-age=30"),
+        header::HeaderValue::from_static(match whole {
+            true => "public, max-age=30",
+            false => "no-store",
+        }),
     );
     Ok(response)
 }
 
 async fn read(
     pool: &PgPool,
+    images: Option<&enrichment::Reader>,
     id: &str,
     config: &Config,
 ) -> Result<Option<ResourceDetail>, ApiError> {
@@ -5785,6 +5804,7 @@ async fn read(
     let Some(mut detail) = value.as_ref().map(detail).transpose()? else {
         return Ok(None);
     };
+    enrichment::open(pool, config, images, &mut detail.card, LINKS_READ).await;
     with_refs(pool, std::iter::once(&mut detail.card)).await?;
     music_identity::keys(pool, &mut detail).await?;
     shown_detail(&mut detail, config);
@@ -5828,12 +5848,12 @@ pub async fn resource(
     if !model::valid_id(&id) {
         return Err(ApiError::bad("invalid resource ID"));
     }
-    let detail = match read(&state.pool, &id, &state.config).await? {
+    let detail = match read(&state.pool, state.images.as_ref(), &id, &state.config).await? {
         Some(detail) => {
             opened(&state, &detail).await;
             Some(detail)
         }
-        None => read_unshared(&state.pool, &id, &state.config).await?,
+        None => read_unshared(&state.pool, state.images.as_ref(), &id, &state.config).await?,
     }
     .ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "resource not found".into()))?;
     let mut detail = detail;
@@ -5878,21 +5898,26 @@ fn open_warning_due() -> bool {
 /// references or group. Nothing is stored.
 async fn read_unshared(
     pool: &PgPool,
+    images: Option<&enrichment::Reader>,
     id: &str,
     config: &Config,
 ) -> Result<Option<ResourceDetail>, ApiError> {
-    read_unshared_with(pool, id, config, UNSHARED_READ_CAPS).await
+    read_unshared_with(pool, images, id, config, UNSHARED_READ_CAPS).await
 }
 /// The caps of an unshared card's `maybe_same` and `also_on`: a read's (10 and 256) and a lookup
 /// card's (3 and 8), as for stored cards.
-const UNSHARED_READ_CAPS: (i64, i64) = (10, 256);
-const UNSHARED_LOOKUP_CAPS: (i64, i64) = (3, 8);
+const UNSHARED_READ_CAPS: (i64, i64) = (10, LINKS_READ as i64);
+const UNSHARED_LOOKUP_CAPS: (i64, i64) = (3, LINKS_LISTED as i64);
+/// The most `also_on` entries of a read card, and of one listed by a search or a lookup.
+const LINKS_READ: usize = 256;
+const LINKS_LISTED: usize = 8;
 /// The most catalogue cards nobody shared one lookup answers; the entries past them are skipped
 /// as unknown ones are.
 pub const LOOKUP_UNSHARED: usize = 8;
 /// [`read_unshared`] with `caps`: at most `caps.0` `maybe_same` and `caps.1` `also_on` entries.
 async fn read_unshared_with(
     pool: &PgPool,
+    images: Option<&enrichment::Reader>,
     id: &str,
     config: &Config,
     caps: (i64, i64),
@@ -5977,6 +6002,7 @@ async fn read_unshared_with(
     .fetch_one(pool)
     .await?;
     let mut detail = detail(&value)?;
+    enrichment::open(pool, config, images, &mut detail.card, caps.1 as usize).await;
     with_refs(pool, std::iter::once(&mut detail.card)).await?;
     Ok(Some(detail))
 }
@@ -6638,21 +6664,22 @@ pub async fn by_uri(
     let id = model::identity(&q.uri)
         .map_err(|e| ApiError::bad(e.to_string()))?
         .0;
-    let mut detail = read(&state.pool, &id, &state.config).await?;
+    let images = state.images.as_ref();
+    let mut detail = read(&state.pool, images, &id, &state.config).await?;
     let root = static_root_id(&q.uri);
     if detail.is_none() {
         if let Some(root) = &root {
-            detail = read(&state.pool, root, &state.config).await?;
+            detail = read(&state.pool, images, root, &state.config).await?;
         }
     }
     match &detail {
         Some(detail) => opened(&state, detail).await,
         // A catalogue card nobody shared, by its own link or the link's root.
         None => {
-            detail = read_unshared(&state.pool, &id, &state.config).await?;
+            detail = read_unshared(&state.pool, images, &id, &state.config).await?;
             if detail.is_none() {
                 if let Some(root) = &root {
-                    detail = read_unshared(&state.pool, root, &state.config).await?;
+                    detail = read_unshared(&state.pool, images, root, &state.config).await?;
                 }
             }
         }
@@ -6738,6 +6765,13 @@ pub async fn lookup(
         .iter()
         .map(|(n, value)| Ok((*n, card(value)?)))
         .collect::<Result<Vec<_>, ApiError>>()?;
+    enrichment::show(
+        &state.pool,
+        &state.config,
+        &mut cards.iter_mut().map(|(_, card)| card).collect::<Vec<_>>(),
+        LINKS_LISTED,
+    )
+    .await;
     with_refs(&state.pool, cards.iter_mut().map(|(_, card)| card)).await?;
     // A catalogue card nobody shared answers as `by-uri` and `/v1/resources/{id}` answer it, in
     // its place (nothing is stored), with a lookup card's caps; at most LOOKUP_UNSHARED of them
@@ -6767,7 +6801,8 @@ pub async fn lookup(
             }
             read += 1;
             if let Some(detail) =
-                read_unshared_with(&state.pool, id, &state.config, UNSHARED_LOOKUP_CAPS).await?
+                read_unshared_with(&state.pool, None, id, &state.config, UNSHARED_LOOKUP_CAPS)
+                    .await?
             {
                 // A lookup card shows no facts, nor their credits.
                 let mut card = detail.card;
@@ -6869,7 +6904,7 @@ pub async fn resolve(
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         }
-        let resource = read(&state.pool, &id, &state.config)
+        let resource = read(&state.pool, state.images.as_ref(), &id, &state.config)
             .await?
             .ok_or_else(expired)?;
         if resource.card.status != "pending" {

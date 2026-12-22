@@ -143,13 +143,21 @@ fetched and changes with its card.
 A catalogue card nobody referenced opens like a referenced card, by its own link
 (`GET /v1/resources/by-uri?uri=<its link>`) and by that link's resource ID
 (`GET /v1/resources/{id}`). The answer has `labels`, `refs: []`,
-`collections: 0`, the card's `keys` and `updated_at: null`. Its `group` and `also_on` are those of
-the stored links built from the card or related to it, when they share a group (`null` and `[]`
-otherwise), so a client shows their tags with it. Nothing is stored and no other service is
-asked, so the answer has no Also on links and no Wikipedia summary. A client that opens such a card
-for a person to read calls `POST /v1/resolve` with its link: that stores it, answers with the built
-card at once, and reads its Also on and its Wikipedia summary in the background; a read of the card
-a moment later shows them. With its catalogue off, the link is unknown again.
+`collections: 0`, the card's `keys` and `updated_at: null`. Its `group` is that of the
+stored links built from the card or related to it, when they share one, and its `also_on` lists
+them, so a client shows their tags with it; then the other catalogues' cards of the same thing (with
+an `id` when that link is stored, else `derived`) and the pages its Wikidata item names. The link
+is not stored, so it has no Wikipedia summary, and of the services an Also on search asks only the
+pages its identifiers' own databases name (Wikidata, Open Library, Apple's podcast lookup). A client that opens such a card for a person to read calls `POST /v1/resolve` with its
+link: that stores it, answers with the built card at once, and reads its Also on and its Wikipedia
+summary in the background; a read of the card a moment later shows them. With its catalogue off,
+the link is unknown again.
+
+A catalogue card without an `image` takes one by its exact identifiers, credited in `credits` where
+it needs that: another catalogue's, or an open database's
+([images](operations.md#images-of-catalogue-cards)). The first read of a card may wait a second and a
+half for it; when the answer takes longer, a read a moment later shows it. A search and a lookup
+show the images already read.
 
 A card whose root is no web link (an OpenAlex work, stored under its `doi:` root for its
 `doi.org` link) carries the root's web page ([Identifier pages](#identifier-pages)): in `open_in`
@@ -1340,8 +1348,8 @@ A catalogue card nobody referenced is a search row like any other, of a catalogu
   labels), `host`, `near` and `bbox`;
 - `id` is the resource ID its `uri` would have, the same once someone references the link; `uri`
   is the card's canonical link; `labels` are its source's labels; `refs` is `[]`, `collections`
-  0, `status` `ok`; `group`, `also_on` and `maybe_same` are empty. OpenStreetMap cards carry the
-  ODbL `attribution`. It opens by its `uri` and its `id` ([Catalogue cards](#catalogue-cards));
+  0, `status` `ok`; `group` and `maybe_same` are empty; `image` and `also_on` (at most 8) are those
+  its own read shows, as far as they are stored. OpenStreetMap cards carry the ODbL `attribution`. It opens by its `uri` and its `id` ([Catalogue cards](#catalogue-cards));
 - each thing is one row:
   - a card whose `uri` a listed resource has is listed once, as that resource; a card whose
     resource the search leaves out (not referenced any more, or not yet read) is listed as the
@@ -1607,8 +1615,9 @@ in the daemon's memory only, and nothing per viewer is stored.
 Responses carry `Cache-Control: public, max-age=30` and an `ETag`. The `ETag` covers the
 parameters, the resolved time window (and, for `sort=trending` and `related`, the minute of the
 request), the ingestion cursors and epochs, a write revision (which the hint passes move too),
-and the reach and boost sets' hashes and truncation. `If-None-Match` gets 304 when nothing
-changed.
+the reach and boost sets' hashes and truncation, and the catalogues and image sources that are
+on. `If-None-Match` gets 304 when nothing changed. A page whose catalogue images could not be read
+carries `Cache-Control: no-store` and no `ETag`.
 
 ### Events and jobs in search
 

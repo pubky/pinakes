@@ -277,6 +277,8 @@ resolver limits apply to pubky and to each card route.
 | `search_prefix_filtered_from` | `20000` | 0–1000000000 | The scored resources (Postgres' row estimate of `resource_score`, from its statistics, read at most once a minute; a failed read keeps the last one) from which a filtered page reads prefixes too, and a page of a prefix's or the text index's resources reads them one by one (their references and occurrences by resource). Below it a filtered page reads every match and those pages read their resources' rows as one set, which costs less in a catalogue this small. 0: always. |
 | `search_prefix_late` | `1000` | 0–100000 | The scores updated after a page's instant (a later page of a walk) its prefix takes in; with more, the page reads every match. |
 | `search_prefix_ties` | `11000` | `search_prefix_rows`–1000000 | The most resources a prefix takes in, its last one's ties included; with more, the page reads every match. |
+| `catalogue_image_reads` | `4` | 1–32 | Identifiers of opened catalogue cards asked about at once ([images](#images-of-catalogue-cards)). With none free nothing more is asked: the next read of the card does. |
+| `catalogue_image_wait_ms` | `1500` | 0–5000 | How long the read that opens a catalogue card waits for the first answers about it, its image and its links; the rest is read in the background, and a later read of the card shows it. |
 | `api_cache_capacity` | `10000` | 100–100000 | Entries the rate limiter's table holds when an API request adds a client address. Past it the oldest entry is forgotten with its used budget, so keep it above the clients, preview clients and previewed links seen in a minute. Also the client addresses the dump download limiter remembers per hour. |
 | `preview_cache_capacity` | `10000` | 100–100000 | The same table's size when a preview adds its client address and link. Keep it equal to `api_cache_capacity`. |
 | `preview_requests_per_minute` | `30` | 1 or more | Preview requests per minute per client. |
@@ -1916,8 +1918,8 @@ Set `[catalogues.<name>] enabled = false`, or `[catalogues] enabled = false` for
   every link, each label removal with a change line ([shared links](#shared-links-a-catalogue-holds)).
   Later starts find nothing left to do. A link a later check finds built from a catalogue that is
   off, or that was dropped, is given back the same way, its read spread over the next day.
-- reads nothing for its cards: no Wikipedia summary is asked for a card built from it. With every
-  catalogue off, the daemon's joins task gives the links back, then checks the queue every ten
+- reads nothing for its cards: no Wikipedia summary is asked for a card built from it, and no image
+  for any of its cards. With every catalogue off, the daemon's joins task gives the links back, then checks the queue every ten
   minutes (it finds nothing there), and the extras task reads nothing.
 
 ### Shared links a catalogue holds
@@ -2004,6 +2006,45 @@ catalogue off nothing is looked up.
 To see the queues: `SELECT count(*), count(*) FILTER (WHERE due_at<=now()) AS due, min(due_at),
 max(attempts) FROM catalogue_join_due` (and the same over `catalogue_extras`, whose rows without a
 `due_at` are reads done).
+
+### Images of catalogue cards
+
+Most catalogues' cards name no image a card can show. A card of a catalogue that is on takes one
+when it is read, by its exact identifiers, and nothing of it is written on a resource:
+
+1. the image its catalogue gives (Open Food Facts, Podcast Index, Flathub), but no file of
+   Wikimedia's, which names no licence there;
+2. the image of another catalogue's card of the same thing: one that shares a key naming one card in
+   each catalogue. Not an Open Food Facts picture, whose licence asks for a credit the other card
+   would not carry, and nothing from an OpenStreetMap card;
+3. a stored answer (`catalogue_enrichment`) about one of its identifiers, in this order:
+
+| Card | Identifier | Asked |
+| --- | --- | --- |
+| Film, series | `imdb:tt…` | TMDB, while its source is on and has a key |
+| Book | `openlibrary:edition:…`, `isbn:…`, `openlibrary:work:…` | Open Library's cover |
+| Podcast | `podcast:apple:…` | Apple's lookup |
+| Album, recording | `mb:release-group:…` (a recording's release group), `mb:release:…` | The Cover Art Archive |
+| Any | `commons:<file>`: a Wikidata item's image (P18), a place's `wikimedia_commons` or `image` tag | Wikimedia Commons |
+| Any | `wikidata:Q…` | The item's image (P18) on Wikimedia Commons, and its pages |
+
+A Commons file is shown only when Commons says its licence is free, with its author and licence.
+An OpenStreetMap place takes the image and pages of its `wikidata` tag's item only when it is that
+item: the item names the place back, or it names no OpenStreetMap object, lies within a kilometre
+of it, and no other imported place has the tag. So a shop tagged with its chain, or a memorial
+tagged with a person, takes neither. A key that two cards of one catalogue hold is not asked about.
+
+The databases are asked when someone opens a card (`GET /v1/resources/by-uri`,
+`GET /v1/resources/{id}`, `POST /v1/resolve`): each identifier once at a time, in the background,
+through the same paced egress as every request, `limits.catalogue_image_reads` identifiers at once.
+The first read of a card waits up to `limits.catalogue_image_wait_ms` for the answers. A search or a
+lookup asks nothing: it shows what is stored. An answer with an image is kept 30 days, one without 7;
+then opening a card asks again (after an hour for an item whose image Commons did not answer
+about). A database that did not answer is asked again after a minute,
+doubling to a day, and what it said before stays. A TMDB poster shows for 60 days after the read
+that gave it, and only while TMDB is on. The hourly maintenance deletes those past their time and the
+answers without an image a month after they were due. With every catalogue off, nothing is read or
+asked.
 
 ### Status and drop
 

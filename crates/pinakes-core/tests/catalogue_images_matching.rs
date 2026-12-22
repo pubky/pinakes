@@ -1,0 +1,921 @@
+//! Images and links of imported catalogues' cards (`catalogue::enrichment`): what the importers
+//! keep for them, matching between catalogues, the open databases asked when a card is opened,
+//! and what never happens: an unlicensed Commons file shown, an OpenStreetMap value outside its
+//! own card, another service asked by a search.
+use pinakes_core::{
+    api::{self, AppState},
+    catalogue::{enrichment, openalex, osm, store, wikidata, Card, Catalogue},
+    config::Config,
+    model::Point,
+    resolver::egress::{Egress, Fetched, Transport},
+    search_index::SearchIndex,
+};
+use serde_json::{json, Value};
+use sqlx::PgPool;
+use std::{
+    collections::{BTreeMap, HashMap},
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+mod common;
+use common::PublicDns;
+
+const THUMB: &str = "https://upload.wikimedia.org/wikipedia/commons/thumb/a/a1/";
+const GROUP: &str = "22222222-2222-4222-8222-222222222222";
+const RELEASE: &str = "11111111-1111-4111-8111-111111111111";
+
+/// The open databases: Commons (every file is free but `NonFree.jpg`), Wikidata's `items`, Open
+/// Library, the Cover Art Archive, Apple's lookup and TMDB. Records each request.
+#[derive(Default)]
+struct Net {
+    items: BTreeMap<&'static str, Value>,
+    /// Every answer is a 503.
+    down: Mutex<bool>,
+    slow: Option<Duration>,
+    seen: Mutex<Vec<String>>,
+}
+impl Net {
+    fn seen(&self) -> Vec<String> {
+        self.seen.lock().unwrap().clone()
+    }
+    fn to(&self, host: &str) -> usize {
+        self.seen().iter().filter(|u| u.contains(host)).count()
+    }
+    fn answer(&self, url: &url::Url) -> (u16, Value) {
+        let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
+        match (url.host_str().unwrap(), url.path()) {
+            ("commons.wikimedia.org", "/w/api.php") => {
+                let title = &query["titles"];
+                let file = title.trim_start_matches("File:").replace(' ', "_");
+                let text = |v: &str| json!({"value": v, "source": "commons-desc-page"});
+                let meta = if file == "NonFree.jpg" {
+                    json!({"NonFree": text("true"), "LicenseShortName": text("Fair use")})
+                } else {
+                    json!({
+                        "Artist": text("Photog"),
+                        "LicenseShortName": text("CC BY-SA 4.0"),
+                        "LicenseUrl": text("https://creativecommons.org/licenses/by-sa/4.0"),
+                    })
+                };
+                (
+                    200,
+                    json!({"query": {"pages": [{"ns": 6, "title": title, "imageinfo": [{
+                        "url": format!("https://upload.wikimedia.org/wikipedia/commons/a/a1/{file}"),
+                        "thumburl": format!("{THUMB}{file}/500px-{file}"),
+                        "mime": "image/jpeg",
+                        "descriptionurl": format!("https://commons.wikimedia.org/wiki/File:{file}"),
+                        "extmetadata": meta,
+                    }]}]}}),
+                )
+            }
+            ("www.wikidata.org", "/w/api.php") => {
+                let id = query["ids"].as_str();
+                let item = self.items.get(id).cloned();
+                (
+                    200,
+                    json!({"entities": {id: item.unwrap_or(json!({"id": id, "missing": ""}))}}),
+                )
+            }
+            ("openlibrary.org", "/isbn/9780140328721.json") => (
+                200,
+                json!({
+                    "key": "/books/OL7353617M", "title": "Fantastic Mr. Fox",
+                    "isbn_13": ["9780140328721"], "covers": [-1, 15152634],
+                    "works": [{"key": "/works/OL45804W"}],
+                }),
+            ),
+            ("itunes.apple.com", "/lookup") => (
+                200,
+                json!({"resultCount": 1, "results": [{
+                    "kind": "podcast", "collectionId": 77,
+                    "artworkUrl600": "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg",
+                    "collectionViewUrl": "https://podcasts.apple.com/us/podcast/a-show/id77",
+                }]}),
+            ),
+            ("api.themoviedb.org", "/3/find/tt0133093") => (
+                200,
+                serde_json::from_slice(
+                    &std::fs::read(format!(
+                        "{}/tests/fixtures/media/tmdb/find-tt0133093.json",
+                        env!("CARGO_MANIFEST_DIR")
+                    ))
+                    .unwrap(),
+                )
+                .unwrap(),
+            ),
+            _ => (404, json!({})),
+        }
+    }
+}
+#[async_trait::async_trait]
+impl Transport for Net {
+    async fn get(&self, url: &url::Url, _: &[SocketAddr]) -> anyhow::Result<Fetched> {
+        self.seen.lock().unwrap().push(url.to_string());
+        if let Some(wait) = self.slow {
+            tokio::time::sleep(wait).await;
+        }
+        if *self.down.lock().unwrap() {
+            return Ok(common::fetched(
+                url.clone(),
+                503,
+                "text/plain".into(),
+                vec![],
+            ));
+        }
+        if url.path() == format!("/release-group/{GROUP}/front-500") {
+            let mut cover = common::fetched(url.clone(), 307, "text/plain".into(), vec![]);
+            cover.location = Some(format!(
+                "https://archive.org/download/mbid-{RELEASE}/mbid-{RELEASE}-123_thumb500.jpg"
+            ));
+            return Ok(cover);
+        }
+        let (status, body) = self.answer(url);
+        Ok(common::fetched(
+            url.clone(),
+            status,
+            "application/json".into(),
+            body.to_string().into_bytes(),
+        ))
+    }
+}
+
+fn claim(value: Value) -> Value {
+    json!([{"rank": "normal", "mainsnak": {
+        "snaktype": "value", "datatype": "external-id", "datavalue": {"value": value},
+    }}])
+}
+/// An item with these claims and an English article.
+fn item(id: &str, claims: &[(&str, &str)], article: &str) -> Value {
+    let claims: BTreeMap<&str, Value> = claims.iter().map(|(p, v)| (*p, claim(json!(v)))).collect();
+    let page = format!(
+        "https://en.wikipedia.org/wiki/{}",
+        article.replace(' ', "_")
+    );
+    json!({
+        "type": "item", "id": id, "claims": claims,
+        "sitelinks": {"enwiki": {"site": "enwiki", "title": article, "url": page}},
+    })
+}
+/// `item` at a coordinate.
+fn at(mut item: Value, latitude: f64, longitude: f64) -> Value {
+    let globe = "http://www.wikidata.org/entity/Q2";
+    let value = json!({"latitude": latitude, "longitude": longitude, "globe": globe});
+    item["claims"]["P625"] = claim(value);
+    item
+}
+fn plain(source_id: &str, uri: &str, kind: &str, keys: &[&str]) -> Card {
+    Card {
+        source_id: source_id.into(),
+        uri: uri.into(),
+        r#type: kind.into(),
+        name: "Sample thing".into(),
+        keys: keys.iter().map(|k| (*k).to_owned()).collect(),
+        ..Card::default()
+    }
+}
+fn with(mut card: Card, details: Value) -> Card {
+    card.details = details.as_object().unwrap().clone();
+    card
+}
+/// A place as the extract's importer makes it.
+fn place(way: i64, more: &[(&'static str, &'static str)]) -> Card {
+    let mut tags = vec![("name", "Eiffel Tower"), ("tourism", "attraction")];
+    tags.extend(more);
+    let tags = osm::place::tags(tags);
+    let kept = osm::place::kept(&tags).unwrap();
+    let point = Some(Point {
+        lat: 48.8584,
+        lon: 2.2945,
+    });
+    osm::place::card(
+        "way",
+        way,
+        &tags,
+        &kept,
+        osm::place::Geometry { point, bbox: None },
+    )
+}
+fn way(id: i64) -> String {
+    format!("https://www.openstreetmap.org/way/{id}")
+}
+async fn import(pool: &PgPool, catalogue: Catalogue, cards: &[Card]) {
+    store::upsert(pool, catalogue, 1, cards, None)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE catalogue_state SET generation=1,last_import_at=now() WHERE catalogue=$1")
+        .bind(catalogue.name())
+        .execute(pool)
+        .await
+        .unwrap();
+}
+/// The API as the daemon runs it, its image reads through `net`.
+async fn app(pool: &PgPool, config: Config, net: &Arc<Net>) -> axum::Router {
+    let egress = Egress::with_backends(
+        common::unpaced_egress_config(),
+        Arc::new(PublicDns),
+        net.clone(),
+    );
+    let mut state = AppState::new(pool.clone(), config.clone()).unwrap();
+    state.images = Some(enrichment::Reader::new(egress, &config));
+    let index = SearchIndex::in_memory();
+    index.set_catalogues(&config.catalogues.enabled_names());
+    index.sync(pool).await.unwrap();
+    state.search_index = index;
+    api::router(state)
+}
+/// A wait long enough for every answer of `Net`.
+fn patient() -> Config {
+    let mut config = Config::default();
+    config.api.catalogue_image_wait_ms = 5000;
+    config
+}
+async fn get(app: &axum::Router, path: &str) -> Value {
+    let (status, body) = common::get_from(app, "127.0.0.2:1234", path).await;
+    assert_eq!(status, 200, "{path}: {body}");
+    body
+}
+async fn open(app: &axum::Router, uri: &str) -> Value {
+    let uri: String = url::form_urlencoded::byte_serialize(uri.as_bytes()).collect();
+    get(app, &format!("/v1/resources/by-uri?uri={uri}")).await
+}
+fn links(card: &Value) -> Vec<&str> {
+    let rows = card["also_on"].as_array().unwrap();
+    rows.iter().map(|l| l["uri"].as_str().unwrap()).collect()
+}
+async fn count(pool: &PgPool, sql: &str) -> i64 {
+    sqlx::query_scalar(&format!("SELECT count(*) FROM {sql}"))
+        .fetch_one(pool)
+        .await
+        .unwrap()
+}
+/// Makes the resource one built from the catalogue card of its link.
+async fn built_from_card(pool: &PgPool, id: &str) {
+    sqlx::query("UPDATE resource r SET catalogue_card=c.id,doc=(r.doc-'image')||jsonb_build_object('catalogue',jsonb_build_object('catalogue',c.catalogue,'source_id',c.source_id,'hash','')) FROM catalogue_card c WHERE c.uri=r.uri AND r.id=$1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
+async fn due_now(pool: &PgPool) {
+    sqlx::query("UPDATE catalogue_enrichment SET retry_at=now()-interval '1 second'")
+        .execute(pool)
+        .await
+        .unwrap();
+}
+
+#[test]
+fn importers_keep_what_images_and_matching_need() {
+    let entity = json!({
+        "type": "item", "id": "Q12345",
+        "labels": {"en": {"language": "en", "value": "Test Book"}},
+        "claims": {
+            "P31": claim(json!({"id": "Q7725634"})),
+            "P18": claim(json!("test book cover.jpg")),
+            "P212": claim(json!("978-0-14-032872-1")),
+            "P10283": claim(json!("W2100837269")),
+            "P648": claim(json!("OL45804W")),
+        },
+        "sitelinks": {"enwiki": {"site": "enwiki", "title": "Test Book"}},
+    })
+    .to_string();
+    let labels = HashMap::from([(7725634u32, Some(Box::from("Book")))]);
+    let card = wikidata::entity::parse_entity(serde_json::from_str(&entity).unwrap(), &labels)
+        .card
+        .unwrap();
+    assert_eq!(card.details["image_file"], "Test_book_cover.jpg");
+    for key in [
+        "openalex:W2100837269",
+        "openlibrary:work:OL45804W",
+        "isbn:9780140328721",
+    ] {
+        assert!(
+            card.keys.contains(&key.to_owned()),
+            "{key}: {:?}",
+            card.keys
+        );
+    }
+
+    let work = json!({
+        "id": "https://openalex.org/W2100837269", "doi": "https://doi.org/10.1000/test",
+        "display_name": "Sample Study", "type": "article", "cited_by_count": 100,
+        "ids": {"wikidata": "https://www.wikidata.org/entity/Q12345"},
+    })
+    .to_string();
+    let openalex::Read::Card(card) = openalex::work(work.as_bytes(), 10) else {
+        panic!("no card");
+    };
+    // OpenAlex is no hub: another service's ID it names is data, not a key.
+    assert_eq!(card.ids["wikidata"], ["Q12345"]);
+    assert!(!card.keys.iter().any(|k| k.starts_with("wikidata:")));
+
+    // A place's own picture: a Commons file, by its name or its page; no category, no other site.
+    let file = |key, value| place(1, &[(key, value)]).details.get("image_file").cloned();
+    let page = "https://commons.wikimedia.org/wiki/File:Tour%20Eiffel.jpg?uselang=fr";
+    for (key, value) in [
+        ("wikimedia_commons", "File:Tour Eiffel.jpg"),
+        ("image", page),
+    ] {
+        assert_eq!(file(key, value), Some(json!("Tour_Eiffel.jpg")), "{value}");
+    }
+    assert_eq!(file("wikimedia_commons", "Category:Eiffel Tower"), None);
+    assert_eq!(file("image", "https://example.org/tower.jpg"), None);
+}
+
+/// A place shows its Commons picture with its credit, its article and its item's pages; a search
+/// shows the same picture and asks nobody; and nothing of OpenStreetMap leaves its own card.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_place_takes_its_picture_and_nothing_of_it_is_stored_elsewhere(pool: PgPool) {
+    import(
+        &pool,
+        Catalogue::Osm,
+        &[place(
+            5013364,
+            &[
+                ("wikidata", "Q243"),
+                ("wikimedia_commons", "File:Tower.jpg"),
+            ],
+        )],
+    )
+    .await;
+    let net = Arc::new(Net {
+        items: BTreeMap::from([(
+            "Q243",
+            item(
+                "Q243",
+                &[("P18", "Item.jpg"), ("P10689", "5013364")],
+                "Eiffel Tower",
+            ),
+        )]),
+        ..Default::default()
+    });
+    let app = app(&pool, patient(), &net).await;
+    let card = open(&app, &way(5013364)).await;
+    assert_eq!(card["image"], format!("{THUMB}Tower.jpg/500px-Tower.jpg"));
+    assert_eq!(card["credits"][0]["field"], "image", "{card}");
+    assert_eq!(card["credits"][0]["provider"], "wikimedia_commons");
+    assert_eq!(card["credits"][0]["license"], "CC-BY-SA-4.0");
+    let article = "https://en.wikipedia.org/wiki/Eiffel_Tower";
+    assert_eq!(
+        links(&card).iter().filter(|u| **u == article).count(),
+        1,
+        "{card}"
+    );
+    for table in [
+        "resource",
+        "resource_key",
+        "also_on_dirty",
+        "catalogue_enrichment WHERE key LIKE 'osm:%'",
+    ] {
+        assert_eq!(count(&pool, table).await, 0, "{table}");
+    }
+
+    let asked = net.seen().len();
+    let found = get(&app, "/v1/search?q=Eiffel").await;
+    assert_eq!(found["items"][0]["image"], card["image"], "{found}");
+    assert_eq!(found["items"][0]["credits"][0], card["credits"][0]);
+    // Opened again: the answers are stored.
+    assert_eq!(open(&app, &way(5013364)).await["image"], card["image"]);
+    assert_eq!(net.seen().len(), asked, "{:?}", net.seen());
+}
+
+/// A tag alone doesn't make a place its item: the item must name it back, or name no object, lie
+/// where the place is and be tagged on no other imported place.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_place_takes_only_its_own_item(pool: PgPool) {
+    let tagged = |way, qid| place(way, &[("wikidata", qid)]);
+    import(
+        &pool,
+        Catalogue::Osm,
+        &[
+            tagged(1, "Q1"),
+            tagged(2, "Q2"),
+            tagged(3, "Q3"),
+            tagged(4, "Q3"),
+            tagged(5, "Q5"),
+            tagged(6, "Q6"),
+            tagged(7, "Q7"),
+            tagged(8, "Q8"),
+        ],
+    )
+    .await;
+    let image = |file| [("P18", file)];
+    let net = Arc::new(Net {
+        items: BTreeMap::from([
+            ("Q1", at(item("Q1", &image("1.jpg"), "One"), 48.8585, 2.295)),
+            // Names another object.
+            (
+                "Q2",
+                at(
+                    item("Q2", &[("P18", "2.jpg"), ("P10689", "99")], "Two"),
+                    48.8585,
+                    2.295,
+                ),
+            ),
+            // On two of the places.
+            (
+                "Q3",
+                at(item("Q3", &image("3.jpg"), "Three"), 48.8585, 2.295),
+            ),
+            // Names it back.
+            (
+                "Q5",
+                item("Q5", &[("P18", "5.jpg"), ("P10689", "5")], "Five"),
+            ),
+            // A chain, or a person: it lies nowhere.
+            ("Q6", item("Q6", &image("6.jpg"), "Six")),
+            // Elsewhere.
+            ("Q7", at(item("Q7", &image("7.jpg"), "Seven"), 48.9, 2.295)),
+        ]),
+        ..Default::default()
+    });
+    // An imported item that names two other ways: it has no `osm:` key, and is not way 8's.
+    let mut two = with(
+        plain(
+            "Q8",
+            "https://en.wikipedia.org/wiki/Eight",
+            "Place",
+            &["wikidata:Q8"],
+        ),
+        json!({"image_file": "8.jpg"}),
+    );
+    two.ids = serde_json::from_value(json!({"P10689": ["98", "99"]})).unwrap();
+    two.point = Some(Point {
+        lat: 48.8584,
+        lon: 2.2945,
+    });
+    import(&pool, Catalogue::Wikidata, &[two]).await;
+    let app = app(&pool, patient(), &net).await;
+    for (id, own) in [
+        (1, true),
+        (2, false),
+        (3, false),
+        (4, false),
+        (5, true),
+        (6, false),
+        (7, false),
+        (8, false),
+    ] {
+        let card = open(&app, &way(id)).await;
+        let image = own.then(|| format!("{THUMB}{id}.jpg/500px-{id}.jpg"));
+        assert_eq!(card["image"].as_str(), image.as_deref(), "way {id}");
+        assert_eq!(!links(&card).is_empty(), own, "way {id}: {card}");
+    }
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_file_that_is_not_free_is_never_shown_and_not_asked_about_again(pool: PgPool) {
+    let uri = "https://en.wikipedia.org/wiki/Sample";
+    let card = with(
+        plain("Q9", uri, "Thing", &["wikidata:Q9"]),
+        json!({"image_file": "NonFree.jpg"}),
+    );
+    import(&pool, Catalogue::Wikidata, &[card]).await;
+    let net = Arc::new(Net {
+        items: BTreeMap::from([("Q9", item("Q9", &[("P18", "NonFree.jpg")], "Sample"))]),
+        ..Default::default()
+    });
+    let app = app(&pool, patient(), &net).await;
+    assert!(open(&app, uri).await["image"].is_null());
+    let missing = "catalogue_enrichment WHERE key='commons:NonFree.jpg' AND image IS NULL AND retry_at>now()+interval '6 days'";
+    assert_eq!(count(&pool, missing).await, 1);
+    let asked = net.seen().len();
+    assert!(open(&app, uri).await["image"].is_null());
+    assert_eq!(net.seen().len(), asked);
+}
+
+/// Cards of several catalogues that share an exact key lend each other their image and list each
+/// other; a key two cards of one catalogue hold joins nothing.
+#[sqlx::test(migrations = "../../migrations")]
+async fn catalogues_match_by_a_key_that_names_one_card_in_each(pool: PgPool) {
+    let feed = "https://feeds.example.org/daily";
+    let article = "https://en.wikipedia.org/wiki/The_Daily";
+    let image = "https://cdn.example.org/daily.jpg";
+    let podcast = |id: &str, uri: &str, key: &str| {
+        with(
+            plain(id, uri, "PodcastSeries", &[key]),
+            json!({"card": {"image": image}}),
+        )
+    };
+    import(
+        &pool,
+        Catalogue::Podcastindex,
+        &[
+            podcast("1", feed, "podcast:apple:5"),
+            podcast("2", "https://feeds.example.org/a", "podcast:apple:6"),
+            podcast("3", "https://feeds.example.org/b", "podcast:apple:6"),
+        ],
+    )
+    .await;
+    let drink = "https://en.wikipedia.org/wiki/Drink";
+    import(
+        &pool,
+        Catalogue::Wikidata,
+        &[
+            plain("Q5", article, "PodcastSeries", &["podcast:apple:5"]),
+            plain(
+                "Q6",
+                "https://en.wikipedia.org/wiki/Two",
+                "PodcastSeries",
+                &["podcast:apple:6"],
+            ),
+            plain("Q7", drink, "Product", &["gtin:03017620422003"]),
+        ],
+    )
+    .await;
+    // Its picture's licence asks for a credit another card would not carry.
+    import(
+        &pool,
+        Catalogue::Openfoodfacts,
+        &[with(
+            plain(
+                "3017620422003",
+                "https://world.openfoodfacts.org/product/3017620422003",
+                "Product",
+                &["gtin:03017620422003"],
+            ),
+            json!({"card": {"image": "https://images.openfoodfacts.org/images/1.jpg"}}),
+        )],
+    )
+    .await;
+    let mut config = Config::default();
+    config.api.catalogue_image_wait_ms = 0;
+    let net = Arc::new(Net::default());
+    let app = app(&pool, config, &net).await;
+
+    let card = open(&app, article).await;
+    assert_eq!(card["image"], image, "{card}");
+    assert!(links(&card).contains(&feed), "{card}");
+    assert_eq!(net.seen(), Vec::<String>::new(), "an image was there");
+    assert!(links(&open(&app, feed).await).contains(&article));
+
+    let two = open(&app, "https://en.wikipedia.org/wiki/Two").await;
+    assert!(
+        two["image"].is_null() && links(&two).is_empty(),
+        "two feeds hold the key: {two}"
+    );
+
+    // An image that is a Wikimedia file names no licence: neither card shows it.
+    sqlx::query("UPDATE catalogue_card SET details='{\"card\":{\"image\":\"https://upload.wikimedia.org/wikipedia/commons/a/ab/X.jpg\"}}' WHERE uri=$1")
+        .bind(feed)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(open(&app, article).await["image"].is_null());
+
+    // Once someone shared the feed, its entry is that link's, with its tags.
+    let shared = common::save_card(&pool, feed, "PodcastSeries").await;
+    let card = open(&app, article).await;
+    let row = &card["also_on"][0];
+    assert_eq!((&row["id"], &row["uri"]), (&json!(shared), &json!(feed)));
+
+    let drink = open(&app, drink).await;
+    assert!(drink["image"].is_null(), "{drink}");
+    assert_eq!(
+        links(&drink),
+        ["https://world.openfoodfacts.org/product/3017620422003"]
+    );
+}
+
+/// A key two cards of a catalogue hold names neither: nobody is asked about it.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_key_two_cards_hold_is_not_asked_about(pool: PgPool) {
+    let show = |id: &str, uri: &str, key: &str| plain(id, uri, "PodcastSeries", &[key]);
+    import(
+        &pool,
+        Catalogue::Podcastindex,
+        &[
+            show("1", "https://feeds.example.org/a", "podcast:apple:77"),
+            show("2", "https://feeds.example.org/b", "podcast:apple:77"),
+        ],
+    )
+    .await;
+    let net = Arc::new(Net::default());
+    let app = app(&pool, patient(), &net).await;
+    let card = open(&app, "https://feeds.example.org/a").await;
+    assert!(card["image"].is_null(), "{card}");
+    assert_eq!(net.seen(), Vec::<String>::new());
+}
+
+/// A film's poster shows while TMDB is on and its value is young; a search's ETag knows both.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_poster_ends_with_its_time_and_its_source(pool: PgPool) {
+    let uri = "https://en.wikipedia.org/wiki/The_Matrix";
+    import(
+        &pool,
+        Catalogue::Wikidata,
+        &[plain("Q2", uri, "Movie", &["imdb:tt0133093"])],
+    )
+    .await;
+    let mut on = patient();
+    on.sections.set(
+        "tmdb",
+        json!({"api_key": "0123456789abcdef0123456789abcdef"}),
+    );
+    let net = Arc::new(Net::default());
+    let with_tmdb = app(&pool, on, &net).await;
+    assert!(open(&with_tmdb, uri).await["image"].is_string());
+    let search = "/v1/search?q=Sample";
+    let etag = |app: axum::Router| async move {
+        use tower::ServiceExt;
+        let mut request = axum::http::Request::get(search)
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let peer: SocketAddr = "127.0.0.2:1234".parse().unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        let response = app.oneshot(request).await.unwrap();
+        response.headers()["etag"].to_str().unwrap().to_owned()
+    };
+    let first = etag(with_tmdb.clone()).await;
+    assert_eq!(etag(with_tmdb.clone()).await, first);
+    assert!(get(&with_tmdb, search).await["items"][0]["image"].is_string());
+
+    let without = app(&pool, patient(), &net).await;
+    assert!(get(&without, search).await["items"][0]["image"].is_null());
+    assert_ne!(etag(without).await, first, "switched off");
+
+    // TMDB no longer answers, and the value is past its time: hidden, then deleted.
+    *net.down.lock().unwrap() = true;
+    let young = "catalogue_enrichment WHERE expires_at BETWEEN now()+interval '59 days' AND now()+interval '60 days'";
+    assert_eq!(count(&pool, young).await, 1);
+    sqlx::query("UPDATE catalogue_enrichment SET expires_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(get(&with_tmdb, search).await["items"][0]["image"].is_null());
+    // The same poster read again counts as a change: it was hidden.
+    let hidden = etag(with_tmdb.clone()).await;
+    sqlx::query("UPDATE catalogue_enrichment SET expires_at=now()+interval '60 days'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_ne!(etag(with_tmdb.clone()).await, hidden);
+    sqlx::query("UPDATE catalogue_enrichment SET expires_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let before = etag(with_tmdb.clone()).await;
+    assert_eq!(enrichment::prune(&pool).await.unwrap(), 1);
+    assert_ne!(etag(with_tmdb).await, before, "deleted");
+}
+
+/// Each kind's own database, for a card nobody shared and for one that is stored; the stored
+/// resource itself stays as it was.
+#[sqlx::test(migrations = "../../migrations")]
+async fn books_albums_recordings_podcasts_and_films_ask_their_own_database(pool: PgPool) {
+    let album = format!("https://musicbrainz.org/release-group/{GROUP}");
+    let recording = "https://musicbrainz.org/recording/33333333-3333-4333-8333-333333333333";
+    let book = "https://en.wikipedia.org/wiki/Fantastic_Mr_Fox";
+    let film = "https://en.wikipedia.org/wiki/The_Matrix";
+    let show = "https://en.wikipedia.org/wiki/A_Show";
+    import(
+        &pool,
+        Catalogue::Musicbrainz,
+        &[
+            plain(
+                &format!("release-group/{GROUP}"),
+                &album,
+                "MusicAlbum",
+                &[&format!("mb:release-group:{GROUP}")],
+            ),
+            with(
+                plain(
+                    "recording/33333333-3333-4333-8333-333333333333",
+                    recording,
+                    "MusicRecording",
+                    &["mb:recording:33333333-3333-4333-8333-333333333333"],
+                ),
+                json!({"release_group": GROUP}),
+            ),
+        ],
+    )
+    .await;
+    import(
+        &pool,
+        Catalogue::Wikidata,
+        &[
+            plain("Q1", book, "Book", &["isbn:9780140328721"]),
+            plain("Q2", film, "Movie", &["imdb:tt0133093"]),
+            plain("Q3", show, "PodcastSeries", &["podcast:apple:77"]),
+        ],
+    )
+    .await;
+    let mut config = patient();
+    config.sections.set(
+        "tmdb",
+        json!({"api_key": "0123456789abcdef0123456789abcdef"}),
+    );
+    let net = Arc::new(Net::default());
+    let app = app(&pool, config, &net).await;
+
+    let cover = format!("https://coverartarchive.org/release/{RELEASE}/front-500");
+    for uri in [album.as_str(), recording] {
+        let card = open(&app, uri).await;
+        assert_eq!(card["image"], cover, "{card}");
+        assert_eq!(card["credits"][0]["provider"], "cover_art_archive");
+    }
+    assert_eq!(
+        net.to("coverartarchive.org"),
+        1,
+        "one answer for the release group"
+    );
+    assert_eq!(
+        open(&app, book).await["image"],
+        "https://covers.openlibrary.org/b/id/15152634-L.jpg"
+    );
+    assert_eq!(
+        open(&app, show).await["image"],
+        "https://is1-ssl.mzstatic.com/image/thumb/600x600bb.jpg"
+    );
+    let card = open(&app, film).await;
+    assert!(
+        card["image"]
+            .as_str()
+            .is_some_and(|u| u.starts_with("https://image.tmdb.org/")),
+        "{card}"
+    );
+    assert!(card["credits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["field"] == "image" && c["provider"] == "tmdb"));
+
+    // Shared: its resource is built from the card, and shows the same cover without holding it.
+    let id = common::save_card(&pool, book, "Book").await;
+    built_from_card(&pool, &id).await;
+    let before: Value = sqlx::query_scalar("SELECT doc FROM resource WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let card = get(&app, &format!("/v1/resources/{id}")).await;
+    assert_eq!(
+        card["image"], "https://covers.openlibrary.org/b/id/15152634-L.jpg",
+        "{card}"
+    );
+    let after: Value = sqlx::query_scalar("SELECT doc FROM resource WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(before, after);
+}
+
+/// A database that is down is asked again later, after longer waits, and what it said before is
+/// still shown.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_failed_read_keeps_the_answer_before_it(pool: PgPool) {
+    let uri = "https://en.wikipedia.org/wiki/Fantastic_Mr_Fox";
+    import(
+        &pool,
+        Catalogue::Wikidata,
+        &[plain("Q1", uri, "Book", &["isbn:9780140328721"])],
+    )
+    .await;
+    let net = Arc::new(Net::default());
+    let served = app(&pool, patient(), &net).await;
+    *net.down.lock().unwrap() = true;
+    assert!(open(&served, uri).await["image"].is_null());
+    let failed = |n| format!("catalogue_enrichment WHERE failures={n} AND retry_at>now()");
+    assert_eq!(count(&pool, &failed(1)).await, 1);
+    let asked = net.seen().len();
+    open(&served, uri).await;
+    assert_eq!(net.seen().len(), asked, "not before its wait is over");
+
+    // A new egress: the old one leaves the busy host alone for its retry-after.
+    let served = app(&pool, patient(), &net).await;
+    *net.down.lock().unwrap() = false;
+    due_now(&pool).await;
+    // A known answer that is due is asked again in the background: this read or a later one.
+    let image = "https://covers.openlibrary.org/b/id/15152634-L.jpg";
+    for _ in 0..100 {
+        if open(&served, uri).await["image"] == image {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(open(&served, uri).await["image"], image);
+    // Another, without the answers the last one keeps for a while.
+    let served = app(&pool, patient(), &net).await;
+    *net.down.lock().unwrap() = true;
+    due_now(&pool).await;
+    open(&served, uri).await;
+    for _ in 0..100 {
+        if count(&pool, &failed(1)).await == 1 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(count(&pool, &failed(1)).await, 1);
+    assert_eq!(open(&served, uri).await["image"], image);
+
+    // An image without a limit stays; an answer without one goes a month after it was due.
+    sqlx::query("INSERT INTO catalogue_enrichment(key,retry_at,expires_at) VALUES('isbn:9780000000002',now(),now()),('isbn:9780000000019',now(),now()+interval '1 day')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(enrichment::prune(&pool).await.unwrap(), 1);
+    assert_eq!(
+        count(&pool, "catalogue_enrichment WHERE expires_at IS NULL").await,
+        1
+    );
+}
+
+/// A slow database holds the read no longer than its wait, is asked once for two readers, and
+/// its answer shows on a later read.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_slow_answer_shows_on_a_later_read(pool: PgPool) {
+    let uri = "https://en.wikipedia.org/wiki/Fantastic_Mr_Fox";
+    import(
+        &pool,
+        Catalogue::Wikidata,
+        &[plain("Q1", uri, "Book", &["isbn:9780140328721"])],
+    )
+    .await;
+    let net = Arc::new(Net {
+        slow: Some(Duration::from_millis(1500)),
+        ..Default::default()
+    });
+    let mut config = Config::default();
+    config.api.catalogue_image_wait_ms = 50;
+    let app = app(&pool, config, &net).await;
+    let start = std::time::Instant::now();
+    let (one, two) = tokio::join!(open(&app, uri), open(&app, uri));
+    assert!(one["image"].is_null() && two["image"].is_null());
+    assert!(
+        start.elapsed() < Duration::from_millis(1400),
+        "{:?}",
+        start.elapsed()
+    );
+    let mut shown = false;
+    for _ in 0..100 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        shown = !open(&app, uri).await["image"].is_null();
+        if shown {
+            break;
+        }
+    }
+    assert!(shown);
+    assert_eq!(net.seen().len(), 1, "{:?}", net.seen());
+}
+
+/// When the stored answers can't be read, a search still answers, and nobody keeps that page.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_search_answers_without_images_when_they_cannot_be_read(pool: PgPool) {
+    use tower::ServiceExt;
+    let uri = "https://en.wikipedia.org/wiki/Fantastic_Mr_Fox";
+    import(
+        &pool,
+        Catalogue::Wikidata,
+        &[plain("Q1", uri, "Book", &["isbn:9780140328721"])],
+    )
+    .await;
+    let app = app(&pool, patient(), &Arc::new(Net::default())).await;
+    let page = || async {
+        let mut request = axum::http::Request::get("/v1/search?q=Sample")
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let peer: SocketAddr = "127.0.0.2:1234".parse().unwrap();
+        request
+            .extensions_mut()
+            .insert(axum::extract::ConnectInfo(peer));
+        app.clone().oneshot(request).await.unwrap()
+    };
+    assert!(page().await.headers().contains_key("etag"));
+    sqlx::query("ALTER TABLE catalogue_enrichment RENAME TO gone")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let answer = page().await;
+    assert_eq!(answer.status(), 200);
+    assert_eq!(answer.headers()["cache-control"], "no-store");
+    assert!(!answer.headers().contains_key("etag"));
+}
+
+/// With the catalogues off nothing is matched or asked, stored answers included.
+#[sqlx::test(migrations = "../../migrations")]
+async fn catalogues_off_change_nothing(pool: PgPool) {
+    let uri = "https://en.wikipedia.org/wiki/Fantastic_Mr_Fox";
+    import(
+        &pool,
+        Catalogue::Wikidata,
+        &[plain("Q1", uri, "Book", &["isbn:9780140328721"])],
+    )
+    .await;
+    let id = common::save_card(&pool, uri, "Book").await;
+    built_from_card(&pool, &id).await;
+    sqlx::query("INSERT INTO catalogue_enrichment(key,image,retry_at) VALUES('isbn:9780140328721','https://covers.openlibrary.org/b/id/1-L.jpg',now())")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut config = patient();
+    config.catalogues.enabled = false;
+    let net = Arc::new(Net::default());
+    let app = app(&pool, config, &net).await;
+    let card = open(&app, uri).await;
+    assert!(card["image"].is_null(), "{card}");
+    assert_eq!(net.seen(), Vec::<String>::new());
+}

@@ -78,6 +78,7 @@ lines read, the cards kept, the items without an article, Wikimedia's pages and 
 | `related_uris` | Its official websites (`P856`), at most 3, and its source code repository (below) |
 | `point` | Its coordinate on Earth (`P625`), the first at the best rank |
 | `fame` | The number of Wikipedia editions with an article, on a log scale: `ln(1 + editions) / ln(301)`, at most 1 |
+| `details` | `image_file`: the Wikimedia Commons file of its image (`P18`, the first at the best rank) ([images](../operations.md#images-of-catalogue-cards)) |
 | `ids` | Every identifier (datatype `external-id`) and link (datatype `url`, web links only: no `mailto:` email address) property with its best-rank values, by property ID (`P846`, `P214`, `P856`, …), and every sitelink's title by its site (`enwiki`, `commonswiki`, `specieswiki`, `enwikiquote`, …) |
 
 Only best-rank statements count: preferred ones if the property has any, else normal ones, never
@@ -128,6 +129,8 @@ groups.
 | `imdb:tt…` | `P345`, its one IMDb ID when that is a title's (a person's is a `url:` key instead). IMDb IDs of every kind count: a title's beside a person's, a company's or another kind's is a tie and gives neither; a value that is no IMDb ID is left out |
 | `isbn:` (ISBN-13) | `P212` or `P957`, when both name one book |
 | `doi:` | `P356`, in lower case |
+| `openalex:W…` | `P10283`, its work in OpenAlex |
+| `openlibrary:work:…`, `openlibrary:edition:…` | `P648`, a book's one work or edition on Open Library |
 | `url:<resource id>` | The item's Wikipedia articles (the 16 biggest editions first; a link to a smaller edition's article is fetched as any shared link is), and its pages on other services: Google Maps (`P3749`), Apple Maps, Tripadvisor, Yelp, app stores (App Store, Google Play, F-Droid, Flathub, Snap Store, Microsoft Store, Homebrew), game stores (Steam, GOG, Epic, itch.io, IGDB, MobyGames, PCGamingWiki, HowLongToBeat), for a film or series (by its type, or by an IMDb title or TMDB id whatever its class) IMDb, TMDB, Letterboxd, Trakt, Netflix and the others of the [`films`](films.md) table, for a book the [`books`](books.md) table, for a podcast the podcasts table (a book or podcast with an IMDb title or TMDB id gets both its own table and the films table), and for music its service pages at its level (Spotify, Apple Music, Deezer, Tidal, …). Each page also adds the keys it names by itself (an F-Droid page `android:<package>`) |
 
 A shared link that is one of these pages, or names one of these keys, gets the card. Official
