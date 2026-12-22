@@ -7360,7 +7360,7 @@ async fn full_info(state: &AppState) -> Result<Value, ApiError> {
 #[openapi(
     info(
         title = "Pinakes",
-        version = "0.2.0",
+        version = "0.3.0",
         description = "Pinakes ranks, Nexus hydrates. External resource metadata and search. Every operation carries examples named by their values, covering every kind of card and source; pick one in a dropdown and use Try it out.",
         license(name = "MIT")
     ),
