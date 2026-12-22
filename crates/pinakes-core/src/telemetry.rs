@@ -1055,13 +1055,13 @@ pub fn search_plain_busy_count(reason: &'static str) -> u64 {
     SEARCH_PLAIN_BUSY.with_label_values(&[reason]).get()
 }
 /// Batch lookups (`POST /v1/resources/lookup`, `/v1/changes/lookup`, `/v1/occurrences/lookup`)
-/// and pages of a feed's occurrences (`GET /v1/resources/{id}/occurrences`) answered 503 for want of a turn of `limits.search_plain_reads`, by why: `turn` (none free in
-/// time), `share` (its client ran half of them while others waited).
+/// and pages of a feed's occurrences (`GET /v1/resources/{id}/occurrences`) answered 503 for want
+/// of a turn of `limits.search_plain_reads`, by why: `turn` (none free in time), `share` (its client ran half of them while others waited).
 static LOOKUP_BUSY: std::sync::LazyLock<IntCounterVec> = std::sync::LazyLock::new(|| {
     IntCounterVec::new(
         Opts::new(
             "pinakes_lookup_busy_total",
-            "Batch lookups answered 503 for want of a plain-read turn, by why: turn (none of limits.search_plain_reads free in time), share (its client ran half of them while others waited)",
+            "Batch lookups and pages of a feed's occurrences answered 503 for want of a plain-read turn, by why: turn (none of limits.search_plain_reads free in time), share (its client ran half of them while others waited)",
         ),
         &["reason"],
     )

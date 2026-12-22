@@ -190,7 +190,8 @@ async fn a_lookup_costs_a_unit_for_each_started_50_entries(pool: PgPool) {
 }
 
 /// With every plain-read turn taken, each lookup, and a feed's occurrences, answers 503 with
-/// `Retry-After: 1` within `limits.search_heavy_wait_ms` and moves nothing up the queue; a freed turn serves them again.
+/// `Retry-After: 1` within `limits.search_heavy_wait_ms` and moves nothing up the queue; a freed
+/// turn serves them again.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_lookup_with_no_turn_answers_503(pool: PgPool) {
     let id = pinakes_core::store::ensure_resource(&pool, "https://lookup.example/0")

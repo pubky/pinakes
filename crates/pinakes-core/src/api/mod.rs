@@ -3244,8 +3244,9 @@ pub(crate) fn lookup_cost(entries: usize) -> usize {
 }
 /// A batch lookup's turn, or an occurrences page's, held while it reads: one of
 /// `limits.search_plain_reads`, the turns of the searches Postgres reads whole, so lookups and
-/// those searches together never hold the whole API pool; waited for at most `limits.search_heavy_wait_ms`, one client address taking at most
-/// half of them while others wait. With it, the units of [`lookup_cost`] past the one the budget
+/// those searches together never hold the whole API pool; waited for at most
+/// `limits.search_heavy_wait_ms`, one client address taking at most half of them while others
+/// wait. With it, the units of [`lookup_cost`] past the one the budget
 /// layer took are charged to `client`. No turn in time: 503 with `Retry-After: 1`, nothing more
 /// charged; over the budget: 429 (the answer boxed: a response is large for an `Err`).
 pub(crate) async fn lookup_turn(

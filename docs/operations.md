@@ -352,7 +352,8 @@ resolver limits apply to pubky and to each card route.
 Supported: PostgreSQL 16, 17 and 18 (all tested in CI: 16 on every change, 17 and 18 weekly and
 on schema changes) with PostGIS 3.4+ and `pg_trgm`. The daemon opens at most 20
 connections for its workers and background passes and at most 10 for the API, whose statements
-time out after five seconds.
+time out after five seconds. The instance lock, each running importer's lock and a
+[type count](#type-counts) hold one connection more each.
 
 ### Roles and extensions
 
@@ -1884,16 +1885,18 @@ background task counts one catalogue at a time, in one statement on a connection
 search uses the last finished counts, kept in memory. A catalogue is counted
 
 - when the daemon starts;
-- within a minute after an import or update that was under way at its last count ends;
+- at the next check (every minute, after the count under way) once an import or update that its last
+  count met has ended;
 - else, while its cards change, 15 minutes after its last count, or ten times as long as that count
   took when that is more.
 
 A count reads the catalogue's `(catalogue, type, fame, id)` index whole, or, while an import runs
 ahead of vacuum, the whole card table. Measured on a table of 5 million cards in the page cache,
-0.2 to 0.3 seconds a million cards; from disk it takes longer. It is stopped after 10 minutes. One
-that fails keeps the counts before it, logs a warning with the catalogue and the error's kind, and
-is tried again 15 minutes later (`pinakes_background_failures_total` with
-`loop="catalogue_counts"`). Until every enabled catalogue has finished counts, `facet=type` counts
+0.2 to 0.3 seconds a million cards; from disk it takes longer. Meanwhile vacuum keeps every row
+version the count's snapshot can see. It is stopped after 10 minutes. One that fails keeps the
+counts before it, logs a warning with the catalogue and the error's kind, and is tried again after
+the same pause (`pinakes_background_failures_total` with `loop="catalogue_counts"`; alert
+`CatalogueCountsFailing`). Until every enabled catalogue has finished counts, `facet=type` counts
 the cards a search lists.
 
 ### Turn a catalogue off
@@ -2301,7 +2304,7 @@ setup, the alert rules (`ops/alerts.yml`) and the Grafana dashboard (`ops/grafan
 | `HeavySearchBusy` | warning | Over ten facet, trending or related searches an instance answered 503 in ten minutes, for ten minutes (`pinakes_search_heavy_busy_total`): every turn of `limits.search_heavy_searches` was taken for `limits.search_heavy_wait_ms`. Raise `limits.search_heavy_searches` (at most 8) or the wait, or find the client address that sends them (`reason="share"`: one address held half the turns). |
 | `CatalogueNeedsContact`, `CatalogueFirstImportStalled` | warning | `pinakesd catalogue status`: a catalogue that is on has had no importer for an hour (set `http.contact`, or switch it off), or has finished no import in two days (it waits for free disk, the large-import turn or `http.contact`; [an import that keeps waiting](#an-import-that-keeps-waiting)). |
 | `MapClustersBusy` | warning | Over ten map cluster counts answered 503 in ten minutes, for ten minutes: every turn was taken (counts with `reach` hold theirs while Nexus answers: a slow Nexus fills them), a client held its share, or views too wide for their filter ran past `limits.map_cluster_timeout_ms` ([API](api.md#map-clusters)). |
-| `BackgroundLoopFailing`, `HintSweepFailing`, `MaintenanceStepFailing`, `OdblDumpFailing` | warning | A background loop keeps failing (`pinakes_background_failures_total{loop}`, `ops/README.md`); its warning log line names the error. A loop that has failed and finished no pass for 25 minutes (grouping, also-on, the hint passes, catalogue joins, extras and counts, the search fold), an hourly hint sweep for an hour and a quarter, a [maintenance](#maintenance) step three passes in a row (two after a start), the [ODbL dump](#odbl-dump) for 25 minutes. |
+| `BackgroundLoopFailing`, `HintSweepFailing`, `MaintenanceStepFailing`, `OdblDumpFailing`, `CatalogueCountsFailing` | warning | A background loop keeps failing (`pinakes_background_failures_total{loop}`, `ops/README.md`); its warning log line names the error. A loop that has failed and finished no pass for 25 minutes (grouping, also-on, the hint passes, catalogue joins and extras, the search fold), an hourly hint sweep for an hour and a quarter, a [maintenance](#maintenance) step three passes in a row (two after a start), the [ODbL dump](#odbl-dump) for 25 minutes, the [type counts](#type-counts) for two hours after a start or four after a pass. |
 | `CatalogueCardsRejected`, `CatalogueCardsRemoved` | warning | [Importer rules](#importer-rules): a catalogue's runs rejected over a tenth of the cards they read in an hour (a dump format change, an importer bug: the debug log names the rejected cards), or removed over a tenth of the catalogue in a day (check upstream; a full import under half its cards fails instead). |
 
 A new key needs a restart.
