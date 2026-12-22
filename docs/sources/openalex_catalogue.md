@@ -50,7 +50,7 @@ names every file; a file outside the bucket's works tree is refused (`manifest`)
 | `labels` | Its topics, their subfields and fields, and its keywords, as tag labels (one over 20 characters is left out), at most 32 |
 | `fame` | `ln(1 + citations) / ln(100001)`, at most 1: 50 citations give 0.34, 1,000 give 0.60 |
 | `details` | `cited_by`, `year`, `work_type`, `venue`, `authors`, `openalex` (its openalex.org page when the link is its DOI), `retracted` |
-| `ids` | Bare IDs under OpenAlex's names: `openalex`, `doi`, `mag`, `pmid`, `pmcid`, `wikidata`, `arxiv`; its locations' sources (`source`, `issn_l`, `issn`); its first 64 authors' `orcid` and their institutions' `ror` |
+| `ids` | Bare IDs under OpenAlex's names: `openalex`, `doi`, `mag`, `pmid`, `pmcid`, `wikidata`, `arxiv`, `isbn` (ISBN-13s; OpenAlex's API names them, its files of 2026-10-14 don't yet); its locations' sources (`source`, `issn_l`, `issn`); its first 64 authors' `orcid` and their institutions' `ror` |
 
 ## Keys and groups
 
@@ -61,6 +61,11 @@ names every file; a file outside the bucket's works tree is refused (`manifest`)
 | `pmid:<n>` | Its PubMed ID |
 | `pmcid:PMC<n>` | Its PubMed Central ID |
 | `arxiv:<id>` | An arXiv landing or PDF page among its locations, or an arXiv DOI (`10.48550/arxiv.…`) |
+
+A book's cover comes from Open Library by the ISBNs in OpenAlex's own record of the work
+([images](../operations.md#images-of-catalogue-cards)); the ISBNs are no keys, because a work's
+printings each have their own. Papers, chapters, datasets, theses and reports have no picture in the
+open databases, except through another catalogue's card of the same work.
 
 A shared link joins the card by the key it names by itself
 ([shared links](../operations.md#shared-links-a-catalogue-holds)): a DOI link, an arXiv abstract

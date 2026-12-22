@@ -5942,11 +5942,16 @@ async fn search_response(
                 .as_array()
                 .into_iter()
                 .flatten()
+        // The rows read from their catalogue: a stored link's has no `fame`.
+        let unshared = cards.iter().zip(&items);
+        let unshared = unshared.filter(|(_, item)| !item["fame"].is_null());
+        let unshared = unshared.map(|(card, _)| card.id.clone()).collect();
                 .filter_map(|l| l.as_str().map(str::to_owned))
                 .collect();
             card.labels = Some(if listed.is_empty() {
                 card.labels.take().unwrap_or_default()
             } else {
+            &unshared,
                 listed
             });
         }
@@ -6099,7 +6104,7 @@ async fn read_unshared(
     id: &str,
     config: &Config,
 ) -> Result<Option<ResourceDetail>, ApiError> {
-    read_unshared_with(pool, images, id, config, UNSHARED_READ_CAPS).await
+    read_unshared_with(pool, images, id, config, false).await
 }
 /// The caps of an unshared card's `maybe_same` and `also_on`: a read's (10 and 256) and a lookup
 /// card's (3 and 8), as for stored cards.
@@ -6111,13 +6116,14 @@ const LINKS_LISTED: usize = 8;
 /// The most catalogue cards nobody shared one lookup answers; the entries past them are skipped
 /// as unknown ones are.
 pub const LOOKUP_UNSHARED: usize = 8;
-/// [`read_unshared`] with `caps`: at most `caps.0` `maybe_same` and `caps.1` `also_on` entries.
+/// [`read_unshared`], or with `listed` a lookup's card: under its caps, and an image it lacks is
+/// left to the background fill, as a search's cards'.
 async fn read_unshared_with(
     pool: &PgPool,
     images: Option<&enrichment::Reader>,
     id: &str,
     config: &Config,
-    caps: (i64, i64),
+    listed: bool,
 ) -> Result<Option<ResourceDetail>, ApiError> {
     // An imported OSM place nobody shared: the card the OSM route builds from it, as a shared
     // OSM link shows it (its values come from the catalogue, never from a resource row).
@@ -6135,6 +6141,11 @@ async fn read_unshared_with(
             let category = doc.category.clone();
             (
                 card.uri.clone(),
+    let caps = if listed {
+        UNSHARED_LOOKUP_CAPS
+    } else {
+        UNSHARED_READ_CAPS
+    };
                 card.name.clone(),
                 doc,
                 vec![format!("osm:{}", card.source_id)],
@@ -6199,7 +6210,13 @@ async fn read_unshared_with(
     .fetch_one(pool)
     .await?;
     let mut detail = detail(&value)?;
-    enrichment::open(pool, config, images, &mut detail.card, caps.1 as usize).await;
+    let links = caps.1 as usize;
+    if listed {
+        let card = &mut [&mut detail.card];
+        enrichment::show(pool, config, images, card, &Default::default(), links).await;
+    } else {
+        enrichment::open(pool, config, images, &mut detail.card, links).await;
+    }
     with_refs(pool, std::iter::once(&mut detail.card)).await?;
     Ok(Some(detail))
 }
@@ -6983,6 +7000,7 @@ pub async fn lookup(
     {
         // The misses that are a card's own link, in one read; only those are built.
         let wanted: Vec<String> = missed.iter().map(|(_, id)| format!("url:{id}")).collect();
+        &Default::default(),
         let held: std::collections::HashSet<String> = sqlx::query_scalar(
             "SELECT DISTINCT substr(k,5) FROM catalogue_card c CROSS JOIN LATERAL unnest(c.keys) k WHERE c.keys && $1 AND c.catalogue=ANY($2) AND k=ANY($1)",
         )
@@ -6999,7 +7017,7 @@ pub async fn lookup(
             }
             read += 1;
             if let Some(detail) =
-                read_unshared_with(&state.pool, None, id, &state.config, UNSHARED_LOOKUP_CAPS)
+                read_unshared_with(&state.pool, state.images.as_ref(), id, &state.config, true)
                     .await?
             {
                 // A lookup card shows no facts, nor their credits.

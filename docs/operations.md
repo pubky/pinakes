@@ -2024,6 +2024,7 @@ when it is read, by its exact identifiers, and nothing of it is written on a res
 | --- | --- | --- |
 | Film, series | `imdb:tt…` | TMDB, while its source is on and has a key |
 | Book | `openlibrary:edition:…`, `isbn:…`, `openlibrary:work:…` | Open Library's cover |
+| Book | `openalex:W…` | The ISBNs in OpenAlex's record of it (up to ten), then the cover of the first of those editions that has one on Open Library |
 | Podcast | `podcast:apple:…` | Apple's lookup |
 | Album, recording | `mb:release-group:…` (a recording's release group), `mb:release:…` | The Cover Art Archive |
 | Any | `commons:<file>`: a Wikidata item's image (P18), a place's `wikimedia_commons` or `image` tag | Wikimedia Commons |
@@ -2063,7 +2064,7 @@ Each service gets one request at a time from the fill, at the pace its host alwa
 (`limits.host_rates`), and a request waits while an opened card's reads are under way. Where a
 service takes many identifiers, one request asks about up to 50: Wikidata, Commons (each file with
 its licence and author), Open Library and Apple. A cover (the Cover Art Archive) and a poster (TMDB)
-take a request each. A request that is refused or takes over five seconds is asked again in halves.
+take a request each, and an OpenAlex book two. A request that is refused or takes over five seconds is asked again in halves.
 A service that says it is busy, or fails three times in a row, is left alone for its wait or a
 minute, doubling to an hour; the walk comes back to its cards after ten minutes at the earliest.
 

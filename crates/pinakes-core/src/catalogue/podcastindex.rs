@@ -892,6 +892,14 @@ mod tests {
         let art = "https://image.simplecastcdn.com/daily.jpg";
         assert_eq!(image(art), Some(json!(art)));
         assert_eq!(image("http://example.org/daily.jpg"), None);
+        // No address of the reader's own network.
+        for private in [
+            "https://127.0.0.1:8443/a.jpg",
+            "https://[::1]/a.jpg",
+            "https://nas/a.jpg",
+        ] {
+            assert_eq!(image(private), None, "{private}");
+        }
         // A Wikimedia file only shows with its licence checked and its credit.
         for file in [
             "https://upload.wikimedia.org/wikipedia/commons/a/ab/X.jpg",

@@ -509,6 +509,45 @@ pub fn openalex_request(doi: &str, contact_email: &str) -> Option<Request> {
     Request::get(&url)
 }
 
+/// OpenAlex's record of a work by its ID, only for its ISBNs ([`openalex_isbns`]).
+pub fn openalex_isbns_request(id: &str, contact_email: &str) -> String {
+    let mut url = format!(
+        "https://api.openalex.org/works/{}?select=id,ids",
+        encode(id)
+    );
+    if let Some(email) = contact(contact_email) {
+        url.push_str("&mailto=");
+        url.push_str(&encode(email));
+    }
+    url
+}
+/// The most ISBNs of one work that are read: a printing, a paperback, an ebook, each its own.
+const ISBNS: usize = 10;
+/// The ISBN-13s OpenAlex's record of the work `id` names, in its order: none when it knows no such
+/// work, or answers with another (one `id` was merged into).
+pub fn openalex_isbns(status: u16, raw: &[u8], id: &str) -> Result<Vec<String>> {
+    let Some(raw) = body(status, raw, &[404])? else {
+        return Ok(vec![]);
+    };
+    let work: Value = serde_json::from_slice(raw)?;
+    let own = work["id"]
+        .as_str()
+        .and_then(|i| i.strip_prefix("https://openalex.org/"));
+    if own != Some(id) {
+        return Ok(vec![]);
+    }
+    let mut isbns: Vec<String> = vec![];
+    for isbn in work["ids"]["isbn"].as_array().into_iter().flatten() {
+        let isbn = isbn
+            .as_str()
+            .and_then(|n| crate::links::isbn(&format!("isbn:{n}")))
+            .map(|n| crate::links::isbn13(&n));
+        isbns.extend(isbn.filter(|n| !isbns.contains(n)));
+    }
+    isbns.truncate(ISBNS);
+    Ok(isbns)
+}
+
 /// What OpenAlex says of a work ([`parse_openalex`]).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct OpenAlexWork {

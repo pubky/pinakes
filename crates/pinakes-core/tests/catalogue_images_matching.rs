@@ -35,6 +35,8 @@ struct Net {
     down: Mutex<bool>,
     /// Every answer of this host is a 503.
     busy: Mutex<&'static str>,
+    /// Commons answers 200 with an error of its API's: too many requests.
+    limited: Mutex<bool>,
     slow: Option<Duration>,
     /// Wikidata refuses a request about more items than this.
     most: Option<usize>,
@@ -50,6 +52,10 @@ impl Net {
     fn answer(&self, url: &url::Url) -> (u16, Value) {
         let query: HashMap<String, String> = url.query_pairs().into_owned().collect();
         match (url.host_str().unwrap(), url.path()) {
+            ("commons.wikimedia.org", "/w/api.php") if *self.limited.lock().unwrap() => (
+                200,
+                json!({"error": {"code": "ratelimited", "info": "You've exceeded your rate limit."}}),
+            ),
             ("commons.wikimedia.org", "/w/api.php") => {
                 let text = |v: &str| json!({"value": v, "source": "commons-desc-page"});
                 let page = |title: &str| {
@@ -93,10 +99,26 @@ impl Net {
             ("openlibrary.org", "/works/OL45804W.json") => (200, work()),
             // Many ISBNs, or many records, in one request.
             ("openlibrary.org", "/api/books") => {
-                let asked = query["bibkeys"].contains("ISBN:9780140328721");
-                let answer = json!({"ISBN:9780140328721": {"details": edition()}});
-                (200, if asked { answer } else { json!({}) })
+                let known = [("9780140328721", edition()), ("9780465039128", code())];
+                let known = known.into_iter().map(|(n, e)| (format!("ISBN:{n}"), e));
+                let answer: BTreeMap<String, Value> = known
+                    .filter(|(key, _)| query["bibkeys"].split(',').any(|asked| asked == key))
+                    .map(|(key, edition)| (key, json!({"details": edition})))
+                    .collect();
+                (200, json!(answer))
             }
+            // The book has two editions, the first not on Open Library; W2 was merged into it.
+            ("api.openalex.org", "/works/W2170048845" | "/works/W2") => (
+                200,
+                json!({"id": "https://openalex.org/W2170048845", "ids": {
+                    "openalex": "https://openalex.org/W2170048845", "mag": "2170048845",
+                    "isbn": ["9780465039135", "046503912X"],
+                }}),
+            ),
+            ("api.openalex.org", "/works/W3") => (
+                200,
+                json!({"id": "https://openalex.org/W3", "ids": {"openalex": "https://openalex.org/W3"}}),
+            ),
             ("openlibrary.org", "/api/get_many") => {
                 let known = BTreeMap::from([("/works/OL45804W", work())]);
                 let keys: Vec<String> = serde_json::from_str(&query["keys"]).unwrap();
@@ -196,6 +218,13 @@ fn edition() -> Value {
         "key": "/books/OL7353617M", "title": "Fantastic Mr. Fox",
         "isbn_13": ["9780140328721"], "covers": [-1, 15152634],
         "works": [{"key": "/works/OL45804W"}],
+    })
+}
+fn code() -> Value {
+    json!({
+        "key": "/books/OL6807502M", "title": "Code and other laws of cyberspace",
+        "isbn_10": ["046503912X"], "covers": [7890861],
+        "works": [{"key": "/works/OL6037025W"}],
     })
 }
 fn work() -> Value {
@@ -306,6 +335,19 @@ async fn get(app: &axum::Router, path: &str) -> Value {
     assert_eq!(status, 200, "{path}: {body}");
     body
 }
+async fn post(app: &axum::Router, path: &str, body: Value) -> Value {
+    let peer: SocketAddr = "127.0.0.2:1234".parse().unwrap();
+    let request = axum::http::Request::post(path)
+        .header("content-type", "application/json")
+        .extension(axum::extract::ConnectInfo(peer))
+        .body(axum::body::Body::from(body.to_string()))
+        .unwrap();
+    let answer = tower::ServiceExt::oneshot(app.clone(), request).await;
+    let answer = answer.unwrap();
+    assert_eq!(answer.status(), 200, "{path}");
+    let body = axum::body::to_bytes(answer.into_body(), usize::MAX).await;
+    serde_json::from_slice(&body.unwrap()).unwrap()
+}
 async fn open(app: &axum::Router, uri: &str) -> Value {
     let uri: String = url::form_urlencoded::byte_serialize(uri.as_bytes()).collect();
     get(app, &format!("/v1/resources/by-uri?uri={uri}")).await
@@ -370,7 +412,10 @@ fn importers_keep_what_images_and_matching_need() {
     let work = json!({
         "id": "https://openalex.org/W2100837269", "doi": "https://doi.org/10.1000/test",
         "display_name": "Sample Study", "type": "article", "cited_by_count": 100,
-        "ids": {"wikidata": "https://www.wikidata.org/entity/Q12345"},
+        "ids": {
+            "wikidata": "https://www.wikidata.org/entity/Q12345",
+            "isbn": ["0-14-032872-6", "9780140328721", "not one"],
+        },
     })
     .to_string();
     let openalex::Read::Card(card) = openalex::work(work.as_bytes(), 10) else {
@@ -378,7 +423,11 @@ fn importers_keep_what_images_and_matching_need() {
     };
     // OpenAlex is no hub: another service's ID it names is data, not a key.
     assert_eq!(card.ids["wikidata"], ["Q12345"]);
-    assert!(!card.keys.iter().any(|k| k.starts_with("wikidata:")));
+    assert_eq!(card.ids["isbn"], ["9780140328721"]);
+    assert!(!card
+        .keys
+        .iter()
+        .any(|k| k.starts_with("wikidata:") || k.starts_with("isbn:")));
 
     // A place's own picture: a Commons file, by its name or its page; no category, no other site.
     let file = |key, value| place(1, &[(key, value)]).details.get("image_file").cloned();
@@ -634,6 +683,19 @@ async fn catalogues_match_by_a_key_that_names_one_card_in_each(pool: PgPool) {
         .unwrap();
     assert!(open(&app, article).await["image"].is_null());
 
+    // Nor one on the reader's own network.
+    for private in ["https://127.0.0.1:8443/a.jpg", "https://printer/a.jpg"] {
+        sqlx::query("UPDATE catalogue_card SET details=$2 WHERE uri=$1")
+            .bind(feed)
+            .bind(json!({"card": {"image": private}}))
+            .execute(&pool)
+            .await
+            .unwrap();
+        for uri in [article, feed] {
+            assert!(open(&app, uri).await["image"].is_null(), "{uri}: {private}");
+        }
+    }
+
     // Once someone shared the feed, its entry is that link's, with its tags.
     let shared = common::save_card(&pool, feed, "PodcastSeries").await;
     let card = open(&app, article).await;
@@ -832,6 +894,39 @@ async fn books_albums_recordings_podcasts_and_films_ask_their_own_database(pool:
         .await
         .unwrap();
     assert_eq!(before, after);
+}
+
+/// A book of OpenAlex names no ISBN in its catalogue: OpenAlex's record of it does, and the first
+/// of those editions with a cover on Open Library gives the cover and the page. A work that was
+/// merged into another, or has no ISBN, takes none; an article is not asked about.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_openalex_book_takes_the_cover_of_its_isbn_s_edition(pool: PgPool) {
+    let page = |id: &str| format!("https://openalex.org/{id}");
+    let works = ["W2170048845", "W2", "W3"].map(|id| {
+        let key = format!("openalex:{id}");
+        plain(id, &page(id), "Book", &[&key])
+    });
+    let article = plain("W4", &page("W4"), "ScholarlyArticle", &["openalex:W4"]);
+    import(&pool, Catalogue::Openalex, &works).await;
+    import(&pool, Catalogue::Openalex, std::slice::from_ref(&article)).await;
+    let net = Arc::new(Net::default());
+    let app = app(&pool, patient(), &net).await;
+    let card = open(&app, &page("W2170048845")).await;
+    assert_eq!(
+        card["image"], "https://covers.openlibrary.org/b/id/7890861-L.jpg",
+        "{card}"
+    );
+    assert!(
+        links(&card).contains(&"https://openlibrary.org/books/OL6807502M"),
+        "{card}"
+    );
+    for id in ["W2", "W3", "W4"] {
+        let card = open(&app, &page(id)).await;
+        assert!(card["image"].is_null(), "{card}");
+        assert!(links(&card).is_empty(), "{card}");
+    }
+    assert_eq!(net.to("api.openalex.org"), 3, "{:?}", net.seen());
+    assert_eq!(net.to("openlibrary.org"), 1, "{:?}", net.seen());
 }
 
 /// A database that is down is asked again later, after longer waits, and what it said before is
@@ -1130,6 +1225,9 @@ async fn the_fill_stores_what_opening_the_cards_stores(pool: PgPool) {
         &[&group],
     );
     import(&pool, Catalogue::Musicbrainz, std::slice::from_ref(&album)).await;
+    let code = "https://openalex.org/W2170048845";
+    let code = plain("W2170048845", code, "Book", &["openalex:W2170048845"]);
+    import(&pool, Catalogue::Openalex, std::slice::from_ref(&code)).await;
     // A place that is its item, by the item's word, and a shop tagged with its chain.
     let tower = [("wikidata", "Q243"), ("wikimedia_commons", "File:T.jpg")];
     let places = [place(5013364, &tower), place(7, &[("wikidata", "Q5")])];
@@ -1151,11 +1249,11 @@ async fn the_fill_stores_what_opening_the_cards_stores(pool: PgPool) {
 
     let opened = net();
     let app = app(&pool, config.clone(), &opened).await;
-    for card in cards.iter().chain([&album]).chain(&places) {
+    for card in cards.iter().chain([&album, &code]).chain(&places) {
         open(&app, &card.uri).await;
     }
     let one_by_one = answers(&pool).await;
-    assert!(one_by_one.len() >= 14, "{one_by_one:#?}");
+    assert!(one_by_one.len() >= 15, "{one_by_one:#?}");
     sqlx::query("TRUNCATE catalogue_enrichment")
         .execute(&pool)
         .await
@@ -1222,6 +1320,123 @@ async fn cards_a_search_showed_are_filled(pool: PgPool) {
         [true, true, false],
         "{found}"
     );
+}
+
+/// Opening a card nobody shared stores a row for its link; a search still lists the card with its
+/// image and links, its own and a matched card's.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_card_someone_opened_keeps_its_image_and_links_in_a_search(pool: PgPool) {
+    let (feed, article) = (
+        "https://feeds.example.org/daily",
+        "https://en.wikipedia.org/wiki/The_Daily",
+    );
+    let image = "https://cdn.example.org/daily.jpg";
+    let show = |id: &str, uri: &str| plain(id, uri, "PodcastSeries", &["podcast:apple:5"]);
+    let own = with(show("1", feed), json!({"card": {"image": image}}));
+    import(&pool, Catalogue::Podcastindex, &[own]).await;
+    import(&pool, Catalogue::Wikidata, &[show("Q5", article)]).await;
+    let net = Arc::new(Net::default());
+    let app = app(&pool, Config::default(), &net).await;
+    // The two cards of one show are one row, the article's.
+    let listed = || async {
+        let found = get(&app, "/v1/search?type=PodcastSeries").await;
+        assert_eq!(found["items"].as_array().unwrap().len(), 1, "{found}");
+        let row = &found["items"][0];
+        assert_eq!(
+            (&row["uri"], &row["image"]),
+            (&json!(article), &json!(image))
+        );
+        assert!(links(row).contains(&feed), "{row}");
+    };
+    listed().await;
+    post(&app, "/v1/resolve", json!({"uri": article})).await;
+    assert_eq!(count(&pool, "resource").await, 1);
+    listed().await;
+}
+
+/// A lookup leaves its unshared cards without an image to the fill too, and asks nobody itself.
+#[sqlx::test(migrations = "../../migrations")]
+async fn cards_a_lookup_showed_are_filled(pool: PgPool) {
+    let (cards, items) = people(3);
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let net = Arc::new(Net {
+        items,
+        ..Default::default()
+    });
+    let config = filling(0);
+    let reader = reader(&config, &net);
+    let app = app_with(&pool, config, reader.clone()).await;
+    let lookup = || async {
+        let uris = json!({"uris": [cards[0].uri, cards[1].uri]});
+        let found = post(&app, "/v1/resources/lookup", uris).await;
+        let shown = found.as_array().unwrap().iter();
+        shown.map(|c| c["image"].is_string()).collect::<Vec<_>>()
+    };
+    assert_eq!(lookup().await, [false, false]);
+    assert_eq!(net.seen(), Vec::<String>::new(), "a lookup asks nobody");
+    enrichment::fill::once(pool.clone(), reader.clone())
+        .await
+        .unwrap();
+    assert_eq!(lookup().await, [true, true]);
+}
+
+/// A card opened while the fill asks about it in a request that turns out to be too much asks
+/// for itself, and shows its answer at once.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_card_opened_during_a_fill_that_fails_asks_for_itself(pool: PgPool) {
+    let (mut cards, items) = people(12);
+    // Items only.
+    cards.iter_mut().for_each(|c| c.details.clear());
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let net = Arc::new(Net {
+        items,
+        most: Some(1),
+        slow: Some(Duration::from_millis(600)),
+        ..Default::default()
+    });
+    let config = filling(100);
+    let reader = reader(&config, &net);
+    let app = app_with(&pool, config, reader.clone()).await;
+    let fill = tokio::spawn(enrichment::fill::once(pool.clone(), reader));
+    // Its first request, about all twelve, is under way.
+    while net.to("wikidata.org") == 0 {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let card = open(&app, &cards[11].uri).await;
+    fill.abort();
+    assert!(card["image"].is_string(), "{card}");
+}
+
+/// Commons says it is busy with an error in a 200 too: no answer about the file, for a card that
+/// is opened and for the fill, which then leaves Commons alone.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_error_commons_answers_with_200_is_no_missing_image(pool: PgPool) {
+    let (mut cards, _) = people(10);
+    cards.iter_mut().for_each(|c| c.keys.clear());
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let net = Arc::new(Net::default());
+    let config = filling(100);
+    *net.limited.lock().unwrap() = true;
+    enrichment::fill::once(pool.clone(), reader(&config, &net))
+        .await
+        .unwrap();
+    assert_eq!(net.to("commons.wikimedia.org"), 1, "{:?}", net.seen());
+    assert_eq!(count(&pool, "catalogue_enrichment").await, 0);
+
+    let app = app(&pool, config, &net).await;
+    assert!(open(&app, &cards[0].uri).await["image"].is_null());
+    let failed = "catalogue_enrichment WHERE failures=1 AND retry_at<now()+interval '1 day'";
+    assert_eq!(count(&pool, failed).await, 1);
+    *net.limited.lock().unwrap() = false;
+    // The error is kept a second at most, not the hour an answer is.
+    for _ in 0..100 {
+        due_now(&pool).await;
+        if open(&app, &cards[0].uri).await["image"].is_string() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the image was not read again: {:?}", net.seen());
 }
 
 /// A request that is too much is asked again in halves; a service that is busy is asked once and

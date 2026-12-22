@@ -9,7 +9,10 @@
 //! card's enrichment, a Wikidata item's own card) takes it from there.
 use crate::{
     model::{Credit, CreditField, CreditProvider},
-    resolver::egress::{Egress, FetchOptions},
+    resolver::{
+        egress::{Egress, FetchOptions, Fetched},
+        RetryLater,
+    },
     sources::kit::html_text,
 };
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
@@ -31,16 +34,14 @@ pub enum Found {
 /// The image of the Commons file `name` (in normal form, [`file_name`]) with its credit, a
 /// thumbnail `width` pixels wide, when Commons says the file is free to show ([`free_file`]).
 /// `Missing` for a file Commons does not hold or refuses; `Unread` for a transient failure (a
-/// timeout, a 429, a 5xx, any other status but 404 and 410, an answer that is not JSON). One
-/// request, through the egress and its cache. `subject` names the card in logs.
+/// timeout, a 429, a 5xx, any other status but 404 and 410, an answer that is not JSON, or that
+/// is an error of the API's, which comes with 200). One request, through the egress and its cache,
+/// which keeps no such error. `subject` names the card in logs.
 pub async fn credited_image(egress: &Egress, name: &str, width: u32, subject: &str) -> Found {
     let options = FetchOptions::json();
+    let url = file_query(name, width);
     let fetched = match egress
-        .discover(
-            &file_query(name, width),
-            &options,
-            egress.config().discovery_secs,
-        )
+        .discover(&url, &options, egress.config().discovery_secs)
         .await
     {
         Ok(fetched) if fetched.status == 200 => fetched,
@@ -55,13 +56,20 @@ pub async fn credited_image(egress: &Egress, name: &str, width: u32, subject: &s
             return Found::Unread;
         }
     };
-    match checked(fetched.body, vec![name.to_owned()], subject).await {
+    match checked(fetched, vec![name.to_owned()], subject).await {
         // Nothing verifies the file: no image.
-        Some(mut files) => files.remove(name).unwrap_or_else(|| {
+        Ok(mut files) => files.remove(name).unwrap_or_else(|| {
             tracing::info!(subject, "Commons answered for another file");
             Found::Missing
         }),
-        None => Found::Unread,
+        Err(error) => {
+            unread(subject, "commons_answer", &error);
+            // Not kept for the hour: the next read asks again.
+            if let Err(error) = egress.shorten_discovery(&url, &options, 1).await {
+                unread(subject, "commons_cache", &error);
+            }
+            Found::Unread
+        }
     }
 }
 /// The most files one request names (the API's limit), and the longest URL they make.
@@ -69,7 +77,7 @@ pub const FILES: usize = 50;
 const FILES_URL: usize = 7000;
 /// [`credited_image`] for many files in one request that takes `deadline` at most, kept in no
 /// cache. A file the answer says nothing about is left out: one past the URL's length, or past
-/// where the answer was cut. An error when Commons did not answer.
+/// where the answer was cut. An error when Commons did not answer: `RetryLater` for a busy one.
 pub async fn credited_images(
     egress: &Egress,
     names: &[String],
@@ -90,35 +98,39 @@ pub async fn credited_images(
         .await?;
     crate::resolver::busy(&fetched, "commons_busy")?;
     anyhow::ensure!(fetched.status == 200, "Commons answered {}", fetched.status);
-    checked(fetched.body, names.to_vec(), subject)
-        .await
-        .ok_or_else(|| anyhow::anyhow!("Commons' answer can't be read"))
+    checked(fetched, names.to_vec(), subject).await
 }
-/// What Commons' answer says about each of `names`; a file it does not tell about is left out.
-/// `None` for an answer that can't be read.
+/// What Commons' answer says about each of `names`; a file it does not tell about is left out. An
+/// error for an answer that can't be read, or that is an error of the API's: `RetryLater` when it
+/// says Commons is busy.
 async fn checked(
-    body: Vec<u8>,
+    fetched: Fetched,
     names: Vec<String>,
     subject: &str,
-) -> Option<HashMap<String, Found>> {
+) -> anyhow::Result<HashMap<String, Found>> {
+    let wait = crate::resolver::busy_wait(fetched.retry_after_secs);
     // The author is HTML: read off the runtime's threads, as every HTML parse is.
     let checks = crate::resolver::html::blocking(move || {
-        let v = serde_json::from_slice::<Value>(&body).ok()?;
+        let v = serde_json::from_slice::<Value>(&fetched.body)
+            .map_err(|_| anyhow::anyhow!("Commons' answer is not JSON"))?;
+        match v["error"]["code"].as_str() {
+            Some("maxlag" | "ratelimited" | "readonly") => {
+                return Err(anyhow::Error::from(RetryLater {
+                    class: "commons_busy",
+                    seconds: wait,
+                }))
+            }
+            Some(code) => anyhow::bail!("Commons' API answered the error {code}"),
+            None => {}
+        }
         let checks = names.into_iter().filter_map(|name| {
             let check = free_file(&v, &name)?;
             Some((name, check))
         });
-        Some(checks.collect::<Vec<_>>())
+        Ok(checks.collect::<Vec<_>>())
     })
-    .await
-    .unwrap_or_else(|error| {
-        unread(subject, "commons_parse", &error);
-        None
-    });
-    if checks.is_none() {
-        tracing::info!(subject, "Commons' answer is not JSON");
-    }
-    let found = checks?.into_iter().map(|(name, check)| {
+    .await??;
+    let found = checks.into_iter().map(|(name, check)| {
         let found = match check {
             FileCheck::Free(file) => credited(file),
             FileCheck::Refused(reason) => {
@@ -129,7 +141,7 @@ async fn checked(
         };
         (name, found)
     });
-    Some(found.collect())
+    Ok(found.collect())
 }
 /// The image of a free file with its credit.
 fn credited(file: FreeFile) -> Found {

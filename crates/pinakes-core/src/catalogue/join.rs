@@ -552,10 +552,10 @@ fn shown(doc: &mut ResourceMeta, card: &CardRow) {
     doc.attributes
         .retain(|k, _| twin.is_some_and(|source| source.facts().contains(&k.as_str())));
     doc.address = strings("address");
-    doc.image = shown
-        .get("image")
-        .and_then(text)
-        .filter(|u| crate::sources::web_url(u).is_some_and(|u| u.scheme() == "https"));
+    doc.image = shown.get("image").and_then(text).filter(|u| {
+        crate::sources::web_url(u)
+            .is_some_and(|u| u.scheme() == "https" && crate::model::public_host(&u))
+    });
     doc.attribution = Catalogue::parse(&card.catalogue)
         .and_then(Catalogue::attribution)
         .map(str::to_owned);

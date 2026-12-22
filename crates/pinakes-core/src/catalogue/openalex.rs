@@ -907,6 +907,8 @@ struct Ids {
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 struct Location {
+    /// A book's ISBNs, a list of texts: in the API's records since late 2026, in no file yet.
+    isbn: Option<serde_json::Value>,
     landing_page_url: Option<String>,
     pdf_url: Option<String>,
     source: Option<Venue>,
@@ -1159,7 +1161,7 @@ const ID_AUTHORS: usize = 64;
 const ID_LOCATIONS: usize = 16;
 /// A work's identifiers, kept as data under OpenAlex's own names, each as the bare ID (the URL
 /// form OpenAlex writes, `https://orcid.org/…`, cut to its last part): `openalex`, `doi`, `mag`,
-/// `pmid`, `pmcid`, `wikidata`, `arxiv`; its locations' sources (`source`: OpenAlex's `S…`, `issn_l`,
+/// `pmid`, `pmcid`, `wikidata`, `arxiv`, `isbn`; its locations' sources (`source`: OpenAlex's `S…`, `issn_l`,
 /// `issn`), its authors' `orcid` and their institutions' `ror`.
 fn work_ids(
     id: &str,
@@ -1201,6 +1203,12 @@ fn work_ids(
         .primary_location
         .iter()
         .chain(work.locations.iter().flatten())
+    let isbns = work.ids.isbn.as_ref().and_then(Value::as_array);
+    for isbn in isbns.into_iter().flatten().filter_map(Value::as_str) {
+        if let Some(isbn) = crate::links::isbn(&format!("isbn:{isbn}")) {
+            add_id(&mut ids, "isbn", crate::links::isbn13(&isbn));
+        }
+    }
         .take(ID_LOCATIONS)
         .filter_map(|l| l.source.as_ref());
     for venue in venues {
