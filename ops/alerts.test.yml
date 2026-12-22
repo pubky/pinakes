@@ -438,7 +438,7 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, instance: a, job: pinakes, loop: grouping}
             exp_annotations:
-              summary: "The Pinakes grouping loop has failed and finished no pass for 25 minutes: its work waits (groups, also-on rows, hints, catalogue joins and extras, the search revision fold); its warning log line names the error"
+              summary: "The Pinakes grouping loop has failed and finished no pass for 25 minutes: its work waits (groups, also-on rows, hints, catalogue joins, extras and images, the search revision fold); its warning log line names the error"
       - eval_time: 1h
         alertname: OdblDumpFailing
         exp_alerts:

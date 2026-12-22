@@ -279,6 +279,7 @@ resolver limits apply to pubky and to each card route.
 | `search_prefix_ties` | `11000` | `search_prefix_rows`–1000000 | The most resources a prefix takes in, its last one's ties included; with more, the page reads every match. |
 | `catalogue_image_reads` | `4` | 1–32 | Identifiers of opened catalogue cards asked about at once ([images](#images-of-catalogue-cards)). With none free nothing more is asked: the next read of the card does. |
 | `catalogue_image_wait_ms` | `1500` | 0–5000 | How long the read that opens a catalogue card waits for the first answers about it, its image and its links; the rest is read in the background, and a later read of the card shows it. |
+| `catalogue_image_fill` | `1000` | 0–100000 | The best known cards of each type in each catalogue whose images and links are asked about in the background ([the background fill](#the-background-fill)). 0: only those of cards a search or a lookup showed without an image. |
 | `api_cache_capacity` | `10000` | 100–100000 | Entries the rate limiter's table holds when an API request adds a client address. Past it the oldest entry is forgotten with its used budget, so keep it above the clients, preview clients and previewed links seen in a minute. Also the client addresses the dump download limiter remembers per hour. |
 | `preview_cache_capacity` | `10000` | 100–100000 | The same table's size when a preview adds its client address and link. Keep it equal to `api_cache_capacity`. |
 | `preview_requests_per_minute` | `30` | 1 or more | Preview requests per minute per client. |
@@ -2039,12 +2040,46 @@ The databases are asked when someone opens a card (`GET /v1/resources/by-uri`,
 through the same paced egress as every request, `limits.catalogue_image_reads` identifiers at once.
 The first read of a card waits up to `limits.catalogue_image_wait_ms` for the answers. A search or a
 lookup asks nothing: it shows what is stored. An answer with an image is kept 30 days, one without 7;
-then opening a card asks again (after an hour for an item whose image Commons did not answer
-about). A database that did not answer is asked again after a minute,
+then opening a card, or the background fill, asks again (after an hour for an item whose image
+Commons did not answer about). A database that did not answer is asked again after a minute,
 doubling to a day, and what it said before stays. A TMDB poster shows for 60 days after the read
 that gave it, and only while TMDB is on. The hourly maintenance deletes those past their time and the
 answers without an image a month after they were due. With every catalogue off, nothing is read or
 asked.
+
+#### The background fill
+
+So that searches and lists show images before anyone opens their cards, the daemon asks the same
+questions in the background and stores the answers in the same place:
+
+1. about the cards a search or a lookup just showed without an image, the newest first (at most
+   1,000 wait for each of films, music and the rest, in memory; the search waits for none);
+2. about the best known cards (by `fame`) of each type in each catalogue that is on and has finished
+   its first import, `limits.catalogue_image_fill` of each type: a batch of every type, then the
+   next of every type. This starts over after a full import and every six hours, and then asks
+   only what has come due. What was answered is stored, so a restart asks nothing twice.
+
+Each service gets one request at a time from the fill, at the pace its host always has here
+(`limits.host_rates`), and a request waits while an opened card's reads are under way. Where a
+service takes many identifiers, one request asks about up to 50: Wikidata, Commons (each file with
+its licence and author), Open Library and Apple. A cover (the Cover Art Archive) and a poster (TMDB)
+take a request each. A request that is refused or takes over five seconds is asked again in halves.
+A service that says it is busy, or fails three times in a row, is left alone for its wait or a
+minute, doubling to an hour; the walk comes back to its cards after ten minutes at the earliest.
+
+How fast that is, measured on 2026-12-22 with real cards (OpenStreetMap for Switzerland, the package
+registries, a million MusicBrainz and a million Wikidata cards, samples of OpenAlex and Podcast Index;
+no TMDB key): 18,917 cards, 200 of each type, in 16 minutes. Wikidata answered about 54,000 items an
+hour and Commons 34,000 files, each file with its licence and author; the Cover Art Archive gave about
+2,500 covers an hour, so albums and recordings went at about 3,800 cards an hour, beside the rest. By
+those rates the default 1,000 of each type take an hour to an hour and a half after the imports; TMDB,
+at its default pace here, gives at most 3,600 posters an hour.
+
+To follow it: `pinakes_catalogue_image_cards{catalogue,state}` (the cards gone through and those with
+an image), `pinakes_catalogue_image_answers_total{kind,result}` (what each kind of identifier gave)
+and `pinakes_catalogue_image_shown_waiting`; the loop is `catalogue_images` among the background
+loops ([ops/README.md](../ops/README.md)). Each stored image moves the search revision, so while the
+fill runs a search's `ETag` changes more often.
 
 ### Status and drop
 

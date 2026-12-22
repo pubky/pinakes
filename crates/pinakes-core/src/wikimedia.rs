@@ -14,6 +14,7 @@ use crate::{
 };
 use percent_encoding::{utf8_percent_encode, AsciiSet, NON_ALPHANUMERIC};
 use serde_json::Value;
+use std::collections::HashMap;
 
 const API: &str = "https://commons.wikimedia.org/w/api.php";
 
@@ -54,53 +55,99 @@ pub async fn credited_image(egress: &Egress, name: &str, width: u32, subject: &s
             return Found::Unread;
         }
     };
+    match checked(fetched.body, vec![name.to_owned()], subject).await {
+        // Nothing verifies the file: no image.
+        Some(mut files) => files.remove(name).unwrap_or_else(|| {
+            tracing::info!(subject, "Commons answered for another file");
+            Found::Missing
+        }),
+        None => Found::Unread,
+    }
+}
+/// The most files one request names (the API's limit), and the longest URL they make.
+pub const FILES: usize = 50;
+const FILES_URL: usize = 7000;
+/// [`credited_image`] for many files in one request that takes `deadline` at most, kept in no
+/// cache. A file the answer says nothing about is left out: one past the URL's length, or past
+/// where the answer was cut. An error when Commons did not answer.
+pub async fn credited_images(
+    egress: &Egress,
+    names: &[String],
+    width: u32,
+    subject: &str,
+    deadline: std::time::Duration,
+) -> anyhow::Result<HashMap<String, Found>> {
+    let mut names = &names[..names.len().min(FILES)];
+    while names.len() > 1 && files_query(names, width).len() > FILES_URL {
+        names = &names[..names.len() - 1];
+    }
+    let options = FetchOptions {
+        request_deadline: Some(deadline),
+        ..FetchOptions::json()
+    };
+    let fetched = egress
+        .fetch_with(&files_query(names, width), &options)
+        .await?;
+    crate::resolver::busy(&fetched, "commons_busy")?;
+    anyhow::ensure!(fetched.status == 200, "Commons answered {}", fetched.status);
+    checked(fetched.body, names.to_vec(), subject)
+        .await
+        .ok_or_else(|| anyhow::anyhow!("Commons' answer can't be read"))
+}
+/// What Commons' answer says about each of `names`; a file it does not tell about is left out.
+/// `None` for an answer that can't be read.
+async fn checked(
+    body: Vec<u8>,
+    names: Vec<String>,
+    subject: &str,
+) -> Option<HashMap<String, Found>> {
     // The author is HTML: read off the runtime's threads, as every HTML parse is.
-    let body = fetched.body;
-    let file = name.to_owned();
-    // `None`: not JSON; `Some(None)`: an answer about another file.
-    let check = crate::resolver::html::blocking(move || {
-        serde_json::from_slice::<Value>(&body)
-            .ok()
-            .map(|v| free_file(&v, &file))
+    let checks = crate::resolver::html::blocking(move || {
+        let v = serde_json::from_slice::<Value>(&body).ok()?;
+        let checks = names.into_iter().filter_map(|name| {
+            let check = free_file(&v, &name)?;
+            Some((name, check))
+        });
+        Some(checks.collect::<Vec<_>>())
     })
     .await
     .unwrap_or_else(|error| {
         unread(subject, "commons_parse", &error);
         None
     });
-    match check {
-        Some(Some(FileCheck::Free(file))) => {
-            let credit = Credit {
-                field: CreditField::Image,
-                provider: CreditProvider::WikimediaCommons,
-                source_url: file.page,
-                author: file.author,
-                license: file.license.id,
-                license_url: file.license.url,
-                lang: None,
-                excerpted: false,
-                modified: false,
-                subject: None,
-            };
-            match credit.bounded() {
-                Some(credit) => Found::Value(file.image, credit),
-                None => Found::Missing,
+    if checks.is_none() {
+        tracing::info!(subject, "Commons' answer is not JSON");
+    }
+    let found = checks?.into_iter().map(|(name, check)| {
+        let found = match check {
+            FileCheck::Free(file) => credited(file),
+            FileCheck::Refused(reason) => {
+                tracing::debug!(subject, reason, "Commons file refused");
+                Found::Missing
             }
-        }
-        Some(Some(FileCheck::Refused(reason))) => {
-            tracing::debug!(subject, reason, "Commons file refused");
-            Found::Missing
-        }
-        Some(Some(FileCheck::Missing)) => Found::Missing,
-        // Nothing verifies the file: no image.
-        Some(None) => {
-            tracing::info!(subject, "Commons answered for another file");
-            Found::Missing
-        }
-        None => {
-            tracing::info!(subject, "Commons' answer is not JSON");
-            Found::Unread
-        }
+            FileCheck::Missing => Found::Missing,
+        };
+        (name, found)
+    });
+    Some(found.collect())
+}
+/// The image of a free file with its credit.
+fn credited(file: FreeFile) -> Found {
+    let credit = Credit {
+        field: CreditField::Image,
+        provider: CreditProvider::WikimediaCommons,
+        source_url: file.page,
+        author: file.author,
+        license: file.license.id,
+        license_url: file.license.url,
+        lang: None,
+        excerpted: false,
+        modified: false,
+        subject: None,
+    };
+    match credit.bounded() {
+        Some(credit) => Found::Value(file.image, credit),
+        None => Found::Missing,
     }
 }
 /// Logs a transient failure by its class, with the card and the step; never a URL.
@@ -177,6 +224,14 @@ const FIELDS: &str = "Artist|LicenseShortName|License|LicenseUrl|NonFree";
 /// The query for one file's image URL (a thumbnail `width` pixels wide), MIME type, licence and
 /// author, for a name in normal form.
 pub fn file_query(name: &str, width: u32) -> String {
+    files_query(&[name.to_owned()], width)
+}
+/// [`file_query`] for many files.
+fn files_query(names: &[String], width: u32) -> String {
+    let titles: Vec<String> = names
+        .iter()
+        .map(|name| format!("File:{}", name.replace('_', " ")))
+        .collect();
     let mut url = url::Url::parse(API).expect("constant URL");
     url.query_pairs_mut()
         .append_pair("action", "query")
@@ -187,7 +242,7 @@ pub fn file_query(name: &str, width: u32) -> String {
         .append_pair("iiurlwidth", &width.to_string())
         .append_pair("iiextmetadatafilter", FIELDS)
         .append_pair("iiextmetadatalanguage", "en")
-        .append_pair("titles", &format!("File:{}", name.replace('_', " ")));
+        .append_pair("titles", &titles.join("|"));
     url.into()
 }
 
@@ -243,17 +298,13 @@ const SHOWN_AS_IS: &[&str] = &["image/jpeg", "image/png", "image/gif", "image/we
 /// image, it is not marked non-free, its licence is on the list by its licence name and URL
 /// ([`license`]: CC0, the public domain, CC BY or CC BY-SA 1.0 to 4.0 with ported versions, the
 /// GNU GPL, LGPL or AGPL, Commons' `Attribution`), and, under every licence but CC0 and the
-/// public domain, it names its author. `None` for an answer that is not about this file.
+/// public domain, it names its author. `None` for an answer that is not about this file, or that
+/// was cut before it told about it.
 pub fn free_file(v: &Value, name: &str) -> Option<FileCheck> {
-    let pages = v["query"]["pages"].as_array()?;
-    let [page] = pages.as_slice() else {
-        return None;
-    };
-    let asked = format!("File:{}", name.replace('_', " "));
     // MediaWiki's own normal form of the asked title, which `file_name` already wrote.
-    if page["title"].as_str() != Some(asked.as_str()) {
-        return None;
-    }
+    let asked = format!("File:{}", name.replace('_', " "));
+    let pages = v["query"]["pages"].as_array()?;
+    let page = pages.iter().find(|p| p["title"] == asked.as_str())?;
     if page["missing"].as_bool() == Some(true)
         || page["invalid"].as_bool() == Some(true)
         || page["ns"].as_i64() != Some(6)
@@ -261,7 +312,8 @@ pub fn free_file(v: &Value, name: &str) -> Option<FileCheck> {
         return Some(FileCheck::Missing);
     }
     let Some(info) = page["imageinfo"].as_array().and_then(|i| i.first()) else {
-        return Some(FileCheck::Missing);
+        // An answer with more to come tells about this file there.
+        return v["continue"].is_null().then_some(FileCheck::Missing);
     };
     let meta = |field: &str| {
         info["extmetadata"][field]["value"]

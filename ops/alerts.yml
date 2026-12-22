@@ -23,7 +23,7 @@ groups:
         expr: increase(pinakes_background_failures_total{loop!~"retention|cleanup|osm_prune|also_on_prune|catalogue_images_prune|refill|unhint|osm_dump|same_event_sweep|same_recording_sweep|catalogue_counts"}[15m]) > 0 and on (instance, job, loop) time() - pinakes_background_last_success_timestamp_seconds > 900
         for: 10m
         labels: {severity: warning}
-        annotations: {summary: "The Pinakes {{ $labels.loop }} loop has failed and finished no pass for 25 minutes: its work waits (groups, also-on rows, hints, catalogue joins and extras, the search revision fold); its warning log line names the error"}
+        annotations: {summary: "The Pinakes {{ $labels.loop }} loop has failed and finished no pass for 25 minutes: its work waits (groups, also-on rows, hints, catalogue joins, extras and images, the search revision fold); its warning log line names the error"}
       - alert: HintSweepFailing
         expr: increase(pinakes_background_failures_total{loop=~"same_event_sweep|same_recording_sweep"}[15m]) > 0 and on (instance, job, loop) time() - pinakes_background_last_success_timestamp_seconds > 4500
         for: 10m

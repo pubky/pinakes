@@ -128,6 +128,23 @@ fn named(uri: &str) -> Option<Book> {
 pub fn work_request(id: &str) -> String {
     format!("{OPEN_LIBRARY}/works/{id}.json")
 }
+/// The records of many works and editions (`/works/OL1W`, `/books/OL1M`) in one request: `result`
+/// holds each as its own page gives it.
+pub fn records_request(keys: &[String]) -> String {
+    let mut url = url::Url::parse(OPEN_LIBRARY).expect("constant URL");
+    url.set_path("/api/get_many");
+    url.query_pairs_mut()
+        .append_pair("keys", &serde_json::json!(keys).to_string());
+    url.into()
+}
+/// The editions of many ISBNs in one request: `ISBN:<isbn>` names each, its record in `details`.
+pub fn isbns_request(isbns: &[String]) -> String {
+    let keys: Vec<String> = isbns.iter().map(|n| format!("ISBN:{n}")).collect();
+    format!(
+        "{OPEN_LIBRARY}/api/books?bibkeys={}&jscmd=details&format=json",
+        keys.join(",")
+    )
+}
 /// What Open Library's record of a work ID says.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum WorkRecord {

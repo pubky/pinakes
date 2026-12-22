@@ -252,6 +252,19 @@ impl Metrics {
                 CATALOGUE_JOINS.with_label_values(&[catalogue.name(), outcome]);
             }
         }
+        registry.register(Box::new(CATALOGUE_IMAGE_ANSWERS.clone()))?;
+        for kind in CATALOGUE_IMAGE_KINDS {
+            for result in CATALOGUE_IMAGE_RESULTS {
+                CATALOGUE_IMAGE_ANSWERS.with_label_values(&[kind, result]);
+            }
+        }
+        registry.register(Box::new(CATALOGUE_IMAGE_CARDS.clone()))?;
+        for catalogue in crate::catalogue::Catalogue::ALL {
+            for state in ["read", "image"] {
+                CATALOGUE_IMAGE_CARDS.with_label_values(&[catalogue.name(), state]);
+            }
+        }
+        registry.register(Box::new(CATALOGUE_IMAGES_SHOWN.clone()))?;
         registry.register(Box::new(CATALOGUE_CARDS.clone()))?;
         registry.register(Box::new(SEARCH_INDEX_QUEUE.clone()))?;
         registry.register(Box::new(SEARCH_INDEX_REREAD.clone()))?;
@@ -1198,9 +1211,78 @@ pub fn catalogue_joins(catalogue: &str, outcome: &'static str) -> u64 {
         .with_label_values(&[catalogue, outcome])
         .get()
 }
+/// What asking an open database about a catalogue card's identifier gave (`catalogue::enrichment`),
+/// for opened cards and the background fill alike, by the identifier's kind.
+static CATALOGUE_IMAGE_ANSWERS: std::sync::LazyLock<IntCounterVec> = std::sync::LazyLock::new(
+    || {
+        IntCounterVec::new(
+        Opts::new(
+            "pinakes_catalogue_image_answers_total",
+            "Identifiers of catalogue cards an open database was asked about, by kind of identifier and result: image, none or failed",
+        ),
+        &["kind", "result"],
+    )
+    .expect("static metric")
+    },
+);
+/// The kinds of identifier, as `catalogue_enrichment` keys begin, and the results.
+pub const CATALOGUE_IMAGE_KINDS: [&str; 7] = [
+    "commons",
+    "imdb",
+    "isbn",
+    "mb",
+    "openlibrary",
+    "podcast",
+    "wikidata",
+];
+pub const CATALOGUE_IMAGE_RESULTS: [&str; 3] = ["image", "none", "failed"];
+pub fn catalogue_image_answer(kind: &str, result: &'static str) {
+    CATALOGUE_IMAGE_ANSWERS
+        .with_label_values(&[kind, result])
+        .inc();
+}
+/// The cards of each catalogue the background fill's walk under way, or its last one, has gone
+/// through (`read`), and those of them that show an image (`image`).
+static CATALOGUE_IMAGE_CARDS: std::sync::LazyLock<IntGaugeVec> = std::sync::LazyLock::new(|| {
+    IntGaugeVec::new(
+        Opts::new(
+            "pinakes_catalogue_image_cards",
+            "Best known cards of each catalogue the background image fill has gone through (read) and those with an image (image), in its walk under way or its last one",
+        ),
+        &["catalogue", "state"],
+    )
+    .expect("static metric")
+});
+pub fn catalogue_images_walked(catalogue: &str, read: i64, image: i64) {
+    for (state, cards) in [("read", read), ("image", image)] {
+        CATALOGUE_IMAGE_CARDS
+            .with_label_values(&[catalogue, state])
+            .set(cards);
+    }
+}
+/// What [`catalogue_images_walked`] last set: read, image.
+#[cfg(any(test, feature = "test-util"))]
+pub fn catalogue_image_cards(catalogue: &str) -> [i64; 2] {
+    ["read", "image"].map(|state| {
+        CATALOGUE_IMAGE_CARDS
+            .with_label_values(&[catalogue, state])
+            .get()
+    })
+}
+/// The cards searches showed without an image that wait for the background fill.
+static CATALOGUE_IMAGES_SHOWN: std::sync::LazyLock<IntGauge> = std::sync::LazyLock::new(|| {
+    IntGauge::new(
+        "pinakes_catalogue_image_shown_waiting",
+        "Catalogue cards a search or a lookup showed without an image that wait for the background image fill",
+    )
+    .expect("static metric")
+});
+pub fn catalogue_images_shown(waiting: usize) {
+    CATALOGUE_IMAGES_SHOWN.set(i64::try_from(waiting).unwrap_or(i64::MAX));
+}
 /// The daemon's background loops, as `pinakes_background_failures_total` and
 /// `pinakes_background_last_success_timestamp_seconds` name them (`loop`): the grouping writer,
-/// the catalogue sweep, joins, extras and counts, the also-on worker, the same-event and same-recording
+/// the catalogue sweep, joins, extras, counts and images, the also-on worker, the same-event and same-recording
 /// passes and their hourly sweeps, each step of the hourly maintenance (change retention, orphan
 /// cleanup, OSM place, also-on and catalogue image pruning, refill, the switched-off sources' values on cards
 /// no refresh reads) and its minutely search revision fold,
@@ -1211,6 +1293,7 @@ pub const BACKGROUND_LOOPS: &[&str] = &[
     "catalogue_joins",
     "catalogue_extras",
     "catalogue_counts",
+    "catalogue_images",
     "also_on",
     "same_event",
     "same_event_sweep",

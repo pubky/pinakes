@@ -157,7 +157,7 @@ A catalogue card without an `image` takes one by its exact identifiers, credited
 it needs that: another catalogue's, or an open database's
 ([images](operations.md#images-of-catalogue-cards)). The first read of a card may wait a second and a
 half for it; when the answer takes longer, a read a moment later shows it. A search and a lookup
-show the images already read.
+show the images already read; those they lack are read in the background, so a later one shows them.
 
 A card whose root is no web link (an OpenAlex work, stored under its `doi:` root for its
 `doi.org` link) carries the root's web page ([Identifier pages](#identifier-pages)): in `open_in`
