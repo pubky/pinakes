@@ -1799,8 +1799,10 @@ async fn the_waiting_gauge_counts_how_long_a_task_waits(pool: PgPool) {
         assert_eq!(waited(catalogue, reason), 0, "{catalogue} {reason}");
     }
     let disk = waited("podcastindex", "disk");
-    tokio::time::sleep(Duration::from_millis(1100)).await;
-    assert!(waited("podcastindex", "disk") > disk);
+    until("the wait to grow", || async {
+        waited("podcastindex", "disk") > disk
+    })
+    .await;
     // The importers never see the wait's start in the state.
     assert_eq!(state(&pool, Catalogue::Openalex).await.position, None);
     // OpenAlex's task stops, as a daemon does, eight days into its wait; started again, it counts

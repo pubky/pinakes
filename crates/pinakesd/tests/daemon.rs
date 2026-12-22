@@ -8,6 +8,20 @@ use std::{
 };
 use tokio::process::{Child, Command};
 
+/// A free loopback port for a daemon to listen on later, each given once. Not one the system picks
+/// (port 0): those are also the ports of outgoing connections, so another test's could take it
+/// before the daemon does. Each test process starts at a place of its own.
+fn free_port() -> u16 {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    loop {
+        let n = std::process::id() * 64 + NEXT.fetch_add(1, Ordering::Relaxed);
+        let port = 20_000 + (n % 12_000) as u16;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
 /// A config for the test database on free loopback ports, with nothing that reaches out: no
 /// Nexus listens on the discard port, and Pubky and the canaries are off.
 fn config(pool: &PgPool, dir: &Path) -> (PathBuf, String, String) {
@@ -16,14 +30,7 @@ fn config(pool: &PgPool, dir: &Path) -> (PathBuf, String, String) {
         "/{}",
         pool.connect_options().get_database().unwrap()
     ));
-    let port = || {
-        std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap()
-            .port()
-    };
-    let (listen, admin) = (port(), port());
+    let (listen, admin) = (free_port(), free_port());
     std::fs::create_dir_all(dir.join("dumps")).unwrap();
     let path = dir.join("pinakes.toml");
     std::fs::write(

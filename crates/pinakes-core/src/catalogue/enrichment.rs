@@ -10,8 +10,8 @@
 //! - **Stored answers** (`catalogue_enrichment`): what another database said about one identifier
 //!   ([`Ask`]): an image with its credit, and the identifier's pages elsewhere. A film's poster
 //!   comes from the also-on source that fills films (TMDB, while the operator has it on), a
-//!   book's cover from Open Library, a release's from the Cover Art Archive, a podcast's from
-//!   Apple's lookup, and any item's from its Wikidata item's image (P18). An image on Wikimedia
+//!   book's cover from Open Library (an OpenAlex book's by the ISBNs OpenAlex's own record names),
+//!   a release's from the Cover Art Archive, a podcast's from Apple's lookup, and any item's from its Wikidata item's image (P18). An image on Wikimedia
 //!   Commons is only taken with its free licence and its credit ([`wikimedia::credited_image`]).
 //!
 //! The answers are read when someone opens a card ([`Reader`]): once per identifier, in the
@@ -29,6 +29,7 @@ use crate::{
     api::{self, AlsoOn, Card},
     config::Config,
     hubs::{cover_art, MbKind},
+    lookups::papers,
     model::{self, Credit, CreditField, CreditProvider, Point, ResourceMeta},
     resolver::egress::{Egress, FetchOptions, Fetched},
     wikimedia::{self, Found},
@@ -132,12 +133,13 @@ fn fillers(
         also_on::runs(config, source.as_ref()).then_some((source, provider))
     })
 }
-/// An image's address: `https`, bounded, without a credential.
+/// An image's address: `https` on a public host, bounded, without a credential.
 fn image_url(raw: &str) -> Option<String> {
     let raw = raw.trim();
     (raw.len() <= 2048
         && !crate::capability::contains_credential(raw)
-        && crate::sources::web_url(raw).is_some_and(|u| u.scheme() == "https"))
+        && crate::sources::web_url(raw)
+            .is_some_and(|u| u.scheme() == "https" && crate::model::public_host(&u)))
     .then(|| raw.to_owned())
 }
 
@@ -224,6 +226,9 @@ impl Held {
             keys.extend(["mb:release-group:", "mb:release:"]);
         }
         let mut asks: Vec<String> = keys.into_iter().filter_map(own).collect();
+        // Open Library's editions of the book OpenAlex knows by this ID.
+        let work = own("openalex:W").filter(|_| is(&["Book"]));
+        asks.extend(work.map(|work| format!("openlibrary:{work}")));
         // A recording's cover is its release group's.
         let group = self.group.as_deref().filter(|_| is(&["MusicRecording"]));
         asks.extend(group.and_then(|g| crate::hubs::key::mb(MbKind::ReleaseGroup, g)));
@@ -301,9 +306,15 @@ impl Tagged {
     }
 }
 
-/// The plans of `cards`, each with its place in them: those a catalogue that is on holds. Read
-/// from Postgres alone.
-async fn plans(pool: &PgPool, config: &Config, cards: &[&mut Card]) -> Result<Vec<(usize, Plan)>> {
+/// The plans of `cards`, each with its place in them: those a catalogue that is on holds. The
+/// cards of the IDs `unshared` are a catalogue's own, though a link's row may be stored under
+/// their ID (someone opened the card, or took back its last tag). Read from Postgres alone.
+async fn plans(
+    pool: &PgPool,
+    config: &Config,
+    cards: &[&mut Card],
+    unshared: &HashSet<String>,
+) -> Result<Vec<(usize, Plan)>> {
     let on = config.catalogues.enabled_names();
     if on.is_empty() || cards.is_empty() {
         return Ok(vec![]);
@@ -314,6 +325,7 @@ async fn plans(pool: &PgPool, config: &Config, cards: &[&mut Card]) -> Result<Ve
         .fetch_all(pool)
         .await?
         .into_iter()
+        .filter(|id: &String| !unshared.contains(id))
         .collect();
     let wanted: Vec<(i32, &str, &str)> = cards
         .iter()
@@ -489,21 +501,12 @@ async fn planned(pool: &PgPool, on: &[&str], own: Vec<Wanted>) -> Result<Vec<(us
 const HOLDERS_OF: &str = "FROM unnest($2::text[]) k CROSS JOIN LATERAL ( \
      SELECT h.* FROM (SELECT * FROM catalogue_card x WHERE x.keys@>ARRAY[k] OFFSET 0) h \
      WHERE h.catalogue=ANY($1) LIMIT $3) c ORDER BY c.id";
-/// A transaction that reads each key through the keys' index: for a page's keys Postgres would
-/// otherwise read the whole table (it has no statistics on keys only one card holds).
-async fn key_reads(pool: &PgPool) -> Result<sqlx::Transaction<'static, sqlx::Postgres>> {
-    let mut tx = pool.begin().await?;
-    sqlx::query("SELECT set_config('max_parallel_workers_per_gather','0',true),set_config('enable_indexscan','off',true),set_config('enable_seqscan','off',true)")
-        .execute(&mut *tx)
-        .await?;
-    Ok(tx)
-}
 /// The cards that hold one of `keys`, at most [`HOLDERS`] a key.
 async fn holders_of(pool: &PgPool, on: &[&str], keys: &BTreeSet<String>) -> Result<Vec<Held>> {
     if keys.is_empty() {
         return Ok(vec![]);
     }
-    let mut tx = key_reads(pool).await?;
+    let mut tx = super::store::key_reads(pool).await?;
     let cards = sqlx::query_as(&format!("SELECT DISTINCT ON (c.id) {HELD} {HOLDERS_OF}"))
         .bind(on)
         .bind(keys.iter().collect::<Vec<_>>())
@@ -635,16 +638,18 @@ fn apply(
 
 /// `cards` with what is stored for them, asking no other service: a search's page or a lookup's
 /// cards, each with at most `cap` links. The cards left without an image that a database can still
-/// be asked about are named to `reader`'s background fill. When Postgres fails, the cards stay as
-/// they are: whether it did not.
+/// be asked about are named to `reader`'s background fill. `unshared`: the IDs of those read from
+/// their catalogue, not from a stored link. When Postgres fails, the cards stay as they are:
+/// whether it did not.
 pub async fn show(
     pool: &PgPool,
     config: &Config,
     reader: Option<&Reader>,
     cards: &mut [&mut Card],
+    unshared: &HashSet<String>,
     cap: usize,
 ) -> bool {
-    let shown = show_stored(pool, config, reader, cards, cap).await;
+    let shown = show_stored(pool, config, reader, cards, unshared, cap).await;
     if let Err(error) = &shown {
         unshown(error);
     }
@@ -661,9 +666,10 @@ async fn show_stored(
     config: &Config,
     reader: Option<&Reader>,
     cards: &mut [&mut Card],
+    unshared: &HashSet<String>,
     cap: usize,
 ) -> Result<()> {
-    let plans = plans(pool, config, cards).await?;
+    let plans = plans(pool, config, cards, unshared).await?;
     let rows = stored(pool, plans.iter().map(|(_, p)| p)).await?;
     for (n, plan) in plans {
         let card = &mut *cards[n];
@@ -697,7 +703,7 @@ async fn open_asking(
     card: &mut Card,
     cap: usize,
 ) -> Result<()> {
-    let plans = plans(pool, config, &[&mut *card]).await?;
+    let plans = plans(pool, config, &[&mut *card], &HashSet::new()).await?;
     let Some((_, plan)) = plans.into_iter().next() else {
         return Ok(());
     };
@@ -839,23 +845,34 @@ impl Reader {
     /// Ask about one identifier, or wait for the flight that does, which takes no turn. Whether it
     /// has an image now; `None` with no turn free.
     async fn once(&self, pool: &PgPool, ask: &Ask) -> Result<Option<bool>> {
-        match self.flight(&ask.key) {
-            // Ends when the flight drops its sender.
-            Err(mut other) => while other.changed().await.is_ok() {},
-            Ok(_flight) => {
-                let Ok(_turn) = self.turns.try_acquire() else {
-                    return Ok(None);
-                };
-                // Another card's read may have stored it since this one was planned.
-                let fresh: bool = sqlx::query_scalar(
-                    "SELECT EXISTS(SELECT 1 FROM catalogue_enrichment WHERE key=$1 AND retry_at>now())",
-                )
-                .bind(&ask.key)
-                .fetch_one(pool)
-                .await?;
-                if !fresh {
-                    let answer = self.ask(ask).await;
-                    keep(&mut *pool.acquire().await?, &ask.key, &answer).await?;
+        let fresh = || {
+            sqlx::query_scalar::<_, bool>(
+                "SELECT EXISTS(SELECT 1 FROM catalogue_enrichment WHERE key=$1 AND retry_at>now())",
+            )
+            .bind(&ask.key)
+            .fetch_one(pool)
+        };
+        loop {
+            match self.flight(&ask.key) {
+                Err(mut other) => {
+                    // Ends when the flight drops its sender.
+                    while other.changed().await.is_ok() {}
+                    // The fill's may end with no answer (its request was too much, or the service
+                    // busy): then this read asks.
+                    if fresh().await? {
+                        break;
+                    }
+                }
+                Ok(_flight) => {
+                    let Ok(_turn) = self.turns.try_acquire() else {
+                        return Ok(None);
+                    };
+                    // Another card's read may have stored it since this one was planned.
+                    if !fresh().await? {
+                        let answer = self.ask(ask).await;
+                        keep(&mut *pool.acquire().await?, &ask.key, &answer).await?;
+                    }
+                    break;
                 }
             }
         }
@@ -879,6 +896,7 @@ impl Reader {
             "openlibrary" => match value.split_once(':') {
                 Some(("edition", id)) => self.edition(books::Book::Edition(id.to_owned())).await,
                 Some(("work", id)) => self.work(id).await,
+                Some(("openalex", id)) => self.openalex_book(id).await,
                 _ => Ok(Answer::default()),
             },
             "mb" => self.cover(value).await,
@@ -923,6 +941,24 @@ impl Reader {
     async fn work(&self, id: &str) -> Result<Answer> {
         let fetched = self.json(&books::work_request(id)).await?;
         work_answer(id, fetched.status, &fetched.body)
+    }
+    /// A book in OpenAlex: its record there names its ISBNs (the snapshot's files name none), and
+    /// the first of those editions with a cover on Open Library gives its cover and pages.
+    async fn openalex_book(&self, id: &str) -> Result<Answer> {
+        let url = papers::openalex_isbns_request(id, &self.cx.config.http.contact);
+        let fetched = self.json(&url).await?;
+        let isbns = papers::openalex_isbns(fetched.status, &fetched.body, id)?;
+        if isbns.is_empty() {
+            return Ok(Answer::default());
+        }
+        let fetched = self.json(&books::isbns_request(&isbns)).await?;
+        anyhow::ensure!(fetched.status == 200, "status {}", fetched.status);
+        let read = editions(&isbns, &serde_json::from_slice(&fetched.body)?)?;
+        // An edition whose record can't be read does not hide the others.
+        let mut read: Vec<Answer> = read.into_iter().filter_map(|(_, a)| a.ok()).collect();
+        let best = read.iter().position(|a| a.image.is_some());
+        let best = best.or_else(|| read.iter().position(|a| !a.links.is_empty()));
+        Ok(best.map(|n| read.swap_remove(n)).unwrap_or_default())
     }
     /// The front cover of a release group or a release (`release-group:<mbid>`).
     async fn cover(&self, entity: &str) -> Result<Answer> {
@@ -1073,6 +1109,25 @@ fn edition_answer(book: &books::Book, status: u16, body: &[u8]) -> Result<Answer
         links: kept(books::found(&edition, isbn).links),
         ..Default::default()
     })
+}
+/// The editions of `isbns` in Open Library's answer about them all (`books::isbns_request`).
+fn editions(isbns: &[String], answer: &Value) -> Result<Vec<(String, Result<Answer>)>> {
+    anyhow::ensure!(answer.is_object(), "no editions");
+    let read = isbns.iter().map(|isbn| {
+        let record = &answer[format!("ISBN:{isbn}")]["details"];
+        let read = one(record, |status, body| {
+            edition_answer(&books::Book::Isbn(isbn.clone()), status, body)
+        });
+        (isbn.clone(), read)
+    });
+    Ok(read.collect())
+}
+/// `read` of one record of an answer about many, as its own request's answer: 404 without it.
+fn one(record: &Value, read: impl FnOnce(u16, &[u8]) -> Result<Answer>) -> Result<Answer> {
+    match record {
+        Value::Null => read(404, b""),
+        record => read(200, &serde_json::to_vec(record)?),
+    }
 }
 /// An Open Library work's record: its cover and its page.
 fn work_answer(id: &str, status: u16, body: &[u8]) -> Result<Answer> {
@@ -1274,7 +1329,7 @@ mod tests {
             .await
             .unwrap();
         let keys: Vec<String> = (1..=500).map(|n| format!("wikidata:Q{n}")).collect();
-        let mut tx = key_reads(&pool).await.unwrap();
+        let mut tx = super::super::store::key_reads(&pool).await.unwrap();
         let plan: Vec<String> = sqlx::query_scalar(&format!(
             "EXPLAIN SELECT DISTINCT ON (c.id) {HELD} {HOLDERS_OF}"
         ))

@@ -82,13 +82,14 @@ async fn left(app: &axum::Router, peer: &str) -> usize {
 
 /// A page of occurrences costs a unit for each started 50 rows it may hold, one feed's as
 /// several feeds': 500 cost 10, the default 100 cost 2, 50 cost 1; a lookup of more feeds than
-/// rows costs by its feeds. A bad limit is refused before anything but its one unit is spent.
+/// rows costs by its feeds. A bad limit is refused before anything but its one unit is spent, and
+/// so is a lookup of changes with a bad limit or cursor.
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_occurrences_page_costs_a_unit_for_each_started_50_rows(pool: PgPool) {
     let id = known(&pool).await;
     let (app, _) = app(&pool, json!({"api": {"requests_per_minute": 12}}));
     let default = format!("/v1/resources/{id}/occurrences");
-    let lookup = "/v1/occurrences/lookup";
+    let (lookup, changes) = ("/v1/occurrences/lookup", "/v1/changes/lookup");
     let one = |limit: Option<usize>| {
         let mut body = json!({"resource_ids": [id]});
         if let Some(limit) = limit {
@@ -113,6 +114,20 @@ async fn an_occurrences_page_costs_a_unit_for_each_started_50_rows(pool: PgPool)
             Some(json!({"uris": uris(200), "limit": 1})),
             200,
             4,
+        ),
+        (
+            "POST",
+            changes.into(),
+            Some(json!({"uris": uris(500), "limit": 501})),
+            400,
+            1,
+        ),
+        (
+            "POST",
+            changes.into(),
+            Some(json!({"uris": uris(500), "cursor": -1})),
+            400,
+            1,
         ),
     ];
     for (n, (method, path, body, status, cost)) in cases.into_iter().enumerate() {

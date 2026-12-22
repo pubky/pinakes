@@ -476,6 +476,9 @@ pub enum DoiScope<'a> {
     Generation(i64),
     /// The DOIs an update wrote or removed a holder of.
     Dois(&'a [String]),
+    /// Every card's: an update leaves the cards it does not touch in the generation that wrote
+    /// them, and a full import begun since and abandoned took a newer one.
+    All,
 }
 /// One card per DOI: two works that share a DOI (a duplicate OpenAlex keeps) would both hold its
 /// link and keys, and a shared DOI link would join neither. Over every holder of each DOI in
@@ -491,6 +494,7 @@ pub async fn share_dois(pool: &sqlx::PgPool, scope: DoiScope<'_>) -> Result<u64>
         DoiScope::Generation(g) => (Some(g), None),
         DoiScope::Dois([]) => return Ok(0),
         DoiScope::Dois(d) => (None, Some(d)),
+        DoiScope::All => (None, None),
     };
     // Each holder of a DOI (a card with its key, or one that gave it up), ranked; the rows to
     // move: a holder past the first that still holds it, a first that gave it up.
@@ -903,6 +907,8 @@ struct Ids {
     wikidata: Option<String>,
     /// Microsoft Academic Graph's ID (a number; OpenAlex writes it as text).
     mag: Option<serde_json::Value>,
+    /// A book's ISBNs, a list of texts: in the API's records since late 2026, in no file yet.
+    isbn: Option<serde_json::Value>,
 }
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
@@ -1159,7 +1165,7 @@ const ID_AUTHORS: usize = 64;
 const ID_LOCATIONS: usize = 16;
 /// A work's identifiers, kept as data under OpenAlex's own names, each as the bare ID (the URL
 /// form OpenAlex writes, `https://orcid.org/…`, cut to its last part): `openalex`, `doi`, `mag`,
-/// `pmid`, `pmcid`, `wikidata`, `arxiv`; its locations' sources (`source`: OpenAlex's `S…`, `issn_l`,
+/// `pmid`, `pmcid`, `wikidata`, `arxiv`, `isbn`; its locations' sources (`source`: OpenAlex's `S…`, `issn_l`,
 /// `issn`), its authors' `orcid` and their institutions' `ror`.
 fn work_ids(
     id: &str,
@@ -1196,6 +1202,12 @@ fn work_ids(
     }
     if let Some(arxiv) = arxiv {
         add_id(&mut ids, "arxiv", arxiv);
+    }
+    let isbns = work.ids.isbn.as_ref().and_then(Value::as_array);
+    for isbn in isbns.into_iter().flatten().filter_map(Value::as_str) {
+        if let Some(isbn) = crate::links::isbn(&format!("isbn:{isbn}")) {
+            add_id(&mut ids, "isbn", crate::links::isbn13(&isbn));
+        }
     }
     let venues = work
         .primary_location
@@ -1359,7 +1371,7 @@ impl Importer for OpenAlex {
         match &dois {
             Some(dois) => share_dois(job.pool(), DoiScope::Dois(dois)).await?,
             // Past a million DOIs written, or taken up after its removals: a whole pass.
-            None => share_dois(job.pool(), DoiScope::Generation(job.generation())).await?,
+            None => share_dois(job.pool(), DoiScope::All).await?,
         };
         job.set_position(position(&manifest, min));
         if let Some(at) = snapshot_time(&manifest) {

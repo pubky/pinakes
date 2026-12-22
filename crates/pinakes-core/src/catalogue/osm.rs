@@ -747,12 +747,14 @@ async fn with_wikidata_fame(pool: &PgPool, on: bool, cards: &mut [Card]) -> Resu
     if keys.is_empty() {
         return Ok(());
     }
+    let mut tx = super::store::key_reads(pool).await?;
     let found: Vec<(Vec<String>, f32)> = sqlx::query_as(
-        "SELECT keys,fame FROM catalogue_card WHERE catalogue='wikidata' AND keys && $1::text[]",
+        "SELECT c.keys,c.fame FROM (SELECT DISTINCT unnest($1::text[]) AS k) k CROSS JOIN LATERAL (SELECT x.keys,x.fame,x.catalogue FROM catalogue_card x WHERE x.keys @> ARRAY[k.k] OFFSET 0) c WHERE c.catalogue='wikidata'",
     )
     .bind(&keys)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     let mut fame: HashMap<String, f32> = HashMap::new();
     for (k, f) in found {
         for key in k.into_iter().filter(|k| keys.contains(k)) {
@@ -2070,12 +2072,14 @@ pub async fn card_by_link(pool: &PgPool, id: &str) -> Result<Option<OsmCard>> {
     if !crate::model::valid_id(id) {
         return Ok(None);
     }
+    let mut tx = super::store::key_reads(pool).await?;
     let found: Vec<OsmCard> = sqlx::query_as(&format!(
-        "SELECT {OSM_CARD_COLUMNS} FROM catalogue_card WHERE catalogue='osm' AND keys @> ARRAY['url:'||$1]::text[] LIMIT 2"
+        "SELECT {OSM_CARD_COLUMNS} FROM (SELECT * FROM catalogue_card WHERE keys @> ARRAY['url:'||$1]::text[] OFFSET 0) c WHERE catalogue='osm' LIMIT 2"
     ))
     .bind(id)
-    .fetch_all(pool)
+    .fetch_all(&mut *tx)
     .await?;
+    tx.commit().await?;
     Ok(found
         .into_iter()
         .find(|c| crate::model::identity(&c.uri).is_ok_and(|(own, _, _)| own == id)))

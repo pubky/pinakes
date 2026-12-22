@@ -575,8 +575,8 @@ pub fn add_id(ids: &mut Ids, scheme: &str, value: impl Into<String>) {
     }
 }
 
-/// The address of an image a catalogue's file names for an item, when a card can show it: `https`,
-/// bounded, without a credential, and no file of Wikimedia's, whose image shows only with its
+/// The address of an image a catalogue's file names for an item, when a card can show it: `https`
+/// on a public host (no address of the reader's own network), bounded, without a credential, and no file of Wikimedia's, whose image shows only with its
 /// licence checked and its credit (`wikimedia::credited_image`).
 pub(crate) fn artwork(link: &str) -> Option<String> {
     let link = link.trim();
@@ -602,6 +602,7 @@ pub(crate) fn artwork(link: &str) -> Option<String> {
                 .is_some_and(|sub| sub.is_empty() || sub.ends_with('.'))
         });
     (url.scheme() == "https"
+        && crate::model::public_host(&url)
         && link.len() <= 512
         && !wikimedia
         && !crate::capability::contains_credential(link))

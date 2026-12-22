@@ -3346,6 +3346,32 @@ async fn exclude_type_falls_back_to_typed_branches_when_scan_has_fewer_than_cap(
     assert!(found.iter().all(|n| n.starts_with("Peak")), "{found:?}");
 }
 
+/// A catalogue whose best known cards are all of an excluded type still lists its others, though
+/// a lesser known catalogue's cards alone fill the read.
+#[sqlx::test(migrations = "../../migrations")]
+async fn exclude_type_lists_a_catalogue_whose_best_known_cards_are_excluded(pool: PgPool) {
+    for catalogue in [Catalogue::Wikidata, Catalogue::Tranco] {
+        store::ensure_state(&pool, catalogue).await.unwrap();
+    }
+    let mut cards: Vec<Card> = (1..=500)
+        .map(|n| card(n, &format!("Person {n}"), "Person", &[], None, 0.95))
+        .collect();
+    cards.extend((1000..1005).map(|n| card(n, &format!("Peak {n}"), "Mountain", &[], None, 0.9)));
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let sites: Vec<Card> = (2000..2030)
+        .map(|n| card(n, &format!("Site {n}"), "WebSite", &[], None, 0.1))
+        .collect();
+    import(&pool, Catalogue::Tranco, &sites).await;
+
+    let mut cfg = Config::default();
+    cfg.search.text_candidates = 20;
+    let router = app(&pool, cfg);
+    let res = common::get(&router, "/v1/search?exclude_type=Person&limit=10").await;
+    let found = names(&res);
+    let count = |kind: &str| found.iter().filter(|n| n.starts_with(kind)).count();
+    assert_eq!((count("Peak"), count("Site")), (5, 5), "{found:?}");
+}
+
 /// A Nexus whose every viewer has `author` as the reach set.
 async fn nexus_of_one(author: String) -> (String, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();

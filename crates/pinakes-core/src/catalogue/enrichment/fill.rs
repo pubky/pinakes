@@ -164,15 +164,18 @@ enum Service {
     /// Open Library by ISBN, and by its own IDs: two requests.
     Isbn,
     OpenLibrary,
+    /// A book's ISBNs in OpenAlex, then their editions on Open Library.
+    OpenAlex,
     Apple,
     CoverArt,
     Films,
 }
-const SERVICES: [Service; 7] = [
+const SERVICES: [Service; 8] = [
     Service::Commons,
     Service::Wikidata,
     Service::Isbn,
     Service::OpenLibrary,
+    Service::OpenAlex,
     Service::Apple,
     Service::CoverArt,
     Service::Films,
@@ -183,6 +186,7 @@ impl Service {
             "commons" => Self::Commons,
             "wikidata" => Self::Wikidata,
             "isbn" => Self::Isbn,
+            "openlibrary" if key.starts_with("openlibrary:openalex:") => Self::OpenAlex,
             "openlibrary" => Self::OpenLibrary,
             "podcast" => Self::Apple,
             "mb" => Self::CoverArt,
@@ -195,7 +199,7 @@ impl Service {
         match self {
             Self::Commons => wikimedia::FILES,
             Self::Wikidata | Self::Isbn | Self::OpenLibrary | Self::Apple => 50,
-            Self::CoverArt | Self::Films => 1,
+            Self::OpenAlex | Self::CoverArt | Self::Films => 1,
         }
     }
 }
@@ -750,7 +754,9 @@ impl Fill {
             Service::Isbn => self.isbns(&values).await?,
             Service::OpenLibrary => self.records(&values).await?,
             Service::Apple => self.shows(&values).await?,
-            Service::CoverArt | Service::Films => anyhow::bail!("asked one at a time"),
+            Service::OpenAlex | Service::CoverArt | Service::Films => {
+                anyhow::bail!("asked one at a time")
+            }
         };
         anyhow::ensure!(!answers.is_empty(), "an answer about nothing asked");
         let kind = part[0].key.split(':').next().unwrap_or_default();
@@ -864,15 +870,7 @@ impl Fill {
     async fn isbns(&self, isbns: &[String]) -> Result<Vec<(String, Result<Answer>)>> {
         let url = books::isbns_request(isbns);
         let answer = self.json(&url, FetchOptions::json()).await?;
-        anyhow::ensure!(answer.is_object(), "no editions");
-        let read = isbns.iter().map(|isbn| {
-            let record = &answer[format!("ISBN:{isbn}")]["details"];
-            let read = one(record, |status, body| {
-                edition_answer(&books::Book::Isbn(isbn.clone()), status, body)
-            });
-            (isbn.clone(), read)
-        });
-        Ok(read.collect())
+        editions(isbns, &answer)
     }
     /// Open Library's editions and works by their own IDs (`edition:OL1M`, `work:OL1W`).
     async fn records(&self, ids: &[String]) -> Result<Vec<(String, Result<Answer>)>> {
@@ -953,12 +951,5 @@ fn patience(asked: &[String]) -> Duration {
         READS_LIMIT
     } else {
         REQUEST
-    }
-}
-/// `read` of one record of an answer about many, as its own request's answer: 404 without it.
-fn one(record: &Value, read: impl FnOnce(u16, &[u8]) -> Result<Answer>) -> Result<Answer> {
-    match record {
-        Value::Null => read(404, b""),
-        record => read(200, &serde_json::to_vec(record)?),
     }
 }
