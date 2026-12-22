@@ -469,6 +469,21 @@ async fn start(
             tokio::select! {_=extras_shutdown.changed()=>break,_=tokio::time::sleep(Duration::from_secs(2))=>{}}
         }
     });
+    // The cards each catalogue that is on stores, by type, counted here so that no search does.
+    tasks.spawn(
+        "catalogue counts",
+        pinakes_core::catalogue::counts::run(
+            state.type_counts.clone(),
+            pool.clone(),
+            config
+                .catalogues
+                .enabled_names()
+                .into_iter()
+                .map(str::to_owned)
+                .collect(),
+            shutdown_rx.clone(),
+        ),
+    );
     let group_pool = pool.clone();
     let group_config = config.groups.clone();
     let mut group_shutdown = shutdown_rx.clone();

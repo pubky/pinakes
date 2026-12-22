@@ -1055,7 +1055,7 @@ pub fn search_plain_busy_count(reason: &'static str) -> u64 {
     SEARCH_PLAIN_BUSY.with_label_values(&[reason]).get()
 }
 /// Batch lookups (`POST /v1/resources/lookup`, `/v1/changes/lookup`, `/v1/occurrences/lookup`)
-/// answered 503 for want of a turn of `limits.search_plain_reads`, by why: `turn` (none free in
+/// and pages of a feed's occurrences (`GET /v1/resources/{id}/occurrences`) answered 503 for want of a turn of `limits.search_plain_reads`, by why: `turn` (none free in
 /// time), `share` (its client ran half of them while others waited).
 static LOOKUP_BUSY: std::sync::LazyLock<IntCounterVec> = std::sync::LazyLock::new(|| {
     IntCounterVec::new(
@@ -1200,7 +1200,7 @@ pub fn catalogue_joins(catalogue: &str, outcome: &'static str) -> u64 {
 }
 /// The daemon's background loops, as `pinakes_background_failures_total` and
 /// `pinakes_background_last_success_timestamp_seconds` name them (`loop`): the grouping writer,
-/// the catalogue sweep, joins and extras, the also-on worker, the same-event and same-recording
+/// the catalogue sweep, joins, extras and counts, the also-on worker, the same-event and same-recording
 /// passes and their hourly sweeps, each step of the hourly maintenance (change retention, orphan
 /// cleanup, OSM place pruning, also-on pruning, refill, the switched-off sources' values on cards
 /// no refresh reads) and its minutely search revision fold,
@@ -1210,6 +1210,7 @@ pub const BACKGROUND_LOOPS: &[&str] = &[
     "catalogue_sweep",
     "catalogue_joins",
     "catalogue_extras",
+    "catalogue_counts",
     "also_on",
     "same_event",
     "same_event_sweep",

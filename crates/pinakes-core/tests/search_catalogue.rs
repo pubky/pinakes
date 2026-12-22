@@ -2888,8 +2888,8 @@ async fn sort_recent_lists_referenced_by_newest_at_then_catalogue_cards_by_fame(
 
 /// Unfiltered `q=""` `facet=type` returns full stored counts across all enabled catalogues (even
 /// types ranked below `limits.search_text_candidates`), merges referenced resources without
-/// double-counting referenced catalogue cards, respects `type`/`exclude_type`, and invalidates on
-/// catalogue writes.
+/// double-counting referenced catalogue cards, respects `type`/`exclude_type`, and follows
+/// catalogue writes once they are counted.
 #[sqlx::test(migrations = "../../migrations")]
 async fn unfiltered_facet_type_counts_cover_all_stored_catalogue_types(pool: PgPool) {
     use tower::ServiceExt;
@@ -2966,7 +2966,10 @@ async fn unfiltered_facet_type_counts_cover_all_stored_catalogue_types(pool: PgP
 
     let mut cfg = Config::default();
     cfg.search.text_candidates = 20;
-    let router = app(&pool, cfg);
+    let state = AppState::new(pool.clone(), cfg).unwrap();
+    let on: Vec<String> = Catalogue::ALL.map(|c| c.name().to_owned()).to_vec();
+    state.type_counts.refresh(&pool, &on, None).await.unwrap();
+    let router = api::router(state.clone());
 
     let type_map = |body: &Value| -> std::collections::BTreeMap<String, i64> {
         body["facets"]["type"]
@@ -3009,15 +3012,6 @@ async fn unfiltered_facet_type_counts_cover_all_stored_catalogue_types(pool: PgP
         );
     }
 
-    // Subsequent identical request hits the cached CATALOGUE_TYPE_COUNTS without re-probing.
-    api::record_card_read_plans();
-    let _ = common::get(&router, "/v1/search?sort=activity&facet=type&limit=1").await;
-    let count_probes = api::card_read_plans()
-        .iter()
-        .filter(|p| p.to_string().contains("GROUP BY"))
-        .count();
-    assert_eq!(count_probes, 0, "expected cached type counts");
-
     // `type=` and `exclude_type=` filter the full stored counts too; for `type=Book,Movie`,
     // `Q102`'s referenced resource is `WebPage` (excluded by `type=Book,Movie`), so its underlying
     // `Book` card is listed and counted (`Book: 2`).
@@ -3059,7 +3053,7 @@ async fn unfiltered_facet_type_counts_cover_all_stored_catalogue_types(pool: PgP
     );
     assert_eq!(hosted_map.len(), 1, "{hosted_map:?}");
 
-    // ETag moves and cache invalidates when catalogue_state.updated_at moves on a new upsert.
+    // The ETag moves when a new upsert is counted.
     let send = |if_none_match: Option<&str>| {
         let router = router.clone();
         let if_none_match = if_none_match.map(str::to_owned);
@@ -3099,7 +3093,10 @@ async fn unfiltered_facet_type_counts_cover_all_stored_catalogue_types(pool: PgP
     .await
     .unwrap();
 
-    let res2 = send(Some(&etag1)).await;
+    let uncounted = send(None).await.headers()[axum::http::header::ETAG].clone();
+    state.type_counts.refresh(&pool, &on, None).await.unwrap();
+
+    let res2 = send(Some(uncounted.to_str().unwrap())).await;
     assert_eq!(res2.status(), axum::http::StatusCode::OK);
     let etag2 = res2
         .headers()
@@ -3112,6 +3109,132 @@ async fn unfiltered_facet_type_counts_cover_all_stored_catalogue_types(pool: PgP
 
     let after = common::get(&router, "/v1/search?sort=activity&facet=type&limit=1").await;
     assert_eq!(type_map(&after).get("Event").copied(), Some(1), "{after}");
+}
+
+/// The counts of `facet=type` in `page`.
+fn type_counts(page: &Value) -> std::collections::BTreeMap<String, i64> {
+    page["facets"]["type"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            (
+                e["type"].as_str().unwrap().to_owned(),
+                e["count"].as_i64().unwrap(),
+            )
+        })
+        .collect()
+}
+
+/// A search never counts a catalogue's cards, whatever was written since the last count: none of
+/// its card reads groups them.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_search_counts_no_catalogue_itself(pool: PgPool) {
+    let cards: Vec<Card> = (1..=30)
+        .map(|n| card(n, &format!("Book {n}"), "Book", &[], None, 0.5))
+        .collect();
+    let mut cfg = Config::default();
+    cfg.search.text_candidates = 20;
+    let router = app(&pool, cfg);
+    for batch in cards.chunks(15) {
+        store::ensure_state(&pool, Catalogue::Wikidata)
+            .await
+            .unwrap();
+        import(&pool, Catalogue::Wikidata, batch).await;
+        api::record_card_read_plans();
+        common::get(&router, "/v1/search?facet=type&limit=1").await;
+        let plans = api::card_read_plans();
+        assert!(!plans.is_empty());
+        for plan in plans {
+            assert!(!plan.to_string().contains("\"Aggregate\""), "{plan}");
+        }
+    }
+}
+
+/// `facet=type` answers from the last finished counts of every catalogue that is on: until each
+/// has some, it counts the cards the search lists; a count that fails (stopped at its timeout
+/// here, behind a lock) keeps the ones before it.
+#[sqlx::test(migrations = "../../migrations")]
+async fn type_counts_are_the_last_finished_ones(pool: PgPool) {
+    store::ensure_state(&pool, Catalogue::Wikidata)
+        .await
+        .unwrap();
+    let mut cards: Vec<Card> = (1..=30)
+        .map(|n| card(n, &format!("Book {n}"), "Book", &[], None, 0.5))
+        .collect();
+    cards.push(card(31, "Film", "Movie", &[], None, 0.1));
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let mut cfg = Config::default();
+    cfg.search.text_candidates = 20;
+    let state = AppState::new(pool.clone(), cfg).unwrap();
+    let router = api::router(state.clone());
+    let path = "/v1/search?facet=type&limit=1";
+    let listed = std::collections::BTreeMap::from([("Book".to_owned(), 20)]);
+    let stored =
+        std::collections::BTreeMap::from([("Book".to_owned(), 30), ("Movie".to_owned(), 1)]);
+    assert_eq!(type_counts(&common::get(&router, path).await), listed);
+    let on: Vec<String> = Catalogue::ALL.map(|c| c.name().to_owned()).to_vec();
+    let counts = &state.type_counts;
+    // One catalogue without a finished count: the listed cards still.
+    counts.refresh(&pool, &on[1..], None).await.unwrap();
+    assert_eq!(type_counts(&common::get(&router, path).await), listed);
+    counts.refresh(&pool, &on[..1], None).await.unwrap();
+    assert_eq!(type_counts(&common::get(&router, path).await), stored);
+    // A count that can't finish: the last finished ones stay.
+    import(
+        &pool,
+        Catalogue::Wikidata,
+        &[card(32, "Film Two", "Movie", &[], None, 0.1)],
+    )
+    .await;
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE catalogue_card IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let cut = Some(std::time::Duration::from_millis(50));
+    counts.refresh(&pool, &on, cut).await.unwrap_err();
+    lock.rollback().await.unwrap();
+    assert_eq!(type_counts(&common::get(&router, path).await), stored);
+    counts.refresh(&pool, &on, None).await.unwrap();
+    let page = common::get(&router, path).await;
+    assert_eq!(type_counts(&page).get("Movie"), Some(&2), "{page}");
+}
+
+/// The daemon's task counts every catalogue that is on when it starts, records its pass, and
+/// stops at the shutdown.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_counts_task_counts_at_start(pool: PgPool) {
+    use pinakes_core::catalogue::counts;
+    store::ensure_state(&pool, Catalogue::Osm).await.unwrap();
+    import(
+        &pool,
+        Catalogue::Osm,
+        &[card(1, "Bakery", "Bakery", &[], None, 0.5)],
+    )
+    .await;
+    let on = vec!["osm".to_owned(), "wikidata".to_owned()];
+    let held = std::sync::Arc::new(counts::TypeCounts::default());
+    let (stop, stopped) = tokio::sync::watch::channel(false);
+    let task = tokio::spawn(counts::run(held.clone(), pool.clone(), on.clone(), stopped));
+    let finished = tokio::time::timeout(std::time::Duration::from_secs(30), async {
+        loop {
+            if let Some(finished) = held.finished(&on) {
+                return finished;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(*finished[0], [("Bakery".to_owned(), 1)]);
+    assert!(finished[1].is_empty());
+    stop.send(true).unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(pinakes_core::telemetry::background_success("catalogue_counts") > 0);
 }
 
 /// `exclude_type` alone tries a single fame-ordered read per remaining catalogue before falling back

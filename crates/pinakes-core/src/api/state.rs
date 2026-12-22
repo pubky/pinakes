@@ -73,6 +73,9 @@ pub struct AppState {
     /// The text index a search with `q` reads its candidates from: one in memory, read up before
     /// each search, until the daemon sets its own on disk (`search_index`).
     pub search_index: Arc<crate::search_index::SearchIndex>,
+    /// The stored cards of each catalogue by type, as the daemon's task last counted them
+    /// (`catalogue::counts`); empty until it has.
+    pub type_counts: Arc<crate::catalogue::counts::TypeCounts>,
     /// The turns of heavy searches (`limits.search_heavy_searches`): facets, trending, related.
     pub(crate) heavy_searches: Arc<crate::search_index::Turns>,
     /// The turns of searches whose page Postgres reads whole outside a text turn
@@ -115,6 +118,7 @@ impl AppState {
                 index.set_catalogues(&config_catalogues);
                 index
             },
+            type_counts: Arc::default(),
             heavy_searches,
             plain_reads,
             scored: Arc::default(),
