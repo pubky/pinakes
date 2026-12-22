@@ -12,6 +12,11 @@
 //! identifiers at once where it takes them ([`Service::most`]). A request waits while an opened
 //! card's reads are under way. A service that is busy, or fails several times in a row, is left
 //! alone for a while, longer each time; its cards wait for a later walk.
+//!
+//! While Wikidata's full import runs, Wikidata is not asked: the import asks the same host for its
+//! labels, one request at a time with everything else here, and would wait behind the fill. The
+//! other services are asked as ever; the cards with an open question to Wikidata are come back to
+//! once the import has ended, however it did.
 use super::*;
 use chrono::{DateTime, Utc};
 use futures_util::future::BoxFuture;
@@ -72,8 +77,14 @@ fn batch(lane: usize) -> usize {
 /// only: a search that shows them again after a restart queues them again.
 #[derive(Default)]
 pub struct Shown {
-    waiting: [Mutex<VecDeque<(String, Plan)>>; LANES],
+    waiting: [Mutex<VecDeque<Waiting>>; LANES],
     wake: [Notify; LANES],
+}
+struct Waiting {
+    id: String,
+    plan: Plan,
+    /// Whether it has a question to Wikidata and waits for the end of its import.
+    left: bool,
 }
 impl Shown {
     /// Queue the card `id` with its plan.
@@ -84,30 +95,59 @@ impl Shown {
         let lane = lane(&ask.type_name);
         {
             let mut waiting = self.lane(lane);
-            if waiting.iter().any(|(other, _)| other == id) {
+            if waiting.iter().any(|other| other.id == id) {
                 return;
             }
             if waiting.len() >= SHOWN {
                 waiting.pop_front();
             }
-            waiting.push_back((id.to_owned(), plan));
+            waiting.push_back(Waiting {
+                id: id.to_owned(),
+                plan,
+                left: false,
+            });
         }
         self.count();
         self.wake[lane].notify_one();
     }
-    /// Up to `most` cards of `lane`, the newest first.
-    fn take(&self, lane: usize, most: usize) -> Vec<Plan> {
-        let taken = {
+    /// Up to `most` cards of `lane`, the newest first; while Wikidata's import runs (`importing`)
+    /// none of those that wait for its end.
+    fn take(&self, lane: usize, most: usize, importing: bool) -> Vec<(String, Plan)> {
+        let mut taken = vec![];
+        {
             let mut waiting = self.lane(lane);
-            let rest = waiting.len().saturating_sub(most);
-            waiting.split_off(rest)
-        };
+            let mut at = waiting.len();
+            while at > 0 && taken.len() < most {
+                at -= 1;
+                if !(importing && waiting[at].left) {
+                    taken.extend(waiting.remove(at).map(|card| (card.id, card.plan)));
+                }
+            }
+        }
         if !taken.is_empty() {
             self.count();
         }
-        taken.into_iter().rev().map(|(_, plan)| plan).collect()
+        taken
     }
-    fn lane(&self, lane: usize) -> std::sync::MutexGuard<'_, VecDeque<(String, Plan)>> {
+    /// Put the card `id` back, behind the others that wait for the end of Wikidata's import and
+    /// before all the rest: past the most that wait, the oldest is forgotten first.
+    fn leave(&self, lane: usize, id: String, plan: Plan) {
+        {
+            let mut waiting = self.lane(lane);
+            if waiting.len() >= SHOWN || waiting.iter().any(|other| other.id == id) {
+                return;
+            }
+            let left = waiting.iter().take_while(|other| other.left).count();
+            let card = Waiting {
+                id,
+                plan,
+                left: true,
+            };
+            waiting.insert(left, card);
+        }
+        self.count();
+    }
+    fn lane(&self, lane: usize) -> std::sync::MutexGuard<'_, VecDeque<Waiting>> {
         self.waiting[lane].lock().unwrap_or_else(|e| e.into_inner())
     }
     fn count(&self) {
@@ -158,6 +198,9 @@ impl Service {
             Self::CoverArt | Self::Films => 1,
         }
     }
+}
+fn wikidata(ask: &Ask) -> bool {
+    Service::of(&ask.key) == Some(Service::Wikidata)
 }
 /// A service as the fill asks it: one request at a time (`turn`).
 struct Host {
@@ -232,15 +275,23 @@ struct Unfilled {
     imageless: bool,
     /// The catalogue whose walk came to it; none for a card a search showed.
     walked: Option<&'static str>,
+    /// The ID of a card a search showed.
+    shown: Option<String>,
 }
 impl Unfilled {
     /// What to ask about it now: the best source that may still have an image, and its Wikidata
-    /// item, whose links a card nobody shared shows.
-    fn next(&self, rows: &HashMap<String, Stored>, config: &Config) -> Vec<Ask> {
+    /// item, whose links a card nobody shared shows. While Wikidata's import runs (`importing`),
+    /// as if there were no questions to Wikidata.
+    fn next(&self, rows: &HashMap<String, Stored>, config: &Config, importing: bool) -> Vec<Ask> {
         let (mut asks, _) = due(&self.plan, rows, config, self.imageless);
+        asks.retain(|ask| !(importing && wikidata(ask)));
         let mut first = true;
         asks.retain(|ask| std::mem::take(&mut first) || links_wanted(ask, self.plan.shared));
         asks
+    }
+    /// Whether it has a question to Wikidata that no answer has settled.
+    fn asks_wikidata(&self, rows: &HashMap<String, Stored>, config: &Config) -> bool {
+        self.next(rows, config, false).iter().any(wikidata)
     }
     fn has_image(&self, rows: &HashMap<String, Stored>, config: &Config) -> bool {
         let mut answers = self.plan.asks.iter().filter_map(|a| rows.get(&a.key));
@@ -256,6 +307,9 @@ struct Walk {
     /// When each catalogue is walked again at the latest, and the full import its last walk
     /// began after.
     again: HashMap<&'static str, (Instant, DateTime<Utc>)>,
+    /// The catalogues walked again as soon as Wikidata's import has ended: cards of theirs have an
+    /// open question to it.
+    left: HashSet<&'static str>,
 }
 impl Walk {
     /// Walk the catalogues that `left` names again soon: cards of theirs were passed over.
@@ -303,17 +357,22 @@ pub async fn run(pool: PgPool, reader: Reader, mut shutdown: watch::Receiver<boo
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-util"))]
 pub async fn once(pool: PgPool, reader: Reader) -> Result<()> {
+    let mut walks = Default::default();
+    Fill::new(pool, reader).whole(&mut walks).await
+}
+/// Tests: as [`once`]; then `between`; then the same fill goes on with its walks as they stand.
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-util"))]
+pub async fn twice(
+    pool: PgPool,
+    reader: Reader,
+    between: impl std::future::Future<Output = ()>,
+) -> Result<()> {
     let fill = Fill::new(pool, reader);
-    let whole = |lane| {
-        let fill = &fill;
-        async move {
-            let mut walk = Walk::default();
-            while fill.pass(lane, &mut walk).await? {}
-            anyhow::Ok(())
-        }
-    };
-    tokio::try_join!(whole(FILMS), whole(MUSIC), whole(REST))?;
-    Ok(())
+    let mut walks = Default::default();
+    fill.whole(&mut walks).await?;
+    between.await;
+    fill.whole(&mut walks).await
 }
 
 impl Fill {
@@ -337,6 +396,20 @@ impl Fill {
     }
     fn config(&self) -> &Config {
         &self.reader.cx.config
+    }
+    /// Every lane's passes until none has more.
+    #[cfg(any(test, feature = "test-util"))]
+    async fn whole(&self, [films, music, rest]: &mut [Walk; LANES]) -> Result<()> {
+        async fn lane(fill: &Fill, lane: usize, walk: &mut Walk) -> Result<()> {
+            while fill.pass(lane, walk).await? {}
+            Ok(())
+        }
+        tokio::try_join!(
+            lane(self, FILMS, films),
+            lane(self, MUSIC, music),
+            lane(self, REST, rest)
+        )?;
+        Ok(())
     }
     async fn run(&self, lane: usize) {
         let mut walk = Walk::default();
@@ -372,16 +445,18 @@ impl Fill {
     /// Fill the next cards of `lane`: those shown, and the walk's when they leave room. Whether
     /// there may be more.
     async fn pass(&self, lane: usize, walk: &mut Walk) -> Result<bool> {
-        let shown = self.reader.shown.take(lane, batch(lane));
+        let importing = self.importing().await?;
+        let shown = self.reader.shown.take(lane, batch(lane), importing);
         let mut cards: Vec<Unfilled> = shown
             .into_iter()
-            .map(|plan| Unfilled {
+            .map(|(id, plan)| Unfilled {
                 plan,
                 imageless: true,
                 walked: None,
+                shown: Some(id),
             })
             .collect();
-        self.start(lane, walk).await?;
+        self.start(lane, walk, importing).await?;
         for _ in 0..PAGES {
             if cards.len() >= batch(lane) {
                 break;
@@ -394,23 +469,49 @@ impl Fill {
             let rows = stored(&self.pool, page.iter().map(|c| &c.plan)).await?;
             let (open, done): (Vec<_>, Vec<_>) = page
                 .into_iter()
-                .partition(|card| !card.next(&rows, self.config()).is_empty());
+                .partition(|card| !card.next(&rows, self.config(), false).is_empty());
             self.count(lane, &done, &rows);
             cards.extend(open);
         }
         if cards.is_empty() {
             return Ok(!walk.ahead.is_empty());
         }
-        let (rows, whole) = self.fill(&cards).await?;
+        let (rows, whole) = self.fill(&cards, importing).await?;
         self.count(lane, &cards, &rows);
         if !whole {
             walk.again_soon(|catalogue| cards.iter().any(|c| c.walked == Some(catalogue)));
         }
+        if importing {
+            // The newest shown come first, and are put back last.
+            for card in cards.into_iter().rev() {
+                if card.asks_wikidata(&rows, self.config()) {
+                    walk.left.extend(card.walked);
+                    if let Some(id) = card.shown {
+                        self.reader.shown.leave(lane, id, card.plan);
+                    }
+                }
+            }
+        }
         Ok(true)
     }
+    /// Whether this daemon's full import of Wikidata runs now: not while it waits for its turn or
+    /// for free disk, nor after a failure until it is tried again.
+    async fn importing(&self) -> Result<bool> {
+        let wikidata = Catalogue::Wikidata.name();
+        if !self.config().catalogues.enabled_names().contains(&wikidata) {
+            return Ok(false);
+        }
+        Ok(sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM catalogue_state WHERE catalogue=$1 AND run='import' AND phase='import' AND waiting IS NULL)",
+        )
+        .bind(wikidata)
+        .fetch_one(&self.pool)
+        .await?)
+    }
     /// Begin the walks that are due: of the catalogues that have finished a full import, those not
-    /// walked since it, and those walked long enough ago.
-    async fn start(&self, lane: usize, walk: &mut Walk) -> Result<()> {
+    /// walked since it, those walked long enough ago, and those with cards left for the end of
+    /// Wikidata's import, unless it still runs (`importing`).
+    async fn start(&self, lane: usize, walk: &mut Walk, importing: bool) -> Result<()> {
         let most = self.config().api.catalogue_image_fill;
         let imported: Vec<(String, DateTime<Utc>)> = sqlx::query_as(
             "SELECT catalogue,last_import_at FROM catalogue_state WHERE catalogue=ANY($1) AND last_import_at IS NOT NULL",
@@ -425,7 +526,8 @@ impl Fill {
             let under_way = walk.ahead.iter().any(|c| c.catalogue == catalogue);
             let due = match walk.again.get(catalogue) {
                 Some((again, before)) => {
-                    *before != import || (!under_way && *again <= Instant::now())
+                    let left = !importing && walk.left.contains(catalogue);
+                    *before != import || (!under_way && (left || *again <= Instant::now()))
                 }
                 None => true,
             };
@@ -452,6 +554,7 @@ impl Fill {
             }));
             let again = Instant::now() + WALK_EVERY;
             walk.again.insert(catalogue, (again, import));
+            walk.left.remove(catalogue);
             self.walked().insert((catalogue, lane), [0, 0]);
         }
         Ok(())
@@ -501,19 +604,26 @@ impl Fill {
             imageless: !pictured[n] && plan.image.is_none(),
             plan,
             walked: Some(cursor.catalogue),
+            shown: None,
         });
         Ok((cards.collect(), next.filter(|c| c.left > 0)))
     }
 
-    /// Ask what is open about `cards`, round by round. The answers stored for them then, and
-    /// whether no service was passed over.
-    async fn fill(&self, cards: &[Unfilled]) -> Result<(HashMap<String, Stored>, bool)> {
+    /// Ask what is open about `cards`, round by round, Wikidata not while its import runs
+    /// (`importing`). The answers stored for them then, and whether no other service was passed
+    /// over.
+    async fn fill(
+        &self,
+        cards: &[Unfilled],
+        importing: bool,
+    ) -> Result<(HashMap<String, Stored>, bool)> {
         let mut whole = true;
         let mut rows = stored(&self.pool, cards.iter().map(|c| &c.plan)).await?;
         for _ in 0..ROUNDS {
             let mut seen = HashSet::new();
             let mut asks: BTreeMap<Service, Vec<Ask>> = BTreeMap::new();
-            for ask in cards.iter().flat_map(|c| c.next(&rows, self.config())) {
+            let next = |c: &Unfilled| c.next(&rows, self.config(), importing);
+            for ask in cards.iter().flat_map(next) {
                 let Some(service) = Service::of(&ask.key) else {
                     continue;
                 };

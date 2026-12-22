@@ -1268,6 +1268,128 @@ async fn the_fill_asks_for_less_or_waits(pool: PgPool) {
     );
 }
 
+/// The state row of a full import of Wikidata as its runner leaves it.
+async fn wikidata_import(pool: &PgPool, state: &str) {
+    let set =
+        "UPDATE catalogue_state SET run=NULL,phase='idle',waiting=NULL WHERE catalogue='wikidata'";
+    let to = format!("UPDATE catalogue_state SET {state} WHERE catalogue='wikidata'");
+    for statement in [set, &to] {
+        sqlx::query(statement).execute(pool).await.unwrap();
+    }
+}
+const IMPORTING: &str = "run='import',phase='import'";
+/// Items answered about, and items asked about and stored without an answer.
+async fn items_filled(pool: &PgPool) -> [i64; 2] {
+    let items = "catalogue_enrichment WHERE key LIKE 'wikidata:%'";
+    [
+        count(pool, &format!("{items} AND image IS NOT NULL")).await,
+        count(pool, items).await,
+    ]
+}
+
+/// While Wikidata's import runs the fill asks Wikidata nothing, and the others and opened cards'
+/// reads as ever; once it has ended, however it did, the same fill comes back to the cards.
+#[sqlx::test(migrations = "../../migrations")]
+async fn the_fill_leaves_wikidata_to_its_import(pool: PgPool) {
+    let (mut cards, items) = people(4);
+    // One with an item only.
+    cards[3].details.clear();
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let config = filling(100);
+    for ended in [
+        // Finished or abandoned; failed, until it is tried again; and one that waits.
+        "phase='idle'",
+        "run='import',phase='failed',last_error='api'",
+        "run='import',phase='import',waiting='free disk: short'",
+    ] {
+        sqlx::query("TRUNCATE catalogue_enrichment")
+            .execute(&pool)
+            .await
+            .unwrap();
+        let net = Arc::new(Net {
+            items: items.clone(),
+            ..Default::default()
+        });
+        wikidata_import(&pool, IMPORTING).await;
+        let app = app(&pool, config.clone(), &net).await;
+        let between = async {
+            assert_eq!(net.to("wikidata.org"), 0, "{:?}", net.seen());
+            assert_eq!(items_filled(&pool).await, [0, 0]);
+            let files = "catalogue_enrichment WHERE key LIKE 'commons:%' AND image IS NOT NULL";
+            assert_eq!(count(&pool, files).await, 3);
+            let card = open(&app, &cards[3].uri).await;
+            assert!(card["image"].is_string(), "{card}");
+            assert_eq!(net.to("wikidata.org"), 1, "{:?}", net.seen());
+            wikidata_import(&pool, ended).await;
+        };
+        enrichment::fill::twice(pool.clone(), reader(&config, &net), between)
+            .await
+            .unwrap();
+        assert_eq!(items_filled(&pool).await, [4, 4], "{ended}");
+        assert_eq!(net.to("wikidata.org"), 2, "{ended}: {:?}", net.seen());
+    }
+}
+
+/// While Wikidata's first import runs, a card's questions that come after the one to Wikidata are
+/// asked: an artist has the picture its item's card names, and its item is asked about later.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_question_after_wikidata_s_does_not_wait_for_its_import(pool: PgPool) {
+    let (cards, items) = people(1);
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    let artist = plain(
+        &format!("artist/{GROUP}"),
+        &format!("https://musicbrainz.org/artist/{GROUP}"),
+        "MusicGroup",
+        &["wikidata:Q1"],
+    );
+    import(&pool, Catalogue::Musicbrainz, &[artist]).await;
+    wikidata_import(&pool, &format!("{IMPORTING},last_import_at=NULL")).await;
+    let net = Arc::new(Net {
+        items,
+        ..Default::default()
+    });
+    let between = async {
+        assert_eq!(net.to("wikidata.org"), 0, "{:?}", net.seen());
+        let file = "catalogue_enrichment WHERE key='commons:P1.jpg' AND image IS NOT NULL";
+        assert_eq!(count(&pool, file).await, 1, "{:?}", net.seen());
+        wikidata_import(&pool, "run='import',phase='failed'").await;
+    };
+    enrichment::fill::twice(pool.clone(), reader(&filling(10), &net), between)
+        .await
+        .unwrap();
+    assert_eq!(items_filled(&pool).await, [1, 1]);
+}
+
+/// A card a search showed keeps its place for the end of Wikidata's import, though no walk comes
+/// to it.
+#[sqlx::test(migrations = "../../migrations")]
+async fn cards_a_search_showed_wait_for_wikidata_s_import(pool: PgPool) {
+    let (mut cards, items) = people(3);
+    for card in &mut cards {
+        card.details.clear();
+    }
+    import(&pool, Catalogue::Wikidata, &cards).await;
+    wikidata_import(&pool, IMPORTING).await;
+    let net = Arc::new(Net {
+        items,
+        ..Default::default()
+    });
+    let config = filling(0);
+    let reader = reader(&config, &net);
+    let app = app_with(&pool, config, reader.clone()).await;
+    get(&app, "/v1/search?type=Person&limit=2").await;
+    let between = async {
+        assert_eq!(net.seen(), Vec::<String>::new());
+        assert_eq!(items_filled(&pool).await, [0, 0]);
+        wikidata_import(&pool, "phase='idle'").await;
+    };
+    enrichment::fill::twice(pool.clone(), reader, between)
+        .await
+        .unwrap();
+    assert_eq!(items_filled(&pool).await, [2, 2]);
+    assert_eq!(net.to("wikidata.org"), 1, "{:?}", net.seen());
+}
+
 /// A busy Commons is asked once, for one card's file or one item's too, and then left alone: a
 /// file that went unread, or whose answer without an image is past its time, is not taken for one
 /// that has none.
