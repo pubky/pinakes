@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
-"""Classify a v-prefixed SemVer tag before any registry login or publication."""
+"""Classify a v-prefixed SemVer tag before any registry login or publication.
+
+The tag must name the version in Cargo.toml ([workspace.package]), which the daemon reports: v1.2.3
+for 1.2.3. Read from the working directory, the repository root.
+"""
 import re
 import sys
+import tomllib
+from pathlib import Path
 
 number = r'(?:0|[1-9][0-9]*)'
 # Numeric prerelease identifiers cannot have leading zeroes; alphanumeric ones can.
@@ -10,6 +16,10 @@ pattern = rf'v{number}\.{number}\.{number}(?P<pre>-{prerelease_id}(?:\.{prerelea
 match = re.fullmatch(pattern, sys.argv[1]) if len(sys.argv) == 2 else None
 if not match or len(sys.argv[1]) > 128:
     sys.exit('Expected a v-prefixed SemVer tag, such as v1.2.3 or v1.2.3-rc.1')
+version = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']
+if sys.argv[1] != f'v{version}':
+    sys.exit(f'::error::Tag {sys.argv[1]} is not the version in Cargo.toml ({version}); nothing is published. '
+             f'Tag v{version}, or set the version first.')
 print('latest=false' if match['pre'] else 'latest=true')
 # Underscore is allowed in Docker tags but not SemVer, so build metadata cannot
 # collide with a prerelease tag (v1.2.3+build.1 versus v1.2.3-build.1).

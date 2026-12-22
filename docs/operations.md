@@ -2067,6 +2067,13 @@ take a request each. A request that is refused or takes over five seconds is ask
 A service that says it is busy, or fails three times in a row, is left alone for its wait or a
 minute, doubling to an hour; the walk comes back to its cards after ten minutes at the earliest.
 
+While Wikidata's full import runs, the fill asks Wikidata nothing: the import asks the same host for
+its labels, one request at a time with every other request here, and would wait behind the fill. The
+other services are asked as before, and so is Wikidata about a card someone opens. When the import has
+ended or failed, the fill comes back to the cards that still have a question to Wikidata: within a
+minute, or once the walk of their catalogue under way is through. An import that waits for its turn
+or for free disk holds nothing up.
+
 How fast that is, measured on 2026-12-22 with real cards (OpenStreetMap for Switzerland, the package
 registries, a million MusicBrainz and a million Wikidata cards, samples of OpenAlex and Podcast Index;
 no TMDB key): 18,917 cards, 200 of each type, in 16 minutes. Wikidata answered about 54,000 items an
