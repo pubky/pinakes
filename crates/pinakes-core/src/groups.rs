@@ -110,13 +110,17 @@ fn evidence(row: &Value) -> Vec<String> {
         && row["type_path"]
             .as_array()
             .is_some_and(|path| path.iter().any(|t| t == "Event"));
+    let standing = standing_recordings(row);
     for key in row["hub_keys"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|_| !event)
     {
-        if let Some(key) = key.as_str().filter(|k| crate::also_on::valid_key(k)) {
+        if let Some(key) = key
+            .as_str()
+            .filter(|k| crate::also_on::valid_key(k) && !standing.contains(*k))
+        {
             keys.insert(format!("hub:{key}"));
         }
     }
@@ -125,15 +129,20 @@ fn evidence(row: &Value) -> Vec<String> {
             keys.insert(format!("ics_uid:{}", uid_hash(uid)));
         }
     }
-    if matches!(row["source"].as_str(), Some("doi" | "isbn")) {
-        // The card's own identifier comes from its URI (an alias root: `doi:…` or `isbn:…`).
-        let own = if let Some(doi) = crate::links::doi(uri) {
-            format!("doi:{doi}")
-        } else if let Some(isbn) = crate::links::isbn(uri) {
-            format!("isbn:{}", crate::links::isbn13(&isbn))
-        } else {
-            return keys.into_iter().collect();
-        };
+    // An identifier card, fetched from its registry or built from a catalogue card
+    // (`catalogue::extras` reads its registry's landing pages): its own identifier comes from its
+    // URI (an alias root: `doi:…` or `isbn:…`).
+    let registered = matches!(row["source"].as_str(), Some("doi" | "isbn"));
+    let own = if registered || row["source"] == crate::catalogue::join::SOURCE {
+        crate::links::doi(uri)
+            .map(|doi| format!("doi:{doi}"))
+            .or_else(|| {
+                crate::links::isbn(uri).map(|isbn| format!("isbn:{}", crate::links::isbn13(&isbn)))
+            })
+    } else {
+        None
+    };
+    if let Some(own) = own {
         for k in stored.iter().filter(|k| k.basis == "registry") {
             // The DOI proxy is the identifier itself, never a landing page.
             let Some(target) = k
@@ -151,7 +160,7 @@ fn evidence(row: &Value) -> Vec<String> {
                 keys.insert(format!("cite:{page}:openlibrary"));
             }
         }
-    } else {
+    } else if !registered {
         for k in stored
             .iter()
             .filter(|k| matches!(k.basis.as_str(), "cites_doi" | "cites_isbn"))
@@ -163,6 +172,38 @@ fn evidence(row: &Value) -> Vec<String> {
         }
     }
     keys.into_iter().collect()
+}
+/// The keys of a MusicBrainz catalogue card that give way on the link built from it: its
+/// recording's own MBID and its card key, when an also-on source keys the link by another
+/// recording. MusicBrainz keeps duplicates of one recording; every source keys them by the one that
+/// stands for them all (`music_sources::recording_key`), which the dump the card is from doesn't
+/// say. With both keys the link would name two recordings, which no group holds. A recording a
+/// source keys the link by too (`card_keys` lacks it) stays: then the sources disagree, and the
+/// link joins neither.
+fn standing_recordings(row: &Value) -> BTreeSet<String> {
+    let listed = |field: &str| -> BTreeSet<&str> {
+        row[field]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|k| k.starts_with("mb:recording:"))
+            .collect()
+    };
+    let card = listed("card_keys");
+    if listed("hub_keys").is_subset(&card) {
+        return BTreeSet::new();
+    }
+    card.into_iter()
+        .flat_map(|key| {
+            let mbid = key.trim_start_matches("mb:recording:");
+            [
+                Some(key.to_owned()),
+                crate::catalogue::join::card_key("musicbrainz", &format!("recording/{mbid}")),
+            ]
+        })
+        .flatten()
+        .collect()
 }
 /// The hub key namespaces that name one object, so a group holds at most one of their values: a
 /// MusicBrainz recording, release, release group or artist, a Wikidata item, an IMDb title, an
@@ -277,7 +318,7 @@ pub async fn sync(tx: &mut Transaction<'_, Postgres>, id: &str, cfg: &GroupConfi
     .bind(id)
     .fetch_all(&mut **tx)
     .await?;
-    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('unit_id',unit_id,'resource_id',id,'uri',uri,'keys',coalesce(doc->'group_keys','[]'),'type_path',type_path,'hub_keys',coalesce((SELECT jsonb_agg(h.key ORDER BY h.key) FROM (SELECT k.key FROM resource_key k WHERE k.resource_id=search_unit.id AND k.expires_at>now() AND k.source NOT IN (SELECT source FROM also_on_source_off) UNION SELECT l.key FROM derived_link l WHERE l.link_id=search_unit.id AND l.key IS NOT NULL AND l.expires_at>now() AND l.source NOT IN (SELECT source FROM also_on_source_off)) h),'[]'),'occurrence',occurrence,'source',doc->>'source','lat',ST_Y(point),'lon',ST_X(point),'start',start_at) FROM search_unit WHERE id=$1 LIMIT $2")
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('unit_id',unit_id,'resource_id',id,'uri',uri,'keys',coalesce(doc->'group_keys','[]'),'type_path',type_path,'hub_keys',coalesce((SELECT jsonb_agg(h.key ORDER BY h.key) FROM (SELECT k.key FROM resource_key k WHERE k.resource_id=search_unit.id AND k.expires_at>now() AND k.source NOT IN (SELECT source FROM also_on_source_off) UNION SELECT l.key FROM derived_link l WHERE l.link_id=search_unit.id AND l.key IS NOT NULL AND l.expires_at>now() AND l.source NOT IN (SELECT source FROM also_on_source_off)) h),'[]'),'card_keys',coalesce((SELECT jsonb_agg(k.key) FROM resource_key k WHERE k.resource_id=search_unit.id AND k.source='catalogue' AND (k.via='catalogue' OR k.via IN (SELECT source FROM also_on_source_off)) AND NOT EXISTS(SELECT 1 FROM derived_link l WHERE l.link_id=k.resource_id AND l.key=k.key AND l.expires_at>now() AND l.source NOT IN (SELECT source FROM also_on_source_off))),'[]'),'occurrence',occurrence,'source',doc->>'source','lat',ST_Y(point),'lon',ST_X(point),'start',start_at) FROM search_unit WHERE id=$1 LIMIT $2")
         .bind(id)
         .bind((cfg.max_graph_units + 1) as i64)
         .fetch_all(&mut **tx)

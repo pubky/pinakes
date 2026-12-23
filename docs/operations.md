@@ -1919,8 +1919,8 @@ Set `[catalogues.<name>] enabled = false`, or `[catalogues] enabled = false` for
   every link, each label removal with a change line ([shared links](#shared-links-a-catalogue-holds)).
   Later starts find nothing left to do. A link a later check finds built from a catalogue that is
   off, or that was dropped, is given back the same way, its read spread over the next day.
-- reads nothing for its cards: no Wikipedia summary is asked for a card built from it, and no image
-  for any of its cards. With every catalogue off, the daemon's joins task gives the links back, then checks the queue every ten
+- reads nothing for its cards: no Wikipedia summary or landing page is asked for a card built from
+  it, and no image for any of its cards. With every catalogue off, the daemon's joins task gives the links back, then checks the queue every ten
   minutes (it finds nothing there), and the extras task reads nothing.
 
 ### Shared links a catalogue holds
@@ -1978,6 +1978,14 @@ A catalogue-backed card:
   built from a card or an article it has no summary of, and when it is opened more than 30 days
   after the last read (`catalogue_extras`). A summary that carries a credential, or that would not
   fit the card, is not taken;
+- on a DOI, holds the landing pages the DOI's registry names, so the publisher's page that cites
+  the DOI joins its group as it joins a fetched DOI card's ([groups](#groups)). No catalogue names
+  them: they are kept from the card before, else asked for in the background (one `doi.org` request
+  a DOI, `catalogue_extras`), and again when the card is opened more than 30 days later;
+- of a MusicBrainz recording, gives up the recording's own keys (`mb:recording:…` and its
+  `catalogue:musicbrainz:…`) in grouping once an also-on source keys the link by another recording
+  and none by the card's: MusicBrainz keeps duplicates of one recording, and the sources key them
+  all by the one that stands for them;
 - is built again when its card changes. When the card is removed upstream, or no longer holds
   the link, the link goes back to the fetch queue: it is due at once (within the hour while more
   than 1,000 join checks are due, a large removal) and keeps its card until the fetch replaces it.
@@ -2001,7 +2009,7 @@ catalogue off nothing is looked up.
 | `pinakes_catalogue_homepage_reads_waiting` | Whether Tranco's homepage reads wait for a large catalogue's first or running full import (1) or not (0), as its last run found; `CatalogueHomepageReadsStalled` fires when no read has found a page for six hours while sites are due and this is 0 |
 | `pinakes_catalogue_join_errors_total{stage}` | Failed joins (`referenced`, `before_fetch`, `drain`) and extras reads (`extras`), each tried again; `CatalogueJoinErrors` past ten joins an hour for an hour |
 | `pinakes_catalogue_backlog{queue}`, `pinakes_catalogue_backlog_age_seconds{queue}` | Join checks (`joins`), extras reads (`extras`) and Tranco homepage reads (`homepages`) due now, and the oldest one's wait; `CatalogueJoinsBehind` past six hours of joins. Extras follow Wikipedia's pace (a request a second at most), so after a first import they lag for hours by design. Homepage reads wait for the large catalogues' first imports ([Tranco](sources/tranco_catalogue.md)) |
-| `pinakes_catalogue_join_errors_total{stage="extras"}` | Also counts a summary Wikipedia didn't answer. A check that keeps failing backs off (to an hour for joins, a day for extras) and waits outside the backlog |
+| `pinakes_catalogue_join_errors_total{stage="extras"}` | Also counts a summary Wikipedia didn't answer and landing pages a DOI's registry didn't. A check that keeps failing backs off (to an hour for joins, a day for extras) and waits outside the backlog |
 | `pinakes_catalogue_cards_total{catalogue,outcome}` | The cards each catalogue's writes read: `inserted`, `changed`, `unchanged` (stamped only), `rejected` (refused as invalid) and `removed`; `CatalogueCardsRejected` past a tenth refused in an hour, `CatalogueCardsRemoved` past a tenth of the catalogue removed in a day |
 
 To see the queues: `SELECT count(*), count(*) FILTER (WHERE due_at<=now()) AS due, min(due_at),

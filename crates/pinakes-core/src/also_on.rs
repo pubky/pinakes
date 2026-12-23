@@ -645,6 +645,12 @@ pub async fn configure(pool: &PgPool, config: &Config) -> Result<()> {
     if !changed.is_empty() {
         // Many resources' rows, in no particular order.
         crate::store::lock_writers(&mut tx, crate::store::WriteOrder::Exclusive).await?;
+        // What the table's trigger does for a source's own keys, for the catalogue's recordings a
+        // switched source confirms (`via`, `record`).
+        sqlx::query("WITH bumped AS (UPDATE resource r SET group_revision=r.group_revision+1 WHERE r.id IN (SELECT resource_id FROM resource_key WHERE source='catalogue' AND via=ANY($1) AND key COLLATE \"C\">='mb:recording:' AND key COLLATE \"C\"<'mb:recording;') RETURNING r.id) INSERT INTO group_dirty(resource_id) SELECT id FROM bumped ON CONFLICT DO NOTHING")
+            .bind(&changed)
+            .execute(&mut *tx)
+            .await?;
         // A final card is read once too (its next save makes it final again): a switch is rare.
         // Not one too complex to parse: it has no card, and only a re-extraction revives it.
         let due = sqlx::query("UPDATE resource SET final=false,next_attempt_at=now(),refresh_at=now(),priority_at=coalesce(priority_at,now()) WHERE id IN (SELECT resource_id FROM resource_key WHERE source=ANY($1) UNION SELECT resource_id FROM resource_fact WHERE source=ANY($1)) AND NOT dead_letter AND last_error IS DISTINCT FROM 'too_complex'")
@@ -1091,7 +1097,7 @@ pub async fn record(
     recordings.dedup();
     let disagrees = match recordings.as_slice() {
         [] => false,
-        [mine] => sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM resource_key WHERE resource_id=$1 AND source<>$2 AND key LIKE 'mb:recording:%' AND key<>$3 AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off))")
+        [mine] => sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM resource_key WHERE resource_id=$1 AND source<>$2 AND NOT (source='catalogue' AND (via IN ('catalogue',$2) OR via IN (SELECT source FROM also_on_source_off))) AND key LIKE 'mb:recording:%' AND key<>$3 AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off))")
             .bind(resource_id)
             .bind(source)
             .bind(*mine)
@@ -1116,6 +1122,11 @@ pub async fn record(
     // resource is regrouped as for a new key (the triggers on `key`).
     sqlx::query("UPDATE resource_key t SET key=t.key,source=$2,via=v->>'via',seen_at=now(),expires_at=$4 FROM jsonb_array_elements($3) v WHERE t.resource_id=$1 AND t.key=v->>'key' AND t.source<>$2 AND (t.expires_at<=now() OR t.source IN (SELECT source FROM also_on_source_off))")
         .bind(resource_id).bind(source).bind(Value::from(key_rows.clone())).bind(expires).execute(&mut *tx).await?;
+    // A recording the resource's catalogue card named first is one this source vouches for too:
+    // the row's `via` is this source while it does, and grouping keeps the recording beside
+    // another source's (`groups::standing_recordings`).
+    sqlx::query("UPDATE resource_key t SET key=t.key,via=CASE WHEN f.found THEN $2 ELSE 'catalogue' END FROM (SELECT k.key, EXISTS(SELECT 1 FROM jsonb_array_elements($3) v WHERE v->>'key'=k.key) AS found FROM resource_key k WHERE k.resource_id=$1 AND k.source='catalogue' AND k.key LIKE 'mb:recording:%') f WHERE t.resource_id=$1 AND t.key=f.key AND ((f.found AND (t.via='catalogue' OR t.via IN (SELECT source FROM also_on_source_off))) OR (NOT f.found AND $4 AND t.via=$2))")
+        .bind(resource_id).bind(source).bind(Value::from(key_rows.clone())).bind(keep_stored == Keep::Nothing).execute(&mut *tx).await?;
     // A key another live source vouches for keeps that source; this one adds nothing to it.
     sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) SELECT $1,v->>'key',$2,v->>'via',$4 FROM jsonb_array_elements($3) v ON CONFLICT(resource_id,key) DO UPDATE SET seen_at=now(),expires_at=greatest(resource_key.expires_at,excluded.expires_at) WHERE resource_key.source=excluded.source")
         .bind(resource_id).bind(source).bind(Value::from(key_rows)).bind(expires).execute(&mut *tx).await?;
@@ -1572,12 +1583,13 @@ struct Next {
 }
 
 /// The sources that hold rows of `resource_id`, in every table `record` writes (keys, derived
-/// links, facts, places among releases), whatever their expiry and whether the source is on.
+/// links, facts, places among releases), whatever their expiry and whether the source is on; a
+/// source that confirms a recording of the resource's catalogue card (`via`, `record`) holds that.
 async fn stored_sources(
     pool: &PgPool,
     resource_id: &str,
 ) -> Result<std::collections::HashSet<String>> {
-    Ok(sqlx::query_scalar::<_, String>("SELECT source FROM resource_key WHERE resource_id=$1 UNION SELECT source FROM derived_link WHERE resource_id=$1 UNION SELECT source FROM resource_fact WHERE resource_id=$1 UNION SELECT source FROM link_release WHERE resource_id=$1")
+    Ok(sqlx::query_scalar::<_, String>("SELECT source FROM resource_key WHERE resource_id=$1 UNION SELECT via FROM resource_key WHERE resource_id=$1 AND source='catalogue' AND via<>'catalogue' UNION SELECT source FROM derived_link WHERE resource_id=$1 UNION SELECT source FROM resource_fact WHERE resource_id=$1 UNION SELECT source FROM link_release WHERE resource_id=$1")
         .bind(resource_id)
         .fetch_all(pool)
         .await?

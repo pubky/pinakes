@@ -797,10 +797,11 @@ async fn build(
     // The summary of the card's article read before stays while it is the same card's and the
     // same article's; another is read when it is not.
     let article = super::extras::article(card);
-    let stored: Option<Value> = sqlx::query_scalar("SELECT doc FROM resource WHERE id=$1")
-        .bind(id)
-        .fetch_optional(pool)
-        .await?;
+    let (since, stored): (chrono::DateTime<chrono::Utc>, Option<Value>) =
+        sqlx::query_as("SELECT clock_timestamp(), (SELECT doc FROM resource WHERE id=$1)")
+            .bind(id)
+            .fetch_one(pool)
+            .await?;
     let stored = stored.and_then(|v| serde_json::from_value::<ResourceMeta>(v).ok());
     let kept = stored.as_ref().is_some_and(|stored| {
         stored.catalogue.as_ref().is_some_and(|c| {
@@ -817,6 +818,11 @@ async fn build(
             doc = with;
         }
     }
+    // A DOI's landing pages, which its registry names and no catalogue does, stay too.
+    let landing = crate::links::doi(uri).is_none()
+        || stored
+            .as_ref()
+            .is_some_and(|stored| super::extras::keep_landing(&mut doc, stored));
     // Marked in the join queue for a minute while the build runs: one cut off between its writes
     // (a cancelled request, a lost connection) is checked again. A row already marked keeps its
     // own mark.
@@ -857,8 +863,8 @@ async fn build(
     }
     let mut tx = pool.begin().await?;
     write_keys(&mut tx, id, keys).await?;
-    if let Some(article) = article.as_deref().filter(|_| !kept) {
-        super::extras::mark(&mut tx, id, article).await?;
+    if (article.is_some() && !kept) || !landing {
+        super::extras::mark(&mut tx, id, article.as_deref(), since).await?;
     }
     // The card the build read may have changed or gone meanwhile (its trigger's mark came before
     // this build's save): then the row is checked again now, else the build's own mark goes.
@@ -970,8 +976,9 @@ async fn write_keys(
     }
     // A key another source vouches for too is the catalogue's from now on: it never expires while
     // the card holds it, and that source's next run neither drops nor takes it back
-    // (`also_on::record` changes only its own rows).
-    sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) SELECT $1,k,$2,$2,'infinity' FROM unnest($3::text[]) k ON CONFLICT(resource_id,key) DO UPDATE SET key=excluded.key,source=excluded.source,via=excluded.via,seen_at=now(),expires_at=excluded.expires_at WHERE resource_key.source<>excluded.source")
+    // (`also_on::record` changes only its own rows). A live source it takes a recording from stays
+    // named as `via`: grouping tells such a recording from one only the card names.
+    sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) SELECT $1,k,$2,$2,'infinity' FROM unnest($3::text[]) k ON CONFLICT(resource_id,key) DO UPDATE SET key=excluded.key,source=excluded.source,via=CASE WHEN resource_key.key LIKE 'mb:recording:%' AND resource_key.expires_at>now() AND resource_key.source NOT IN (SELECT source FROM also_on_source_off) THEN resource_key.source ELSE excluded.via END,seen_at=now(),expires_at=excluded.expires_at WHERE resource_key.source<>excluded.source")
         .bind(id)
         .bind(KEY_SOURCE)
         .bind(keys)
