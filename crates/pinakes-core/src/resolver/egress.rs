@@ -2949,13 +2949,21 @@ mod tests {
         server.await.unwrap();
     }
     /// A page read asks for English, once; a read that names its type or its own language doesn't
-    /// get another.
+    /// get another, nor does a link that looks like a feed's. The longer read of a feed asks as
+    /// the page read of its address did.
     #[tokio::test]
     async fn a_page_read_asks_for_english() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        for (options, asked) in [
-            (FetchOptions::default(), Some("accept-language: en")),
+        for (path, options, asked) in [
+            ("page", FetchOptions::default(), Some("accept-language: en")),
+            ("feed.xml", FetchOptions::default(), None),
             (
+                "page",
+                crate::episodes::feed_options(),
+                Some("accept-language: en"),
+            ),
+            (
+                "page",
                 FetchOptions {
                     feed_hint: true,
                     ..Default::default()
@@ -2963,6 +2971,7 @@ mod tests {
                 None,
             ),
             (
+                "page",
                 FetchOptions {
                     accept: Some("application/json".into()),
                     ..Default::default()
@@ -2970,6 +2979,7 @@ mod tests {
                 None,
             ),
             (
+                "page",
                 FetchOptions {
                     headers: vec![(ACCEPT_LANGUAGE, "de".into())],
                     ..Default::default()
@@ -2989,7 +2999,7 @@ mod tests {
                     .unwrap();
                 String::from_utf8_lossy(&request[..read]).to_ascii_lowercase()
             });
-            let url: Url = format!("http://127.0.0.1:{}/page", addr.port())
+            let url: Url = format!("http://127.0.0.1:{}/{path}", addr.port())
                 .parse()
                 .unwrap();
             PinnedTransport
@@ -3001,7 +3011,7 @@ mod tests {
                 .lines()
                 .filter(|l| l.starts_with(ACCEPT_LANGUAGE))
                 .collect();
-            assert_eq!(languages, asked.into_iter().collect::<Vec<_>>());
+            assert_eq!(languages, asked.into_iter().collect::<Vec<_>>(), "{path}");
         }
     }
     /// A TLS failure is an answer about the host (the certificate it serves, a protocol it does

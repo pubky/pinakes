@@ -1318,6 +1318,17 @@ pub async fn prune(pool: &PgPool) -> Result<u64> {
 mod tests {
     use super::*;
 
+    /// An open database's "no cover" icon is no image of the card.
+    #[test]
+    fn a_stand_in_is_no_image() {
+        let cover = "https://covers.openlibrary.org/b/id/9293878-L.jpg";
+        assert_eq!(image_url(cover).as_deref(), Some(cover));
+        assert_eq!(
+            image_url("https://openlibrary.org/static/images/icons/avatar_book-sm.png"),
+            None
+        );
+    }
+
     /// A page's keys are read through the keys' index, however many they are.
     #[sqlx::test(migrations = "../../migrations")]
     async fn many_keys_never_read_the_whole_catalogue(pool: PgPool) {
