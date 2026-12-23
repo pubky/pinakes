@@ -17,7 +17,7 @@ MusicBrainz relates to an item gets its card from the catalogue without a fetch.
 | Keys | `mb:artist:…`, `mb:release-group:…`, `mb:recording:…`, `isrc:…`, `wikidata:Q…`, `url:…` |
 | Credit | `from: "musicbrainz"`; the card's link is its musicbrainz.org page. Its `labels` carry a `musicbrainz` credit ([Credits](../api.md#credits)) |
 | Licence | Core data CC0: nothing to show. Genres and ratings are MusicBrainz's supplementary data, CC BY-NC-SA 3.0: Pinakes shows genres as the cards' `labels` and a MusicBrainz page's `genre` fact, and ratings as a MusicBrainz page's `rating` and `rating_count` facts, each credited to `musicbrainz` in the card's `credits` with the entity's musicbrainz.org page |
-| Switch | `[catalogues.musicbrainz] enabled`, on by default; `limit` for a small instance |
+| Switch | `[catalogues.musicbrainz] enabled`, on by default; `limit` for the best known part |
 
 ## What it reads
 
@@ -40,11 +40,11 @@ past either, the read stops (`disk`).
 - **Checksums.** Each file read to its end is checked against the dump's `SHA256SUMS` before any
   card is written: a file whose SHA-256 differs, or one the list leaves out, stops the run
   (`checksum`; a file the mirror's list leaves out is not downloaded). A local dump without a
-  `SHA256SUMS` is read unchecked, and so are the files a `limit` stops reading early.
+  `SHA256SUMS` is read unchecked.
 - **Bounds.** A line longer than 128 MiB is skipped and counted. Each list of a line is read up to
   a cap (4,096 tracks a medium, 512 media, 2,048 relations, 256 aliases and genres, 64 ISRCs and
   credited artists) and the rest skipped; all the lists of one line together build at most
-  500,000 entries. Under a `limit`, a release of more than 50,000 records counts as a bad line. Of one
+  500,000 entries. Of one
   item's records at most 8,192 holding 64 MiB make its card (every one counts for its fame). The
   lines waiting for the parsing threads hold at most 64 MiB (one longer line is let through
   alone). A line that doesn't parse, or parses but names no valid MBID, is a bad line; more than
@@ -91,7 +91,7 @@ past either, the read stops (`disk`).
 | Key | When |
 | --- | --- |
 | `mb:<entity>:<mbid>` | Always |
-| `isrc:<ISRC>` | A recording's ISRCs, at most eight, each only when no other recording of the dump carries it; none under a `limit` (an ISRC unique in the subset may be shared in the dump) |
+| `isrc:<ISRC>` | A recording's ISRCs, at most eight, each only when no other recording of the dump carries it |
 | `wikidata:Q…` | An artist's or release group's `wikidata` relation, when it names exactly one item |
 | `url:<resource id>` | Each current URL relation that is a music service's page at the item's level: a recording's tracks and videos (Spotify, Apple Music, Deezer, TIDAL, YouTube, …), an artist's artist pages (also Bandcamp and Discogs artists), a release group's albums and Discogs master, and its releases' album pages (not their Discogs releases, which are editions). A recording that is a music video of exactly one song (a current `music video` relation from one recording that is no video) keys none of its pages: they stand for the song, as the [`musicbrainz`](musicbrainz.md#a-music-video) source keys them |
 
@@ -111,7 +111,8 @@ A full import runs first. After it, the importer reads `LATEST` once an hour; wh
 newer dump than the cards are from, an update runs:
 
 1. It reads the four files again and sorts the stored cards' content hashes with them.
-2. A first pass lists the stored cards the dump no longer has.
+2. A first pass lists the stored cards the dump no longer has (and, under a `limit`, those no longer
+   among the best known).
 3. The second pass writes only the cards that are new or changed; an unchanged card is not
    written. The text index takes the changes through its queue.
 4. The listed cards are removed, and so are the cards whose items the dump now makes refused
@@ -148,7 +149,7 @@ than resumed: its cursor and its sorted runs go, and the large-import turn is fr
 dump is not read again from the same source with the same `limit` (`refused`, `refused_source` and
 `refused_limit` in the state's position, [the importer rules](../operations.md#a-refused-dump-or-file)):
 the importer waits for `LATEST` to name another dump, which it reads after the usual disk check;
-another `limit` reads it again, as a new subset. An update by hand (`--update`) of the refused dump
+another `limit` reads it again, for a choice of its own. An update by hand (`--update`) of the refused dump
 ends at once, saying so and recording nothing, and so does a run whose `LATEST` names the refused
 dump again by the time it starts, unless a full import was asked for. A full import refused at its
 end has written its new and changed cards by then, as an update has; they stay until the next
@@ -181,13 +182,22 @@ goes on with the rest of its list.
 
 ## A small instance
 
-`[catalogues.musicbrainz] limit = N` imports at most N cards: the first releases of the dump whose
-recordings, release groups and credited artists fit in N, then only those release groups and
-artists. Recordings on no release are not read. The read stops once the releases are full, so a
-small limit reads a few megabytes of the release file, but the release group and artist files are
-read until every one wanted is found. A changed `limit` makes the next update a full import of the
-new subset, which removes the cards outside it. So does a `catalogue import --limit` by hand that
-differs from the daemon's: the daemon's next update imports its own subset again.
+`[catalogues.musicbrainz] limit = N` keeps the N best known cards: the artists, release groups and
+recordings on the most releases, which is also what a card's `fame` counts. Of items on equally many
+releases, the first are taken in the order artists, recordings, release groups, then by MBID; a
+recording on no release ranks with those on one.
+
+The dump is in no order of fame, so the whole of it is read all the same: 26 GB streamed for each
+dump, and as much disk under `catalogues.dir` as for all the cards (40 GB free). What a limit saves
+is the database and the text index. Once the records are sorted, one pass over them counts each
+item's releases and says which are kept (`musicbrainz's best known cards are chosen` in the log),
+before any card is written; a run cut off keeps to that choice. Each kept card is the one an import
+of everything makes. Every update chooses again from its dump: a card that comes among the best known
+is added and one that no longer is leaves.
+
+A changed `limit` makes the next update a full import, which removes the cards outside the new
+choice. So does a `catalogue import --limit` by hand that differs from the daemon's: the daemon's
+next update imports its own choice again.
 
 ## Run it by hand
 
@@ -205,7 +215,7 @@ started by hand takes up one that was cut off, else begins a new one.
   `json-dumps/` URL (`https://`). The official mirror needs `http.contact`.
 - `--limit` takes the place of the configured limit. Another limit than the cards were read with,
   below the cards stored, would remove the others (an update hands over to a full import of the
-  new subset), so it needs `--force` then, with `--update` too. `--force` also lets that import
+  new choice), so it needs `--force` then, with `--update` too. `--force` also lets that import
   remove the other cards past the shrink floor (they are what the lower limit drops), when the
   limit is below both the cards held and the limit they were read with. A full
   import with `--force` and no lower `--limit` keeps the floor: a dump that reads under half the

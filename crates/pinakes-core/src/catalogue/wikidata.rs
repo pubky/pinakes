@@ -7,8 +7,11 @@
 //! a cut-off download resumes), checked against the dump's SHA-1 when its checksum file lists it,
 //! then read from disk on several threads ([`pipeline`]): blocks decoded in parallel
 //! ([`bz2`]), lines parsed in parallel ([`entity`]), cards written in dump order. With
-//! `[catalogues.wikidata] limit` the file is read as a stream over HTTP instead, and only up to
-//! the limit. The read resumes from its last written batch ([`pipeline::Position`]). The
+//! `[catalogues.wikidata] limit` the import holds the best known items. The dump is in no order of
+//! fame (it is eight parts one after the other, each by page number), so all of it is read, as a
+//! stream over HTTP instead of a download: the cards among the best known so far ([`Known`]) are
+//! kept in a work file (`best.tsv`), and at the end the best known of them are written. The read
+//! resumes from its last written batch ([`pipeline::Position`]). The
 //! downloaded file is deleted when the import finishes. A dump that fails its checksum, changed
 //! or went upstream, reads as broken, or whose work files were lost, starts the import over
 //! from the newest dump; one that fails so [`RESTARTS`] times is refused (`run::REFUSED`), as
@@ -75,6 +78,10 @@ const DUMP_SIZE: u64 = 125_000_000_000;
 const DUMP_SIZE_MAX: u64 = 4 * DUMP_SIZE;
 /// What an update or an import read as a stream needs: the label files.
 const SMALL_NEED: u64 = 1_000_000_000;
+/// Disk a limited import needs per card of its limit: `best.tsv` holds each card that was among
+/// the best known when it was read: three to four for each one that still is at the end, of 1.5 to
+/// 2.5 KB each.
+const BEST_PER_CARD: u64 = 12 << 10;
 /// Progress is logged at most this often.
 const PROGRESS_EVERY: Duration = Duration::from_secs(60);
 
@@ -119,8 +126,8 @@ impl From {
 pub struct Wikidata {
     pub endpoints: Endpoints,
     pub from: Option<From>,
-    /// `[catalogues.wikidata] limit` (or `catalogue import --limit`): a limited import reads
-    /// the dump as a stream.
+    /// `[catalogues.wikidata] limit` (or `catalogue import --limit`): a limited import holds this
+    /// many of the best known items, and reads the dump as a stream.
     pub limit: Option<u64>,
     /// The read's threads (decoders, parsers): `pipeline::threads` by default.
     pub threads: (usize, usize),
@@ -225,6 +232,14 @@ enum Step {
         done: u64,
         asked: bool,
     },
+    /// With a limit: the best known cards of `best.tsv` written, up to byte `done`, `ties` more to
+    /// come of those no better known than the last one that fits, after the labels still unknown
+    /// were asked (`asked`).
+    Best {
+        done: u64,
+        ties: u64,
+        asked: bool,
+    },
     /// Every card written; what is left is the end of the import (the catalogue's shrink floor,
     /// the sweep). A try that resumes here only ends it again.
     Done,
@@ -236,14 +251,17 @@ struct ImportCursor {
     step: Step,
     /// Where the read resumes; none before the first batch.
     at: Option<Position>,
-    /// Cards kept so far (the limit counts these).
+    /// Cards kept so far (with a limit: in `best.tsv`).
     kept: u64,
     counts: Counts,
+    /// With a limit, the cards in `best.tsv` by how known they are, and the file's length.
+    #[serde(default)]
+    known: Known,
+    #[serde(default)]
+    best_len: u64,
     /// The label files' lengths, in step with the cards written.
     labels_len: u64,
     pending_len: u64,
-    /// The read stopped at the limit.
-    limited: bool,
     /// The limit the import started with (`catalogue import --limit` too), kept when it resumes.
     #[serde(default)]
     limit: Option<u64>,
@@ -259,13 +277,43 @@ struct ImportCursor {
     #[serde(default)]
     restarts: Option<Restarted>,
 }
+/// The cards a limited import kept, by the number of Wikipedia editions with an article
+/// ([`entity::Parsed::editions`]): enough to say which items are among the best known read so far.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct Known(Vec<u64>);
+impl Known {
+    /// Takes an item in `editions` editions while fewer than `limit` at least as known were taken.
+    /// Whether it was taken.
+    fn take(&mut self, editions: usize, limit: u64) -> bool {
+        if self.0.iter().skip(editions).sum::<u64>() >= limit {
+            return false;
+        }
+        if self.0.len() <= editions {
+            self.0.resize(editions + 1, 0);
+        }
+        self.0[editions] += 1;
+        true
+    }
+    /// What the `limit` best known of those taken are: every one in more editions than the first
+    /// number, and as many as the second in just that many (the first in the dump).
+    fn best(&self, limit: u64) -> (usize, u64) {
+        let mut room = limit;
+        for (editions, n) in self.0.iter().enumerate().rev() {
+            if *n >= room {
+                return (editions, room);
+            }
+            room -= n;
+        }
+        (0, 0)
+    }
+}
 /// The cursor an import that has to start over leaves: the next run reads the newest dump from
 /// its start, and gives up on a dump that failed [`RESTARTS`] times.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 struct Restart {
     restart: Restarted,
 }
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct Restarted {
     date: String,
     count: u32,
@@ -339,16 +387,19 @@ fn class(error: &anyhow::Error) -> Option<&'static str> {
 
 /// The label files in the work directory: `labels.tsv` (`<item number>\t<label>` lines, an
 /// empty label for an item that has none; a later line wins) and `pending.tsv`
-/// (`<card's Q-id>\t<item numbers>`).
+/// (`<card's Q-id>\t<item numbers>`); and, for a limited import, `best.tsv`
+/// (`<editions>\t<item numbers>\t<card as JSON>`).
 struct LabelFiles {
     labels: PathBuf,
     pending: PathBuf,
+    best: PathBuf,
 }
 impl LabelFiles {
     fn new(dir: &Path) -> Self {
         Self {
             labels: dir.join("labels.tsv"),
             pending: dir.join("pending.tsv"),
+            best: dir.join("best.tsv"),
         }
     }
     /// Cut a file after its last line break (a line left without one by a hard stop), if the
@@ -438,6 +489,7 @@ async fn load_labels(path: &Path) -> Result<Labels> {
     let files = LabelFiles {
         labels: path.to_owned(),
         pending: PathBuf::new(),
+        best: PathBuf::new(),
     };
     tokio::task::spawn_blocking(move || files.load_labels()).await?
 }
@@ -446,12 +498,22 @@ fn pending_entry(line: &[u8]) -> Option<(String, Vec<u32>)> {
     let line = std::str::from_utf8(line).ok()?;
     let (qid, items) = line.split_once('\t')?;
     let qid = crate::hubs::qid(qid)?;
-    let items = items
+    Some((qid, item_numbers(items)))
+}
+/// The items a line lists, separated by commas.
+fn item_numbers(items: &str) -> Vec<u32> {
+    items
         .split(',')
         .filter_map(|n| n.parse().ok())
         .take(64)
-        .collect();
-    Some((qid, items))
+        .collect()
+}
+/// One line of `best.tsv`: the editions, the items its labels come from, the card's JSON.
+fn best_entry(line: &str) -> Option<(usize, Vec<u32>, &str)> {
+    let mut parts = line.splitn(3, '\t');
+    let editions = parts.next()?.parse().ok()?;
+    let items = item_numbers(parts.next()?);
+    Some((editions, items, parts.next()?))
 }
 /// Lines appended to a file, flushed and synced before the cursor that counts them is saved.
 struct Appender {
@@ -502,6 +564,11 @@ fn pending_line(qid: &str, items: &[u32]) -> String {
     let items: Vec<String> = items.iter().map(u32::to_string).collect();
     format!("{qid}\t{}", items.join(","))
 }
+/// A card as a line of `best.tsv` (its JSON holds no line break and no tab).
+fn best_line(editions: usize, items: &[u32], card: &Card) -> Result<String> {
+    let line = pending_line(&editions.to_string(), items);
+    Ok(format!("{line}\t{}", serde_json::to_string(card)?))
+}
 
 /// Logs a long step's progress at most every [`PROGRESS_EVERY`].
 struct Progress(std::time::Instant);
@@ -532,7 +599,7 @@ impl Importer for Wikidata {
         })
     }
     fn disk_need(&self, run: Run, state: &State) -> u64 {
-        disk_need(run, state, self.from.is_some() || self.limit.is_some())
+        disk_need(run, state, self.limit, self.from.is_some())
     }
     fn update_every(&self) -> Duration {
         UPDATE_EVERY
@@ -573,10 +640,27 @@ impl Importer for Wikidata {
             stored.clone().and_then(|c| serde_json::from_value(c).ok());
         // The restarts so far: from the marker a restart left, or carried in the cursor of the
         // attempt that followed it.
-        let restarted: Option<Restarted> = stored
+        let mut restarted: Option<Restarted> = stored
             .and_then(|c| serde_json::from_value::<Restart>(c).ok())
             .map(|r| r.restart)
             .or_else(|| resumed.as_ref().and_then(|c| c.restarts.clone()));
+        // A limited import a version before `best.tsv` began wrote the dump's first cards, not its
+        // best known: it starts over (a command line's limit kept), and those it doesn't choose
+        // leave at its end.
+        let resumed = match resumed {
+            Some(c) if c.limit.is_some() && c.kept > 0 && c.known == Known::default() => {
+                let restart = Restarted {
+                    limit: c.sticky,
+                    generation_taken: true,
+                    ..restarted.take().unwrap_or_default()
+                };
+                restarted = Some(restart.clone());
+                job.new_generation_keeping(serde_json::to_value(Restart { restart })?)
+                    .await?;
+                None
+            }
+            resumed => resumed,
+        };
         let mut cursor = match resumed {
             // `--from` names another dump than the import under way: that one finishes first.
             Some(cursor)
@@ -933,13 +1017,18 @@ fn inherited_limit(state: &State) -> Option<u64> {
         .and_then(|p| p.limit);
     restarted.or(asked)
 }
-/// The free disk a run still needs ([`Importer::disk_need`]); `small` for a new import read as a
-/// stream or from a local file.
-fn disk_need(run: Run, state: &State, small: bool) -> u64 {
-    let small = small || inherited_limit(state).is_some();
+/// The free disk a run still needs ([`Importer::disk_need`]); `from`: a new import reads what
+/// `--from` names. Only an import of the whole dump downloads it; one with a limit keeps the best
+/// known cards in a file as it reads the stream.
+fn disk_need(run: Run, state: &State, limit: Option<u64>, from: bool) -> u64 {
     if run == Run::Update {
         return SMALL_NEED;
     }
+    let best = |limit: Option<u64>| {
+        let bytes = limit.map_or(0, |l| l.saturating_mul(BEST_PER_CARD));
+        bytes.min(DUMP_SIZE) + SMALL_NEED
+    };
+    let limit = limit.or_else(|| inherited_limit(state));
     let cursor: Option<ImportCursor> = state
         .cursor
         .clone()
@@ -953,14 +1042,15 @@ fn disk_need(run: Run, state: &State, small: bool) -> u64 {
             ..
         }) => left_to_download(dump.size, parts) + SPARE,
         Some(ImportCursor {
-            step: Step::Done, ..
+            step: Step::Best { .. } | Step::Done,
+            ..
         }) => SMALL_NEED,
         Some(ImportCursor {
             source: Source::Download { .. },
             ..
         }) => SPARE,
-        Some(_) => SMALL_NEED,
-        None if small => SMALL_NEED,
+        Some(c) => best(c.limit).saturating_sub(c.best_len).max(SMALL_NEED),
+        None if from || limit.is_some() => best(limit),
         None => DUMP_SIZE + SPARE,
     }
 }
@@ -992,7 +1082,7 @@ fn same_source(from: Option<&From>, source: &Source) -> bool {
 /// The import's work files: the downloaded dump and the label files.
 fn remove_files(dir: &Path, source: &Source) {
     let files = LabelFiles::new(dir);
-    let mut paths = vec![files.labels, files.pending];
+    let mut paths = vec![files.labels, files.pending, files.best];
     if let Source::Download { dump } = source {
         paths.push(dir.join(dump.file_name()));
     }
@@ -1118,7 +1208,10 @@ impl Wikidata {
     ) -> Result<ImportCursor> {
         // The command line's limit is kept; an import an update asked for, or one that starts
         // over, keeps the one kept before. The configured limit applies as it is (none: all).
-        let sticky = self.cli_limit.or_else(|| inherited_limit(job.state()));
+        let sticky = self
+            .cli_limit
+            .or_else(|| restarted.and_then(|r| r.limit))
+            .or_else(|| inherited_limit(job.state()));
         let limit = job.limit().or(sticky);
         let source = self.source(client, limit).await?;
         // A dump refused before (it failed again and again, or read no record) waits for the
@@ -1127,7 +1220,7 @@ impl Wikidata {
             return Err(job.still_refused(format!("dump {}", shown(&source.version()))));
         }
         let files = LabelFiles::new(job.dir());
-        for path in [&files.labels, &files.pending] {
+        for path in [&files.labels, &files.pending, &files.best] {
             LabelFiles::cut(path, 0)?;
         }
         let step = match &source {
@@ -1158,7 +1251,8 @@ impl Wikidata {
             counts: Counts::default(),
             labels_len: 0,
             pending_len: 0,
-            limited: false,
+            known: Known::default(),
+            best_len: 0,
             limit,
             restarts: restarted.cloned(),
             sticky,
@@ -1201,8 +1295,12 @@ impl Wikidata {
         if cursor.step == Step::Read {
             self.read(job, client, cursor).await?;
         }
-        if let Step::Labels { .. } = cursor.step {
-            self.fix_labels(job, client, cursor).await?;
+        if matches!(cursor.step, Step::Labels { .. } | Step::Best { .. }) {
+            if cursor.limit.is_some() {
+                self.write_best(job, client, cursor).await?;
+            } else {
+                self.fix_labels(job, client, cursor).await?;
+            }
             // Written before the work files go: the import's end may fail (the shrink floor)
             // and be tried again from here.
             cursor.step = Step::Done;
@@ -1219,7 +1317,9 @@ impl Wikidata {
             })?);
         }
         // `labels.tsv` stays for the updates.
-        let _ = std::fs::remove_file(LabelFiles::new(job.dir()).pending);
+        let files = LabelFiles::new(job.dir());
+        let _ = std::fs::remove_file(files.pending);
+        let _ = std::fs::remove_file(files.best);
         if let Source::Download { dump } = &cursor.source {
             let path = job.dir().join(dump.file_name());
             match std::fs::remove_file(&path) {
@@ -1241,7 +1341,7 @@ impl Wikidata {
             labels_dropped = cursor.labels_dropped,
             pending_dropped = cursor.pending_dropped,
             compressed_bytes = cursor.at.map_or(0, |p| p.bit / 8),
-            limited = cursor.limited,
+            limit = cursor.limit,
             "wikidata dump read"
         );
         Ok(())
@@ -1398,9 +1498,11 @@ impl Wikidata {
         let files = LabelFiles::new(job.dir());
         LabelFiles::cut(&files.labels, cursor.labels_len)?;
         LabelFiles::cut(&files.pending, cursor.pending_len)?;
+        LabelFiles::cut(&files.best, cursor.best_len)?;
         let mut labels = load_labels(&files.labels).await?;
         let mut label_file = Appender::open(&files.labels)?;
         let mut pending_file = Appender::open(&files.pending)?;
+        let mut best_file = Appender::open(&files.best)?;
         let first_byte = cursor.at.map_or(0, |p| p.bit / 8);
         let size = match &cursor.source {
             Source::Download { dump } | Source::Stream { dump, .. } => dump.size,
@@ -1423,12 +1525,14 @@ impl Wikidata {
         };
         let mut pipeline = pipeline::start(source, cursor.at, self.threads);
         // The limit the import started with, also when it resumes after the configuration
-        // changed (a new limit would stop an import read in full and sweep the rest).
+        // changed: one choice of cards from the dump's start to its end.
         let limit = cursor.limit;
         let mut waiting: BTreeMap<u64, pipeline::Batch> = BTreeMap::new();
         let mut next = 0u64;
         let mut total: Option<u64> = None;
         let mut cards: Vec<Card> = Vec::new();
+        // The cards kept when the cursor was last saved.
+        let mut saved = cursor.kept;
         let mut progress = Progress::new();
         // A read that failed still writes the batches parsed before the failure (until the
         // parsers are done), so the next run resumes as late as it can.
@@ -1465,49 +1569,48 @@ impl Wikidata {
                     }));
                 }
             }
-            let mut stop = false;
             while let Some(batch) = waiting.remove(&next) {
                 next += 1;
                 cursor.at = Some(batch.end);
-                stop = take_batch(
+                take_batch(
                     batch,
                     &mut labels,
                     &mut label_file,
                     &mut pending_file,
+                    &mut best_file,
                     cursor,
-                    limit,
                     &mut cards,
                 )?;
-                if cards.len() >= self.write_cards || stop {
+                let due = progress.due();
+                // Under a limit most of the dump keeps few cards: the cursor is saved once a
+                // minute then, so a read cut off there doesn't go back far.
+                if cursor.kept - saved >= self.write_cards as u64 || (due && limit.is_some()) {
                     cursor.labels_len = label_file.sync()?;
                     cursor.pending_len = pending_file.sync()?;
+                    cursor.best_len = best_file.sync()?;
+                    saved = cursor.kept;
                     job.write(&std::mem::take(&mut cards), serde_json::to_value(&*cursor)?)
                         .await?;
                 }
-                if progress.due() {
+                if due {
                     tracing::info!(
                         catalogue = "wikidata",
                         lines = cursor.counts.lines,
                         kept = cursor.kept,
+                        limit,
                         read_bytes = cursor.at.map_or(0, |p| p.bit / 8),
                         size_bytes = size,
                         "wikidata dump read so far"
                     );
                 }
-                if stop {
-                    break;
-                }
-            }
-            if stop {
-                cursor.limited = true;
-                break Ok(());
             }
         };
         pipeline.close().await;
-        if ended.is_err() && !cards.is_empty() {
+        if ended.is_err() && cursor.kept > saved {
             // The cards parsed before the failure are written: the next run resumes after them.
             cursor.labels_len = label_file.sync()?;
             cursor.pending_len = pending_file.sync()?;
+            cursor.best_len = best_file.sync()?;
             job.write(&std::mem::take(&mut cards), serde_json::to_value(&*cursor)?)
                 .await?;
         }
@@ -1520,12 +1623,107 @@ impl Wikidata {
         }
         cursor.labels_len = label_file.sync()?;
         cursor.pending_len = pending_file.sync()?;
-        cursor.step = Step::Labels {
-            done: 0,
-            asked: false,
+        cursor.best_len = best_file.sync()?;
+        cursor.step = match limit {
+            Some(limit) => Step::Best {
+                done: 0,
+                ties: cursor.known.best(limit).1,
+                asked: false,
+            },
+            None => Step::Labels {
+                done: 0,
+                asked: false,
+            },
         };
         job.write(&cards, serde_json::to_value(&*cursor)?).await?;
         Ok(())
+    }
+
+    /// Write the best known cards of `best.tsv`, in dump order, each with all its labels: the
+    /// whole dump is read, so its classes and genres are known, and the few that are not are
+    /// asked of the API first.
+    async fn write_best(
+        &self,
+        job: &mut Job<'_>,
+        client: &fetch::Client,
+        cursor: &mut ImportCursor,
+    ) -> Result<()> {
+        let (Step::Best { done, ties, asked }, Some(limit)) = (cursor.step.clone(), cursor.limit)
+        else {
+            return Ok(());
+        };
+        let files = LabelFiles::new(job.dir());
+        LabelFiles::cut(&files.labels, cursor.labels_len)?;
+        LabelFiles::cut(&files.best, cursor.best_len)?;
+        let mut labels = load_labels(&files.labels).await?;
+        let (least, _) = cursor.known.best(limit);
+        if !asked {
+            let path = files.best.clone();
+            let (unknown, known) =
+                tokio::task::spawn_blocking(move || -> Result<(BTreeSet<u32>, Labels)> {
+                    let mut unknown = BTreeSet::new();
+                    let mut best = BestCards::open(&path, 0, least, ties)?;
+                    while let Some(line) = best.next()? {
+                        let items = best_entry(line).map(|(_, items, _)| items);
+                        unknown.extend(
+                            items
+                                .unwrap_or_default()
+                                .into_iter()
+                                .filter(|n| !labels.contains_key(n)),
+                        );
+                    }
+                    Ok((unknown, labels))
+                })
+                .await??;
+            labels = known;
+            let mut appender = Appender::open(&files.labels)?;
+            let missing = unknown.len();
+            let asked = look_up_labels(
+                client,
+                &self.endpoints.api,
+                unknown,
+                &mut labels,
+                &mut appender,
+            )
+            .await?;
+            cursor.labels_len = appender.sync()?;
+            cursor.step = Step::Best {
+                done,
+                ties,
+                asked: true,
+            };
+            job.write(&[], serde_json::to_value(&*cursor)?).await?;
+            tracing::info!(
+                catalogue = "wikidata",
+                limit,
+                read = cursor.kept,
+                least_editions = least,
+                labels_unknown = missing,
+                labels_asked = asked,
+                "wikidata's best known cards are written"
+            );
+        }
+        let mut best = BestCards::open(&files.best, done, least, ties)?;
+        loop {
+            let mut cards = Vec::new();
+            while cards.len() < self.write_cards.min(super::store::BATCH_ROWS) {
+                let Some(line) = best.next()? else { break };
+                let Some((_, items, card)) = best_entry(line) else {
+                    continue;
+                };
+                let card: Card = serde_json::from_str(card).with_context(|| disk(&files.best))?;
+                cards.push(entity::resolve(card, &items, &labels).0);
+            }
+            if cards.is_empty() {
+                return Ok(());
+            }
+            cursor.step = Step::Best {
+                done: best.at,
+                ties: best.ties,
+                asked: true,
+            };
+            job.write(&cards, serde_json::to_value(&*cursor)?).await?;
+        }
     }
 
     /// Write again, with every label now known, the cards whose label items were not read when
@@ -1703,9 +1901,9 @@ impl Wikidata {
         let report = job.report();
         (job.state().cards.max(0) as u64 + report.inserted).saturating_sub(report.removed)
     }
-    /// With a limit, the changed cards that may be written: those already stored, and new ones
-    /// only while the catalogue holds fewer cards than the limit, not counting the `leaving` held
-    /// cards the page removes.
+    /// With a limit, the changed cards that may be written: those already stored, and, while the
+    /// catalogue holds fewer cards than the limit (not counting the `leaving` held cards the page
+    /// removes), new ones at least as known as the least known card held, the best known first.
     async fn within_limit(
         &self,
         job: &Job<'_>,
@@ -1718,44 +1916,93 @@ impl Wikidata {
             let ids: Vec<String> = chunk.iter().map(|c| c.source_id.clone()).collect();
             stored.extend(job.stored(&ids).await?.into_iter().map(|c| c.source_id));
         }
-        let report = job.report();
-        // Less the held cards this page removes after writing.
-        let mut held = (job.state().cards.max(0) as u64 + report.inserted)
-            .saturating_sub(report.removed)
-            .saturating_sub(leaving);
-        Ok(cards
+        let (mut keep, mut new): (Vec<Card>, Vec<Card>) = cards
             .into_iter()
-            .filter(|c| {
-                if stored.contains(&c.source_id) {
-                    true
-                } else if held < limit {
-                    held += 1;
-                    true
-                } else {
-                    false
-                }
-            })
-            .collect())
+            .partition(|c| stored.contains(&c.source_id));
+        // Less the held cards this page removes after writing.
+        let room = limit.saturating_sub(self.held(job).saturating_sub(leaving));
+        if room > 0 && !new.is_empty() {
+            // Over `catalogue_card_fame_idx`, from its end.
+            let least: Option<f32> = sqlx::query_scalar(
+                "SELECT fame FROM catalogue_card WHERE catalogue=$1 ORDER BY fame,id DESC LIMIT 1",
+            )
+            .bind(Catalogue::Wikidata.name())
+            .fetch_optional(job.pool())
+            .await?;
+            new.retain(|c| least.is_none_or(|least| c.fame >= least));
+            new.sort_by(|a, b| b.fame.total_cmp(&a.fame));
+            keep.extend(new.into_iter().take(room as usize));
+        }
+        Ok(keep)
     }
 }
 
-/// One batch read, in order: its labels into the map and its file, its cards resolved against
-/// every label known now (those still waiting listed in the pending file), up to the limit.
 /// Whether the label map takes item `n`'s label: one it holds already, or a new one under
 /// [`LABEL_MAP_CAP`] (the import, the updates and the lookups alike).
 fn room_for_label(labels: &Labels, n: u32) -> bool {
     labels.len() < LABEL_MAP_CAP || labels.contains_key(&n)
 }
-/// Whether the limit is reached.
+/// The lines of `best.tsv` that are among the best known ([`Known::best`]), in order.
+struct BestCards {
+    reader: std::io::BufReader<std::fs::File>,
+    path: PathBuf,
+    line: Vec<u8>,
+    /// The byte after the last line read.
+    at: u64,
+    /// Every card in more editions than this, and `ties` more in just as many.
+    least: usize,
+    ties: u64,
+}
+impl BestCards {
+    fn open(path: &Path, at: u64, least: usize, ties: u64) -> Result<Self> {
+        Ok(Self {
+            reader: std::io::BufReader::new(open_work_at(path, at)?),
+            path: path.to_owned(),
+            line: Vec::new(),
+            at,
+            least,
+            ties,
+        })
+    }
+    fn next(&mut self) -> Result<Option<&str>> {
+        loop {
+            self.line.clear();
+            let n = self
+                .reader
+                .read_until(b'\n', &mut self.line)
+                .with_context(|| disk(&self.path))?;
+            if n == 0 {
+                return Ok(None);
+            }
+            self.at += n as u64;
+            let editions = std::str::from_utf8(&self.line)
+                .ok()
+                .and_then(|l| l.split('\t').next())
+                .and_then(|e| e.parse::<usize>().ok());
+            match editions {
+                Some(e) if e > self.least => break,
+                Some(e) if e == self.least && self.ties > 0 => {
+                    self.ties -= 1;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        Ok(std::str::from_utf8(&self.line).ok().map(str::trim_end))
+    }
+}
+/// One batch read, in order: its labels into the map and its file; its cards resolved against
+/// every label known now (those still waiting listed in the pending file), or, with a limit, those
+/// among the best known so far into `best.tsv`.
 fn take_batch(
     batch: pipeline::Batch,
     labels: &mut Labels,
     label_file: &mut Appender,
     pending_file: &mut Appender,
+    best_file: &mut Appender,
     cursor: &mut ImportCursor,
-    limit: Option<u64>,
     cards: &mut Vec<Card>,
-) -> Result<bool> {
+) -> Result<()> {
     for (n, label) in batch.labels {
         if room_for_label(labels, n) {
             label_file.line(&label_line(n, label.as_deref()))?;
@@ -1770,10 +2017,14 @@ fn take_batch(
     crate::telemetry::catalogue_items_skipped("wikidata", "oversized_line", batch.counts.oversized);
     cursor.counts += batch.counts;
     for parsed in batch.items {
-        if limit.is_some_and(|l| cursor.kept >= l) {
-            return Ok(true);
-        }
         let Some(card) = parsed.card else { continue };
+        if let Some(limit) = cursor.limit {
+            if cursor.known.take(parsed.editions, limit) {
+                best_file.line(&best_line(parsed.editions, &parsed.label_items, &card)?)?;
+                cursor.kept += 1;
+            }
+            continue;
+        }
         let (card, complete) = entity::resolve(card, &parsed.label_items, labels);
         if !complete {
             if pending_file.len < PENDING_CAP * 64 {
@@ -1786,7 +2037,7 @@ fn take_batch(
         cursor.kept += 1;
         cards.push(card);
     }
-    Ok(limit.is_some_and(|l| cursor.kept >= l))
+    Ok(())
 }
 
 /// A file opened at byte `at` (a local `--from` file, the operator's: a link is followed).
@@ -1881,7 +2132,8 @@ mod tests {
             counts: Counts::default(),
             labels_len: 0,
             pending_len: 0,
-            limited: false,
+            known: Known::default(),
+            best_len: 0,
             limit: None,
             restarts: None,
             sticky: None,
@@ -1897,11 +2149,47 @@ mod tests {
     fn the_disk_a_run_needs() {
         let size = 100_000_000_000;
         assert_eq!(
-            disk_need(Run::Import, &state(None), false),
+            disk_need(Run::Import, &state(None), None, false),
             DUMP_SIZE + SPARE
         );
-        assert_eq!(disk_need(Run::Import, &state(None), true), SMALL_NEED);
-        assert_eq!(disk_need(Run::Update, &state(None), false), SMALL_NEED);
+        assert_eq!(disk_need(Run::Import, &state(None), None, true), SMALL_NEED);
+        // A limited import: room for the file of its best known cards, less what is written.
+        let limited = |best_len: u64| {
+            let mut c = cursor(
+                Source::Stream {
+                    dump: dump(size),
+                    since: chrono::Utc::now(),
+                },
+                Step::Read,
+            );
+            c["limit"] = 1_000_000.into();
+            c["best_len"] = best_len.into();
+            disk_need(Run::Import, &state(Some(c)), None, false)
+        };
+        let whole = 1_000_000 * BEST_PER_CARD + SMALL_NEED;
+        assert_eq!(
+            disk_need(Run::Import, &state(None), Some(1_000_000), false),
+            whole
+        );
+        assert_eq!(limited(0), whole);
+        assert_eq!(limited(5_000_000_000), whole - 5_000_000_000);
+        assert_eq!(limited(u64::MAX), SMALL_NEED);
+        // Once it is read whole that file grows no more.
+        let best = Step::Best {
+            done: 0,
+            ties: 1,
+            asked: false,
+        };
+        let mut written = cursor(Source::Download { dump: dump(size) }, best);
+        written["limit"] = 1_000_000.into();
+        assert_eq!(
+            disk_need(Run::Import, &state(Some(written)), None, false),
+            SMALL_NEED
+        );
+        assert_eq!(
+            disk_need(Run::Update, &state(None), None, false),
+            SMALL_NEED
+        );
         let half = cursor(
             Source::Download { dump: dump(size) },
             Step::Download {
@@ -1909,7 +2197,7 @@ mod tests {
             },
         );
         assert_eq!(
-            disk_need(Run::Import, &state(Some(half)), false),
+            disk_need(Run::Import, &state(Some(half)), None, false),
             size / 4 + size / 2 + SPARE
         );
         let done = cursor(
@@ -1918,7 +2206,10 @@ mod tests {
                 parts: [size / 2, size],
             },
         );
-        assert_eq!(disk_need(Run::Import, &state(Some(done)), false), SPARE);
+        assert_eq!(
+            disk_need(Run::Import, &state(Some(done)), None, false),
+            SPARE
+        );
         for step in [
             Step::Verify,
             Step::Read,
@@ -1928,12 +2219,12 @@ mod tests {
             },
         ] {
             let c = cursor(Source::Download { dump: dump(size) }, step);
-            assert_eq!(disk_need(Run::Import, &state(Some(c)), false), SPARE);
+            assert_eq!(disk_need(Run::Import, &state(Some(c)), None, false), SPARE);
         }
         // Every card written (the work files gone): only the import's end is left.
         let ended = cursor(Source::Download { dump: dump(size) }, Step::Done);
         assert_eq!(
-            disk_need(Run::Import, &state(Some(ended)), false),
+            disk_need(Run::Import, &state(Some(ended)), None, false),
             SMALL_NEED
         );
         let stream = cursor(
@@ -1944,34 +2235,77 @@ mod tests {
             Step::Read,
         );
         assert_eq!(
-            disk_need(Run::Import, &state(Some(stream)), false),
+            disk_need(Run::Import, &state(Some(stream)), None, false),
             SMALL_NEED
         );
         // A restart marker is a new import.
         let restart =
             serde_json::json!({"restart": {"date": "20261123", "count": 1, "after": "checksum"}});
         assert_eq!(
-            disk_need(Run::Import, &state(Some(restart)), false),
+            disk_need(Run::Import, &state(Some(restart)), None, false),
             DUMP_SIZE + SPARE
         );
         // A marker that carries a limit streams.
         let limited =
             serde_json::json!({"restart": {"date": "", "count": 0, "after": "", "limit": 5}});
         assert_eq!(
-            disk_need(Run::Import, &state(Some(limited)), false),
-            SMALL_NEED
+            disk_need(Run::Import, &state(Some(limited)), None, false),
+            SMALL_NEED + 5 * BEST_PER_CARD
         );
         // An import an update asked for, after a limited import: the limit carries over.
         let mut asked = state(None);
         asked.import_requested = Some("a newer dump".into());
         asked.position =
             Some(serde_json::json!({"time": "2026-11-23T00:00:00Z", "import": false, "limit": 5}));
-        assert_eq!(disk_need(Run::Import, &asked, false), SMALL_NEED);
+        assert_eq!(
+            disk_need(Run::Import, &asked, None, false),
+            SMALL_NEED + 5 * BEST_PER_CARD
+        );
         asked.import_requested = None;
-        assert_eq!(disk_need(Run::Import, &asked, false), DUMP_SIZE + SPARE);
+        assert_eq!(
+            disk_need(Run::Import, &asked, None, false),
+            DUMP_SIZE + SPARE
+        );
         // One the operator asked for reads the whole dump.
         asked.import_requested = Some(super::super::run::REQUESTED.into());
-        assert_eq!(disk_need(Run::Import, &asked, false), DUMP_SIZE + SPARE);
+        assert_eq!(
+            disk_need(Run::Import, &asked, None, false),
+            DUMP_SIZE + SPARE
+        );
+    }
+
+    /// The best known of any order of items: those kept as they come always hold the best of all,
+    /// and what is chosen of them at the end is exactly the limit, or everything below it.
+    #[test]
+    fn the_best_known_of_any_order_are_kept() {
+        let items: Vec<usize> = (0..500usize).map(|i| (i * 7919) % 41 + 1).collect();
+        for limit in [1u64, 7, 100, 499, 500, 1000] {
+            let mut known = Known::default();
+            let kept: Vec<usize> = items
+                .iter()
+                .copied()
+                .filter(|e| known.take(*e, limit))
+                .collect();
+            let (least, mut ties) = known.best(limit);
+            let mut chosen: Vec<usize> = kept
+                .into_iter()
+                .filter(|e| {
+                    let tie = *e == least && ties > 0;
+                    ties -= u64::from(tie);
+                    *e > least || tie
+                })
+                .collect();
+            chosen.sort_by(|a, b| b.cmp(a));
+            let mut best = items.clone();
+            best.sort_by(|a, b| b.cmp(a));
+            best.truncate(limit as usize);
+            assert_eq!(chosen, best, "{limit}");
+        }
+        // Kept in the cursor as a plain list.
+        let mut known = Known::default();
+        assert!(known.take(2, 1) && !known.take(2, 1) && known.take(3, 1));
+        assert_eq!(serde_json::to_string(&known).unwrap(), "[0,0,1,1]");
+        assert_eq!(known.best(1), (3, 1));
     }
 
     /// An update is due 15 minutes after the last run, or at once while an import's position

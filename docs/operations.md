@@ -171,7 +171,7 @@ A catalogue is on when both `catalogues.enabled` and its own `enabled` are true
 | `catalogues.enabled` | `true` | All catalogues. Off, Pinakes indexes only referenced links. |
 | `catalogues.dir` | `"catalogues"` | Downloads and temporary files of imports, one directory per catalogue (`catalogues/wikidata`), relative to the working directory. The container image sets `/var/lib/pinakes/catalogues`. |
 | `catalogues.<name>.enabled` | `true` | One catalogue: `wikidata`, `musicbrainz`, `osm`, `openalex`, `podcastindex`, `tranco`, `software`, `gleif` or `openfoodfacts`. |
-| `catalogues.wikidata.limit`, `catalogues.musicbrainz.limit` | none | Import at most this many items, for a small instance. None imports all. Wikidata reads its dump as a stream up to the limit instead of downloading it, and its updates add new items only below the limit ([a part of Wikidata](sources/wikidata_catalogue.md#a-part-of-wikidata)). |
+| `catalogues.wikidata.limit`, `catalogues.musicbrainz.limit` | none | Import only this many of the best known items, for a smaller instance: Wikidata's in the most Wikipedia editions ([a part of Wikidata](sources/wikidata_catalogue.md#a-part-of-wikidata)), MusicBrainz's on the most releases ([a small instance](sources/musicbrainz_catalogue.md#a-small-instance)). None imports all. The dumps are read whole either way: a limit saves database and text index, not download. Wikidata's is then read as a stream, nothing downloaded to disk. |
 | `catalogues.osm.region` | `"planet"` | `planet`, or a region of Geofabrik's OpenStreetMap extracts by its path (`europe/switzerland`). A change makes the next update a full import of the new region. |
 | `catalogues.openalex.min_citations` | `50` | Import works cited more than this many times, 0–1000000. |
 
@@ -2185,7 +2185,7 @@ against a small real sample read from the real source:
 | NAME | What it reads | Its own options |
 | --- | --- | --- |
 | `musicbrainz` | The first megabytes of each file of the two newest dumps (160 MiB in all) | `--import-only` (the newest dump, no update), `--bytes ENTITY=N` (a file's bytes) |
-| `wikidata` | The first records of the newest dump, then the real recent changes | `--limit N` (cards, default 20,000), `--window MINUTES` (the update's, default 20), `--report FILE` |
+| `wikidata` | The first records of the newest dump (a quarter more than the limit), then the real recent changes | `--limit N` (the cards kept, default 20,000), `--window MINUTES` (the update's, default 20), `--report FILE` |
 | `osm` | A Geofabrik extract a few days old, then the region's change files since | `--region R` (default `europe/liechtenstein`), `--pbf FILE`, `--days N` (default 3), `--port N` (default 18492), `--max-mb N` (one download's most, default 300) |
 | `openalex`, `podcastindex`, `software`, `tranco`, `gleif`, `openfoodfacts` | At most about 300 MB of each source; Tranco at most 50 homepages; GLEIF the first 150 MB of the level 1 archive, the relationship and mapping files, and the day's delta files; Open Food Facts the first 150 MB of the export, three taxonomies and the newest delta file | |
 

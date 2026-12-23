@@ -568,65 +568,114 @@ async fn a_music_video_of_one_song_keys_no_pages(pool: PgPool) {
     assert!(two.keys.contains(&youtube("b2")), "{:?}", two.keys);
 }
 
-/// `limit` imports the first releases whose recordings, release groups and artists fit, then only
-/// those release groups and artists (the reads stop once they have them all: the garbage after
-/// them is never read); recordings on no release are not read.
+/// `limit` keeps the cards on the most releases, wherever they stand in the dump, each as an
+/// import of everything makes it (its ISRCs too: the whole dump says which are shared). A newer
+/// dump in which others are on more releases moves the choice: the better known come, those no
+/// longer among them leave, and of equally known ones the first in key order stay.
 #[sqlx::test(migrations = "../../migrations")]
-async fn a_limit_imports_the_first_releases_that_fit(pool: PgPool) {
-    // The first release: 3 recordings, its release group and its artist make 5 items; the second
-    // edition adds none; Arovane's EP (6 more) does not fit.
-    let s = setup(&pool, Some(5));
-    let edit = |entity: &str, lines: &mut Vec<Value>| match entity {
-        // The two editions first, then Arovane.
-        "release" => lines.sort_by_key(|l| l["title"] != "A Sorta Fairytale"),
-        // The wanted ones first.
-        "release-group" => lines.sort_by_key(|l| l["id"] != SORTA_GROUP),
-        "artist" => lines.sort_by_key(|l| l["id"] != TORI_AMOS),
-        _ => {}
-    };
-    let garbage = |entity: &str| {
-        if matches!(entity, "release-group" | "artist") {
-            "not json\n".repeat(150)
-        } else {
-            String::new()
+async fn a_limit_keeps_the_best_known_cards(pool: PgPool) {
+    // Arovane's EP first: 6 items on one release. Tori Amos' single, on two, makes 5.
+    let first = |entity: &str, lines: &mut Vec<Value>| {
+        if entity == "release" {
+            lines.sort_by_key(|l| l["title"] == "A Sorta Fairytale");
         }
     };
-    let dir = pack(
-        s.root.path(),
-        B,
-        Pack {
-            edit: &edit,
-            raw: &garbage,
-            ..Pack::default()
-        },
-    );
-    let state = run(&s, &dir, Run::Import).await.unwrap();
-    let ids: Vec<String> = rows(&pool).await.into_iter().map(|r| r.source_id).collect();
-    assert_eq!(
-        ids,
-        [
-            format!("artist/{TORI_AMOS}"),
-            format!("recording/{SINGLE}"),
-            format!("recording/{PETER_PAN}"),
-            format!("recording/{MIX}"),
-            format!("release-group/{SORTA_GROUP}"),
-        ]
-    );
+    let s = setup(&pool, None);
+    let a = dump(s.root.path(), A, first);
+    run(&s, &a, Run::Import).await.unwrap();
+    let all = rows(&pool).await;
+    reset(&pool).await;
+    let s = setup(&pool, Some(5));
+    let a = dump(s.root.path(), A, first);
+    let state = run(&s, &a, Run::Import).await.unwrap();
+    let held = rows(&pool).await;
+    let sorta = [
+        format!("artist/{TORI_AMOS}"),
+        format!("recording/{SINGLE}"),
+        format!("recording/{PETER_PAN}"),
+        format!("recording/{MIX}"),
+        format!("release-group/{SORTA_GROUP}"),
+    ];
+    let ids = |rows: &[Row]| rows.iter().map(|r| r.source_id.clone()).collect::<Vec<_>>();
+    assert_eq!(ids(&held), sorta);
     assert_eq!(state.cards, 5);
-    assert_eq!(state.position, Some(json!({ "version": B, "limit": 5 })));
-    // An ISRC unique in the subset may be shared in the dump: none is a key under a limit.
-    assert!(rows(&pool)
-        .await
+    assert_eq!(state.position, Some(json!({ "version": A, "limit": 5 })));
+    for r in &held {
+        let mut whole = row(&all, &r.source_id).clone();
+        whole.version.clone_from(&r.version);
+        assert_eq!(*r, whole);
+    }
+    assert!(row(&held, &format!("recording/{MIX}"))
+        .keys
         .iter()
-        .all(|r| !r.keys.iter().any(|k| k.starts_with("isrc:"))));
-    // The fame counts both editions, which fit.
-    assert_eq!(
-        row(&rows(&pool).await, &format!("recording/{MIX}")).fame,
-        fame(2.0)
-    );
+        .any(|k| k.starts_with("isrc:")));
+
+    // Two more editions of the EP, with its first two tracks: its artist, its release group and
+    // those tracks are on three releases now.
+    let mut tracks = vec![];
+    let b = dump(s.root.path(), B, |entity, lines| {
+        if entity == "release" {
+            let ep = lines
+                .iter()
+                .find(|l| l["title"] == "Cycliph")
+                .unwrap()
+                .clone();
+            for n in 1..=2 {
+                let mut edition = ep.clone();
+                edition["id"] = json!(format!("00000000-0000-4000-8000-00000000000{n}"));
+                edition["media"][0]["tracks"]
+                    .as_array_mut()
+                    .unwrap()
+                    .truncate(2);
+                lines.push(edition);
+            }
+        }
+    });
+    for l in lines("release") {
+        if l["title"] == "Cycliph" {
+            for t in &l["media"][0]["tracks"].as_array().unwrap()[..2] {
+                tracks.push(format!(
+                    "recording/{}",
+                    t["recording"]["id"].as_str().unwrap()
+                ));
+            }
+            tracks.push(format!(
+                "artist/{}",
+                l["artist-credit"][0]["artist"]["id"].as_str().unwrap()
+            ));
+        }
+    }
+    let mut want = tracks;
+    want.push(format!("release-group/{CYCLIPH_GROUP}"));
+    want.push(format!("artist/{TORI_AMOS}"));
+    let (state, report) = run_reported(&s, importer(&s, Source::Dir(b)), Run::Update)
+        .await
+        .unwrap();
+    let after = rows(&pool).await;
+    assert_eq!(ids(&after), sorted(want));
+    assert_eq!((state.cards, report.inserted, report.removed), (5, 4, 4));
+    // The one that stayed was not written again.
+    let tori = format!("artist/{TORI_AMOS}");
+    assert_eq!(row(&after, &tori), row(&held, &tori));
+
+    // An import a version before cut off in its writes, whose read chose no best known cards: the
+    // items before its cursor are not the ones to keep, so it starts over.
+    sqlx::query("UPDATE catalogue_state SET run='import',phase='import',cursor=$1 WHERE catalogue='musicbrainz'")
+        .bind(json!({"version": A, "phase": "write", "after": format!("recording/{MIX}"), "removed": 0, "as_of": null, "source": source_id(&Source::Dir(a.clone())), "limit": 5}))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let spill = s
+        .root
+        .path()
+        .join(format!("catalogues/musicbrainz/spill-{A}"));
+    std::fs::create_dir_all(&spill).unwrap();
+    std::fs::write(spill.join("done"), r#"{"format":1,"runs":[],"as_of":null,"lines":3,"bad_lines":0,"too_long":0,"records":9,"downloaded":1,"checked":2,"seconds":1.0}"#).unwrap();
+    run(&s, &a, Run::Import).await.unwrap();
+    assert_eq!(ids(&rows(&pool).await), sorta);
 }
 
-/// A configured limit that changes hands an update over to a full import: a different subset is
+/// A configured limit that changes hands an update over to a full import: a different choice is
 /// a new import, not a change of the old one.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_changed_limit_is_a_full_import(pool: PgPool) {
@@ -1460,41 +1509,57 @@ fn extra_recordings(n: usize) -> Vec<Value> {
 
 /// A run cut off in its writes resumes from the sorted runs its read finished, merged down in
 /// passes: the dump is not read again (here it is gone), and the cards are written from the
-/// cursor on.
+/// cursor on. Under a limit the resumed run keeps to the choice the read made.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_run_cut_off_in_its_writes_resumes_from_its_sorted_runs(pool: PgPool) {
-    let s = setup(&pool, None);
+    cut_off_in_its_writes(&pool, None, CARDS + 1500).await;
+    let all: Vec<String> = rows(&pool).await.into_iter().map(|r| r.source_id).collect();
+    reset(&pool).await;
+    cut_off_in_its_writes(&pool, Some(1200), 1200).await;
+    // The single's 5 items, on two releases; Arovane, on one; then the first of the recordings.
+    let kept: Vec<String> = rows(&pool).await.into_iter().map(|r| r.source_id).collect();
+    let extra = |ids: &[String]| {
+        ids.iter()
+            .filter(|id| id.starts_with("recording/00000000-"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(extra(&kept), extra(&all)[..1194]);
+    assert!(kept.contains(&format!("release-group/{SORTA_GROUP}")));
+}
+async fn cut_off_in_its_writes(pool: &PgPool, limit: Option<u64>, cards: usize) {
+    let s = setup(pool, limit);
     let dir = dump(s.root.path(), B, |entity, lines| {
         if entity == "recording" {
             lines.extend(extra_recordings(1500));
         }
     });
     // Writes fail at an item of the second part.
-    sqlx::query("CREATE FUNCTION refuse_one() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.source_id='recording/00000000-0000-4000-8000-000000001200' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$")
-        .execute(&pool)
+    sqlx::query("CREATE OR REPLACE FUNCTION refuse_one() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.source_id='recording/00000000-0000-4000-8000-000000001100' THEN RAISE EXCEPTION 'refused'; END IF; RETURN NEW; END $$")
+        .execute(pool)
         .await
         .unwrap();
     sqlx::query("CREATE TRIGGER refuse_one BEFORE INSERT ON catalogue_card FOR EACH ROW EXECUTE FUNCTION refuse_one()")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     // A small sort memory and fan-in: many runs, merged in passes.
     let small = || importer(&s, Source::Dir(dir.clone())).sorting(1 << 16, 3);
     assert!(run_with(&s, small(), Run::Import).await.is_err());
     let written: i64 = sqlx::query_scalar("SELECT count(*) FROM catalogue_card")
-        .fetch_one(&pool)
+        .fetch_one(pool)
         .await
         .unwrap();
     assert_eq!(written, 1000);
     sqlx::query("DROP TRIGGER refuse_one ON catalogue_card")
-        .execute(&pool)
+        .execute(pool)
         .await
         .unwrap();
     for e in ENTITIES {
         std::fs::remove_file(dir.join(format!("{e}.tar.xz"))).unwrap();
     }
     let state = run_with(&s, small(), Run::Import).await.unwrap();
-    assert_eq!(state.cards, (CARDS + 1500) as i64);
+    assert_eq!(state.cards, cards as i64);
 }
 
 /// An update cut off in its writes, its list of removals in place, checks that list again from
@@ -2159,7 +2224,7 @@ async fn the_plan_polls_latest_hourly(pool: PgPool) {
         fresh().plan(&refused).await.unwrap(),
         Plan::Wait(_)
     ));
-    // Refused with another limit: read again, as the new subset it is.
+    // Refused with another limit: read again, for a choice of its own.
     let other_limit = state(
         json!({"version": A, "limit": null, "refused": B, "refused_source": m.url, "refused_limit": 5}),
     );

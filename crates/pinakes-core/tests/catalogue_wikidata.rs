@@ -6,7 +6,7 @@
 //!   reads it and writes one card per item with a Wikipedia article: canonical link, type, keys,
 //!   labels (also those of genres read after their cards, and those only the API has).
 //! - A cut-off import resumes where it stopped (a broken connection, a failed label lookup).
-//! - With a limit the dump is read as a stream and only up to the limit.
+//! - With a limit the dump is read as a stream, and the cards are its best known items.
 //! - An update applies the recent changes, one request at a time, and touches only changed
 //!   rows; a long gap waits for the next dump.
 use axum::{
@@ -766,20 +766,145 @@ async fn a_cut_off_import_resumes_where_it_stopped(pool: PgPool) {
     assert!(rows["Q42"].labels.contains(&"science-fiction".to_owned()));
 }
 
-/// With a limit, the dump is read as a stream (nothing downloaded) up to the limit.
+/// With a limit, the dump is read whole as a stream (nothing downloaded) and the cards are its
+/// best known items, wherever they stand in it: the same cards an import of everything makes, with
+/// the same labels. The work file they waited in is gone.
 #[sqlx::test(migrations = "../../migrations")]
-async fn a_limit_streams_the_dump_and_stops_at_it(pool: PgPool) {
+async fn a_limit_streams_the_dump_and_holds_its_best_known_items(pool: PgPool) {
     let m = mock();
     let base = serve(m.clone()).await;
-    let (ctx, dir) = context(&pool, Some(5));
-    let Once::Finished(state) = import(&pool, &ctx, &base).await.unwrap() else {
+    let (ctx, _all) = context(&pool, None);
+    import(&pool, &ctx, &base).await.unwrap();
+    let all = rows(&pool).await;
+    store::drop_catalogue(&pool, Catalogue::Wikidata, |_| {})
+        .await
+        .unwrap();
+    let mut fame: Vec<f32> = all.values().map(|r| r.fame).collect();
+    fame.sort_by(|a, b| b.total_cmp(a));
+    for limit in [1, 5, 12] {
+        m.ranges.lock().unwrap().clear();
+        let (ctx, dir) = context(&pool, Some(limit));
+        let Once::Finished(state) = import(&pool, &ctx, &base).await.unwrap() else {
+            panic!()
+        };
+        assert_eq!(state.cards, limit as i64);
+        assert_eq!(*m.ranges.lock().unwrap(), [0]);
+        assert_eq!(left_in(&dir), ["labels.tsv"]);
+        let held = rows(&pool).await;
+        let mut best: Vec<f32> = held.values().map(|r| r.fame).collect();
+        best.sort_by(|a, b| b.total_cmp(a));
+        assert_eq!(best, fame[..limit as usize]);
+        for (id, row) in &held {
+            assert_eq!(row.labels, all[id].labels, "{id}");
+            assert_eq!((&row.uri, &row.keys), (&all[id].uri, &all[id].keys), "{id}");
+        }
+    }
+}
+/// The files left in the importer's directory.
+fn left_in(dir: &Dir) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir.0.join("wikidata"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A limited import cut off in its read, and again while it writes its best known cards, chooses
+/// the same cards as one read in one go; one an earlier version left half way (its cursor counts
+/// cards but not how known they are) starts over, and the cards it wrote leave.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_limited_import_cut_off_keeps_to_its_choice(pool: PgPool) {
+    let m = mock();
+    let base = serve(m.clone()).await;
+    let (ctx, _dir) = context(&pool, Some(7));
+    import(&pool, &ctx, &base).await.unwrap();
+    let mut want: Vec<String> = rows(&pool).await.into_keys().collect();
+    want.sort();
+    store::drop_catalogue(&pool, Catalogue::Wikidata, |_| {})
+        .await
+        .unwrap();
+    *m.cut_stream.lock().unwrap() = Some(300_000);
+    let (ctx, _dir) = context(&pool, Some(7));
+    let mut w = Wikidata::for_config(&ctx.config);
+    w.endpoints = importer(&base).endpoints.clone();
+    w.threads = (3, 2);
+    w.write_cards = 2;
+    let w = Arc::new(w);
+    assert!(once(w.clone(), &ctx, Run::Import).await.is_err());
+    let cursor = store::state(&pool, Catalogue::Wikidata)
+        .await
+        .unwrap()
+        .unwrap()
+        .cursor
+        .unwrap();
+    assert!(cursor["kept"].as_u64().unwrap() > 0, "{cursor}");
+    assert!(
+        rows(&pool).await.is_empty(),
+        "nothing written before the end"
+    );
+    *m.fail_ranges_from.lock().unwrap() = None;
+    // The third pair of cards is refused by the database: cut off with some written.
+    sqlx::query("CREATE FUNCTION no_more() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF (SELECT count(*) FROM catalogue_card)>=4 THEN RAISE EXCEPTION 'full'; END IF; RETURN NEW; END $$")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TRIGGER no_more BEFORE INSERT ON catalogue_card FOR EACH ROW EXECUTE FUNCTION no_more()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(once(w.clone(), &ctx, Run::Import).await.is_err());
+    assert_eq!(rows(&pool).await.len(), 4);
+    sqlx::query("DROP TRIGGER no_more ON catalogue_card")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let Once::Finished(state) = once(w.clone(), &ctx, Run::Import).await.unwrap() else {
         panic!()
     };
-    assert_eq!(state.cards, 5);
-    assert_eq!(*m.ranges.lock().unwrap(), [0]);
-    assert!(std::fs::read_dir(dir.0.join("wikidata"))
-        .unwrap()
-        .all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".bz2")));
+    let mut got: Vec<String> = rows(&pool).await.into_keys().collect();
+    got.sort();
+    assert_eq!((&got, state.cards), (&want, 7));
+
+    // An earlier version's cursor over cards of its own.
+    let mut old = cursor;
+    for new in ["known", "best_len"] {
+        old.as_object_mut().unwrap().remove(new);
+    }
+    sqlx::query("UPDATE catalogue_state SET run='import',cursor=$1 WHERE catalogue='wikidata'")
+        .bind(&old)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE catalogue_card SET source_id='Q900001' WHERE source_id=$1")
+        .bind(&want[0])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let Once::Finished(state) = once(w, &ctx, Run::Import).await.unwrap() else {
+        panic!()
+    };
+    let mut got: Vec<String> = rows(&pool).await.into_keys().collect();
+    got.sort();
+    assert_eq!((&got, state.cards), (&want, 7));
+
+    // One begun with a command line's limit keeps it, with none configured: no whole import.
+    old["sticky"] = 7.into();
+    sqlx::query("UPDATE catalogue_state SET run='import',cursor=$1 WHERE catalogue='wikidata'")
+        .bind(&old)
+        .execute(&pool)
+        .await
+        .unwrap();
+    m.ranges.lock().unwrap().clear();
+    let (ctx, _dir) = context(&pool, None);
+    let Once::Finished(state) = once(importer(&base), &ctx, Run::Import).await.unwrap() else {
+        panic!()
+    };
+    let mut got: Vec<String> = rows(&pool).await.into_keys().collect();
+    got.sort();
+    assert_eq!((&got, state.cards), (&want, 7));
+    assert_eq!(*m.ranges.lock().unwrap(), [0], "a stream, not a download");
+    assert_eq!(state.position.unwrap()["limit"], 7);
 }
 
 /// A minimal item with an English article.
@@ -787,6 +912,16 @@ fn item(id: &str, name: &str) -> Value {
     json!({"type": "item", "id": id, "labels": {"en": {"language": "en", "value": name}},
         "descriptions": {}, "aliases": {}, "claims": {},
         "sitelinks": {"enwiki": {"site": "enwiki", "title": name, "badges": []}}})
+}
+/// [`item`] with articles in `editions` more editions.
+fn known_item(id: &str, name: &str, editions: usize) -> Value {
+    let mut item = item(id, name);
+    for n in 0..editions {
+        let letter = |i: usize| char::from(b'a' + (i % 26) as u8);
+        let site = format!("x{}{}wiki", letter(n / 26), letter(n));
+        item["sitelinks"][&site] = json!({"site": site, "title": name, "badges": []});
+    }
+    item
 }
 
 /// An update reads the changes since the position, fetches the changed items one request at a
@@ -960,7 +1095,7 @@ async fn a_held_item_merged_at_the_limit_is_replaced_by_the_item_it_is_now(pool:
     m.entities
         .lock()
         .unwrap()
-        .insert(merged.clone(), item("Q30", "United States"));
+        .insert(merged.clone(), known_item("Q30", "United States", 300));
     let at = (chrono::Utc::now() - chrono::Duration::minutes(5))
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
     m.changes.lock().unwrap().push((merged.clone(), at));
@@ -978,8 +1113,8 @@ async fn a_held_item_merged_at_the_limit_is_replaced_by_the_item_it_is_now(pool:
     assert_eq!((after.len(), state.cards), (5, 5));
 }
 
-/// A limited catalogue just under its limit takes new items only up to it: of two new items on
-/// one page, one joins.
+/// A limited catalogue just under its limit takes new items only up to it, and only those at least
+/// as known as the least known it holds: of two new items on one page, the better known joins.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_limited_catalogue_under_its_limit_fills_up_to_it(pool: PgPool) {
     let m = mock();
@@ -993,8 +1128,15 @@ async fn a_limited_catalogue_under_its_limit_fills_up_to_it(pool: PgPool) {
     assert_eq!(rows(&pool).await.len(), 4);
     let at = (chrono::Utc::now() - chrono::Duration::minutes(5))
         .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
-    for (id, name) in [("Q900011", "One new item"), ("Q900012", "Another new item")] {
-        m.entities.lock().unwrap().insert(id.into(), item(id, name));
+    for (id, name, editions) in [
+        ("Q900011", "One new item", 298),
+        ("Q900012", "Another new item", 299),
+        ("Q900010", "A little known item", 0),
+    ] {
+        m.entities
+            .lock()
+            .unwrap()
+            .insert(id.into(), known_item(id, name, editions));
         m.changes.lock().unwrap().push((id.into(), at.clone()));
     }
     sqlx::query("UPDATE catalogue_state SET position=jsonb_build_object('time',$1::text) WHERE catalogue='wikidata'")
@@ -1007,11 +1149,24 @@ async fn a_limited_catalogue_under_its_limit_fills_up_to_it(pool: PgPool) {
     };
     let after = rows(&pool).await;
     assert_eq!((after.len(), state.cards), (5, 5));
-    let joined = ["Q900011", "Q900012"]
-        .iter()
-        .filter(|q| after.contains_key(**q))
-        .count();
-    assert_eq!(joined, 1);
+    let joined: Vec<&str> = ["Q900010", "Q900011", "Q900012"]
+        .into_iter()
+        .filter(|q| after.contains_key(*q))
+        .collect();
+    assert_eq!(joined, ["Q900012"]);
+    // One with room again takes no item less known than those it holds.
+    store::remove(&pool, Catalogue::Wikidata, &["Q900012".to_owned()], None)
+        .await
+        .unwrap();
+    m.changes.lock().unwrap().retain(|(q, _)| q == "Q900010");
+    sqlx::query("UPDATE catalogue_state SET position=jsonb_build_object('time',$1::text) WHERE catalogue='wikidata'")
+        .bind((chrono::Utc::now() - chrono::Duration::minutes(10)).to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
+        .execute(&pool)
+        .await
+        .unwrap();
+    once(importer(&base), &ctx, Run::Update).await.unwrap();
+    assert!(m.asked.lock().unwrap().contains(&"Q900010".to_owned()));
+    assert_eq!(rows(&pool).await.len(), 4);
 }
 
 /// A position more than five days old is not caught up change by change: the update waits for

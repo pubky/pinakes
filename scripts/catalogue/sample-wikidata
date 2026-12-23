@@ -5,16 +5,17 @@ Imports the first records of Wikidata's real dump into a throwaway database with
 checks what the catalogue gives. It runs the code the daemon runs:
 1. creates the database SAMPLE_DB (default `catalogue_sample_wikidata`; refused when it exists)
    on the server of PGHOST and PGPORT, `pinakesd --migrate`;
-2. `pinakesd catalogue import wikidata --limit N` (default 20,000 cards): the newest dump read as
-   a stream, stopped at the limit (a few hundred megabytes);
+2. copies the first N + N/4 records of the newest dump (about a hundred megabytes read) into a
+   file, and runs `pinakesd catalogue import wikidata --from FILE --limit N` (default 20,000
+   cards): the best known of them;
 3. counts the cards, keys, labels and canonical links, and the table's size;
 4. starts `pinakesd` on private ports and checks that `/v1/search` finds a card by its name and
    that a shared Wikipedia link (another edition of a card's article) gets its card from the
    catalogue (`POST /v1/resolve`);
 5. `pinakesd catalogue import wikidata --update --since <WINDOW minutes ago>` (default 20): the real recent
    changes, with a configured limit of twice N (so the items the catalogue doesn't hold are asked
-   too, sitelinks first, and new ones with an article join); checks that only the items they name
-   changed;
+   too, sitelinks first, and new ones at least as known as the least known card join); checks that
+   only the items they name changed;
 6. starts `pinakesd` again with the catalogue switched off and checks that search no longer finds
    the card;
 7. drops the database and the work directory (unless `--keep`; with SAMPLE_DIR the directory
@@ -30,10 +31,11 @@ Environment:
                   ~/.config/pinakes/contact.env when unset), never printed
 Needs `psql`, `createdb`, `dropdb` (PostgreSQL with PostGIS and pg_trgm). Prints a JSON report.
 """
-import argparse, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
+import argparse, bz2, json, os, re, shutil, signal, socket, subprocess, sys, tempfile, time
 import urllib.parse, urllib.request
 
 API = "https://www.wikidata.org/w/api.php"
+DUMPS = "https://dumps.wikimedia.org/wikidatawiki/entities/"
 
 
 def fail(message):
@@ -87,6 +89,41 @@ def post_json(url, body, timeout=60):
     req = urllib.request.Request(url, data=json.dumps(body).encode(), headers={"content-type": "application/json"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return r.status, json.loads(r.read(16 << 20))
+
+
+def first_records(ua, work, n):
+    """The newest dump's first n records as a dump of their own (named and dated as it is), and the
+    compressed bytes read."""
+    def get(url):
+        return urllib.request.urlopen(urllib.request.Request(url, headers={"User-Agent": ua}), timeout=60)
+    with get(DUMPS) as r:
+        dates = sorted(set(re.findall(r'href="(\d{8})/"', r.read(4 << 20).decode())), reverse=True)
+    for date in dates:
+        name = f"wikidata-{date}-all.json.bz2"
+        try:
+            r = get(f"{DUMPS}{date}/{name}")
+        except urllib.error.HTTPError as e:
+            if e.code == 404:
+                continue
+            fail(f"the dump answered {e.code}")
+        path = os.path.join(work, name)
+        # The dump's first line is the array's "[" alone.
+        lines, size, unpack = -1, 0, bz2.BZ2Decompressor()
+        with r, bz2.open(path, "wb", compresslevel=1) as out:
+            while lines < n:
+                chunk = r.read(1 << 20)
+                if not chunk:
+                    fail("the dump ended early")
+                size += len(chunk)
+                text = unpack.decompress(chunk)
+                if lines + text.count(b"\n") >= n:
+                    text = b"\n".join(text.split(b"\n", n - lines)[:-1]) + b"\n]\n"
+                    lines = n
+                else:
+                    lines += text.count(b"\n")
+                out.write(text)
+        return path, size
+    fail("no dump at " + DUMPS)
 
 
 def write_config(path, url, work, index, listen, admin, enabled, limit):
@@ -223,16 +260,17 @@ def main():
         write_config(config, url, os.path.join(work, "catalogues"), os.path.join(work, "index"), listen, admin, True, a.limit)
         run(pinakesd, config, ["--migrate"], run_env, os.path.join(work, "migrate.log"))
         size0 = int(psql(env, db, "SELECT pg_total_relation_size('catalogue_card');"))
-        # 2. The import, as the daemon's task runs it.
-        secs, rss, log = run(pinakesd, config, ["catalogue", "import", "wikidata", "--limit", str(a.limit)], run_env, os.path.join(work, "import.log"))
+        # 2. The import, as the daemon's task runs it, of the dump's first records.
+        records = a.limit + a.limit // 4
+        dump, downloaded = first_records(f"pinakes-catalogue-sample (+https://pubky.app; {who})", work, records)
+        report.update(records=records, downloaded_bytes=downloaded)
+        secs, rss, log = run(pinakesd, config, ["catalogue", "import", "wikidata", "--from", dump, "--limit", str(a.limit)], run_env, os.path.join(work, "import.log"))
         def logged(message):
             found = [json.loads(l) for l in log.splitlines() if l.startswith("{") and f'"{message}"' in l]
             return found[-1].get("fields", found[-1]) if found else {}
-        fields = dict(logged("wikidata cards get the labels read after them"), **logged("wikidata dump read"))
+        fields = dict(logged("wikidata's best known cards are written"), **logged("wikidata dump read"))
         report["import"] = {"seconds": secs, "peak_rss_kb": rss, "dump": psql(env, db, "SELECT upstream_version FROM catalogue_state WHERE catalogue='wikidata';"),
-                            **{k: fields.get(k) for k in ("lines", "kept", "no_article", "wikimedia_pages", "unusable", "other", "bad", "oversized", "compressed_bytes", "pending", "labels_unknown", "labels_asked")}}
-        # The stream is read up to where the read stopped, and a few chunks beyond.
-        report["import"]["downloaded_bytes_about"] = fields.get("compressed_bytes")
+                            **{k: fields.get(k) for k in ("lines", "kept", "no_article", "wikimedia_pages", "unusable", "other", "bad", "oversized", "compressed_bytes", "least_editions", "labels_unknown", "labels_asked")}}
         lines = fields.get("lines") or 0
         report["import"]["records_per_second"] = round(lines / secs) if secs else None
         # 3. What the cards hold.
@@ -252,6 +290,7 @@ def main():
         report["with_related"] = int(q("SELECT count(*) FROM catalogue_card WHERE cardinality(related_uris)>0;"))
         report["types"] = dict(l.split("|") for l in q("SELECT type, count(*) FROM catalogue_card GROUP BY 1 ORDER BY 2 DESC LIMIT 12;").splitlines())
         report["top_labels"] = q("SELECT l||':'||count(*) FROM catalogue_card, unnest(labels) l GROUP BY l ORDER BY count(*) DESC LIMIT 10;").splitlines()
+        os.remove(dump)
         if report["cards"] != report["state_cards"] or report["wikipedia_links"] != report["cards"]:
             fail("cards, state count or canonical links disagree")
         if report["with_key"]["wikidata"] != report["cards"] or report["with_labels"] == 0 or report["with_key"]["url"] != report["cards"]:
@@ -286,7 +325,7 @@ def main():
             stop(daemon)
         # 5. The update from the real recent changes, with room under the limit (twice the
         # import's, configured): the items it doesn't hold are asked too, sitelinks first, and new
-        # items with an article join (a catalogue at its limit would ask only its own).
+        # items known enough join (a catalogue at its limit would ask only its own).
         write_config(config, url, os.path.join(work, "catalogues"), os.path.join(work, "index"), listen, admin, True, a.limit * 2)
         since = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() - a.window * 60))
         t0 = q("SELECT now();")

@@ -41,7 +41,7 @@ const RELATED_SITES: usize = 3;
 /// property.
 const LABEL_ITEMS: usize = 16;
 /// Fame is the number of Wikipedia editions on a log scale: an item in 300 or more is 1.
-const FAME_EDITIONS: f64 = 300.0;
+const FAME_EDITIONS: usize = 300;
 /// The other names a card keeps from the item's aliases and labels in other languages.
 const OTHER_NAMES: usize = 15;
 /// Languages a name and other names come from, in this order (then any other).
@@ -386,6 +386,9 @@ pub struct Parsed {
     /// The entity's own label, when it is a class or a genre others may name: `None` inside is
     /// an item whose label makes no tag label.
     pub label: Option<(u32, Option<Box<str>>)>,
+    /// The Wikipedia editions with an article on a kept item, at most [`FAME_EDITIONS`]: how known
+    /// it is, in the order of its card's fame.
+    pub editions: usize,
     /// What kind of line it was.
     pub kind: Kind,
 }
@@ -508,6 +511,7 @@ pub fn parse_entity(entity: Value, labels: &Labels) -> Parsed {
         Some((card, label_items)) => {
             parsed.card = Some(resolve(card, &label_items, labels).0);
             parsed.label_items = label_items;
+            parsed.editions = articles.len().min(FAME_EDITIONS);
             parsed.kind = Kind::Kept;
         }
         None => parsed.kind = Kind::Unusable,
@@ -744,7 +748,7 @@ fn card(
         .collect();
     related_uris.extend(repo.map(|r| r.url()));
     let editions = articles.len() as f64;
-    let fame = ((1.0 + editions).ln() / (1.0 + FAME_EDITIONS).ln()).min(1.0) as f32;
+    let fame = ((1.0 + editions).ln() / (1.0 + FAME_EDITIONS as f64).ln()).min(1.0) as f32;
     // The file of its image on Wikimedia Commons: shown only once Commons says it is free
     // (`catalogue::enrichment`).
     let mut details = serde_json::Map::new();
