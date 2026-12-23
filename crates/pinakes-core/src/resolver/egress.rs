@@ -644,10 +644,18 @@ impl Transport for PinnedTransport {
                 .clone()
                 .unwrap_or_else(|| default_accept(url)),
         );
-        // A page read (its caller names no type) asks for English: a site in several languages
-        // else answers in the language of the country the server stands in, so a card's text
-        // depended on where Pinakes runs. A site in one language answers in its own.
-        if options.accept.is_none() && !options.headers.iter().any(|(k, _)| *k == ACCEPT_LANGUAGE) {
+        // A page read (its caller names no type, and the link is no feed) asks for English: a site
+        // in several languages else answers in the language of the country the server stands in,
+        // so a card's text depended on where Pinakes runs. A site in one language answers in its
+        // own.
+        if options.accept.is_none()
+            && !options.feed_hint
+            && default_accept(url).starts_with(ALLOWED_TYPES[0])
+            && !options
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(ACCEPT_LANGUAGE))
+        {
             request = request.header(ACCEPT_LANGUAGE, "en");
         }
         for (key, value) in &options.headers {
@@ -2945,6 +2953,13 @@ mod tests {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         for (options, asked) in [
             (FetchOptions::default(), Some("accept-language: en")),
+            (
+                FetchOptions {
+                    feed_hint: true,
+                    ..Default::default()
+                },
+                None,
+            ),
             (
                 FetchOptions {
                     accept: Some("application/json".into()),

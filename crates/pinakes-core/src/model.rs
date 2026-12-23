@@ -195,7 +195,7 @@ const STAND_INS: &[(&str, &str)] = &[
     ("podcastindex.org", "/android-chrome-"),
 ];
 /// Whether `s` is such an image ([`STAND_INS`]): a card without one shows more.
-fn stand_in(s: &str) -> bool {
+pub(crate) fn stand_in(s: &str) -> bool {
     url::Url::parse(s).is_ok_and(|url| {
         url.host_str().is_some_and(|host| {
             let host = host.strip_prefix("www.").unwrap_or(host);
@@ -807,11 +807,10 @@ impl ResourceMeta {
         // A site's name is short where it is set; here it only loses a NUL.
         truncate(&mut self.site, 512);
         // Clients load an image from where it is named: a web link's host is a named public one.
-        if self
-            .image
-            .as_ref()
-            .is_some_and(|s| s.len() > 2048 || private_web_link(s) || stand_in(s))
-        {
+        if self.image.as_ref().is_some_and(|s| {
+            // A link that is the image itself keeps it.
+            s.len() > 2048 || private_web_link(s) || (stand_in(s) && *s != self.url)
+        }) {
             self.image = None;
         }
         self.stream = self.stream.take().and_then(|s| {
@@ -1804,6 +1803,16 @@ mod tests {
             doc.image = Some(image.into());
             assert_eq!(doc.bounded(&[]).unwrap().image.is_some(), kept, "{image}");
         }
+        // The link of the image itself shows it.
+        let logo = "https://arxiv.org/static/browse/0.3.4/images/arxiv-logo-fb.png";
+        let mut doc = ResourceMeta::new(logo, "web", 100);
+        doc.image = Some(logo.into());
+        assert!(doc.bounded(&[]).unwrap().image.is_some());
+        // Nor does a catalogue card or an episode show one.
+        assert_eq!(
+            crate::catalogue::artwork("https://podcastindex.org/android-chrome-256x256.png"),
+            None
+        );
     }
     #[test]
     fn documents_are_bounded() {

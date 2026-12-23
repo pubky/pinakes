@@ -138,6 +138,7 @@ fn image_url(raw: &str) -> Option<String> {
     let raw = raw.trim();
     (raw.len() <= 2048
         && !crate::capability::contains_credential(raw)
+        && !crate::model::stand_in(raw)
         && crate::sources::web_url(raw)
             .is_some_and(|u| u.scheme() == "https" && crate::model::public_host(&u)))
     .then(|| raw.to_owned())
