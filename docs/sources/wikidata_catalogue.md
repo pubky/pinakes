@@ -209,8 +209,9 @@ Of items in equally many editions, the first in the dump are taken.
 
 The dump is in no order of fame: it is eight parts one after the other, each by item number, and
 half of the million best known have numbers over one million. So a limited import reads the whole
-dump all the same, about 104 GB, as a stream on one connection (6-8 hours at the 4-5 MB/s Wikimedia
-gives one). The dump itself is never on disk. While it is read, each card that is among the best
+dump all the same, about 104 GB, as a stream on one connection: 11 hours 24 minutes for a million
+items on a busy machine, with 567 MB of memory at most and 4.8 GB of database (measured). A quiet
+server should be faster (not measured). The dump itself is never on disk. While it is read, each card that is among the best
 known so far goes to `best.tsv` in the catalogue's directory, about three for each one that still is
 at the end (about 5 GB for a million, 1 GB for a hundred thousand); no card is in the database until
 the read has ended. Then the best known are written, each with all its labels, and the file is

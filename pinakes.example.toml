@@ -320,8 +320,8 @@ dir = "catalogues"
 # (docs/sources/wikidata_catalogue.md). Settings: enabled, limit.
 # Whole: 21.4 million cards, 35-45 GB of database, 129 GB free under catalogues.dir for the 104 GB
 # dump (downloaded once, then API requests), a first import of 4-5 hours.
-# limit = 1000000: 3-5 GB of database, 13 GB free under catalogues.dir, the dump streamed once,
-# 6-8 hours. limit = 100000: about 0.5 GB of database, 2.3 GB free, as long.
+# limit = 1000000: 4.8 GB of database, 13 GB free under catalogues.dir, the dump streamed once, up
+# to 11.5 hours. limit = 100000: about 0.5 GB of database, 2.3 GB free, as long.
 enabled = true
 # Import only this many of the best known items (those in the most Wikipedia editions): the whole
 # dump is then read as a stream. Unset imports all (a 104 GB download into catalogues.dir).

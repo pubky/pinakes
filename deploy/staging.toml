@@ -64,7 +64,7 @@ search_heavy_wait_ms = 3000
 # Wikidata and of MusicBrainz, the other catalogues whole. In all (estimates, docs/deployment.md,
 # "What each instance needs"): PostgreSQL about 70-80 GB of data (provision 1.5 times that), the
 # text index above, about 70 GB free under catalogues.dir, 8 vCPU, 64 GB of RAM, and a first
-# import of about 12-17 hours. The importers start once the contact address is set.
+# import of about 12-20 hours. The importers start once the contact address is set.
 [catalogues]
 enabled = true
 # Downloads and temporary files, one directory per catalogue: a volume of about 70 GB, writable
@@ -72,9 +72,10 @@ enabled = true
 dir = "/var/lib/pinakes/catalogues"
 
 [catalogues.wikidata]
-# The million best known items (those in the most Wikipedia editions): 3-5 GB of database. The dump
-# is in no order of fame, so all of it is read, as a stream (104 GB once, about 5 GB of it kept under
-# catalogues.dir while it is read), in 6-8 hours (estimates). Whole: 35-45 GB, a 104 GB download.
+# The million best known items (those in the most Wikipedia editions): 4.8 GB of database (measured).
+# The dump is in no order of fame, so all of it is read, as a stream (104 GB once, about 5 GB of it
+# kept under catalogues.dir while it is read): 11 hours 24 minutes measured on a busy machine. Whole:
+# 35-45 GB, a 104 GB download (estimates).
 enabled = true
 limit = 1000000
 
