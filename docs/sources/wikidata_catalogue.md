@@ -96,9 +96,14 @@ and web series, television programs), `TVSeason`, `TVEpisode` (also television s
 universities, newspapers and periodicals, `WebSite`, `SoftwareApplication`, languages, events,
 `EventSeries` (a recurring event or sporting event) and festivals, countries, states, cities and administrative areas, mountains, waters, museums,
 churches and other buildings, parks, stations and airports, and a few more (`entity.rs`, `TYPES`).
-An item of no class in the table is a music artist, album or recording by its MusicBrainz and
-Discogs identifiers (as Pinakes reads Wikidata items everywhere, `music_enrichment::ItemKind`),
-else a `Place` when it has a coordinate, else a `Thing`.
+So does each kind of musical ensemble (`ENSEMBLES`: bands, duos, orchestras, choirs and the other
+classes under "musical ensemble" with at least ten items), a `MusicGroup`.
+An item of no class in either table is an album or a recording by its MusicBrainz and Discogs
+identifiers. An artist's identifier alone doesn't make a `MusicGroup`: MusicBrainz has an artist for
+everyone credited on a recording, a film character or a football team too. It does for an item with
+a record label (`P264`), and for one that says nothing of its kind (no `P31` and no `P279`). Any
+other item is a `Place` when it has a coordinate, else a `Thing`. The identifier stays among the
+card's keys and `ids` whatever its type.
 
 ### Labels
 
