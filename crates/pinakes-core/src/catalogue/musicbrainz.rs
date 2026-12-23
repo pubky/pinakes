@@ -1336,8 +1336,9 @@ fn merge(
                     part.rows.push(row);
                 }
             }
-            (Some(Err(_)), stored) => {
+            (Some(Err(reject)), stored) => {
                 part.rejected += 1;
+                super::store::log_rejected(Catalogue::Musicbrainz, &key, Some(reject));
                 // The item no longer makes a valid card: its stored card goes (the first pass
                 // listed only items with no record left).
                 if mode == Run::Update && stored.is_some() {

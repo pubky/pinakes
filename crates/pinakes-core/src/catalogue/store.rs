@@ -5,11 +5,15 @@
 //! [`SWEEP_ROWS`] rows of the catalogue per transaction, in `source_id` order over the
 //! `(catalogue, source_id)` index. The state row's `cards` moves with each transaction that adds
 //! or removes cards, so it is never counted over the table.
-use super::{Card, Catalogue, CataloguesConfig, Row};
+use super::{Card, Catalogue, CataloguesConfig, Reject, Row};
 use anyhow::Result;
 use chrono::{DateTime, Utc};
 use serde::Serialize;
 use sqlx::{PgPool, Postgres, Transaction};
+use std::{
+    sync::{Mutex, PoisonError},
+    time::{Duration, Instant},
+};
 
 /// The most cards one transaction writes or removes. Fixed: a transaction of this size takes
 /// milliseconds and a few hundred kilobytes, and no deployment needs another.
@@ -168,6 +172,38 @@ pub async fn sync_switches(pool: &PgPool, config: &CataloguesConfig) -> Result<(
     Ok(())
 }
 
+/// The refused cards one process names at info in an hour, all catalogues together; the others are
+/// named at debug, so a dump whose format changed does not fill the log.
+const NAMED_PER_HOUR: u32 = 100;
+/// Whether one more refused card is named at info at `now`; `named` is the hour under way (its
+/// start, and how many it named).
+fn names_one_more(named: &mut Option<(Instant, u32)>, now: Instant) -> bool {
+    let (_, n) = match named {
+        Some(hour) if now.duration_since(hour.0) < Duration::from_secs(3600) => hour,
+        _ => named.insert((now, 0)),
+    };
+    *n = n.saturating_add(1);
+    *n <= NAMED_PER_HOUR
+}
+/// Log a card that is not stored: by its own checks (`reject`), or by the table's.
+pub(super) fn log_rejected(catalogue: Catalogue, source_id: &str, reject: Option<Reject>) {
+    static NAMED: Mutex<Option<(Instant, u32)>> = Mutex::new(None);
+    let info = names_one_more(
+        &mut NAMED.lock().unwrap_or_else(PoisonError::into_inner),
+        Instant::now(),
+    );
+    // Its ID as far as a valid one goes: an over-long ID is one reason to refuse.
+    let mut shown: String = source_id.chars().take(128).collect();
+    shown.retain(|c| !c.is_control());
+    let catalogue = catalogue.name();
+    let reason = reject.map_or_else(|| "table".to_owned(), |r| format!("{r:?}"));
+    if info {
+        tracing::info!(catalogue, source_id = %shown, reason, "catalogue card rejected");
+    } else {
+        tracing::debug!(catalogue, source_id = %shown, reason, "catalogue card rejected");
+    }
+}
+
 /// The cards checked ([`Card::checked`]), each `source_id` once (the last one given wins), with
 /// the number refused.
 fn rows(catalogue: Catalogue, cards: &[Card]) -> (Vec<Row>, u64) {
@@ -185,10 +221,7 @@ fn rows(catalogue: Catalogue, cards: &[Card]) -> (Vec<Row>, u64) {
             },
             Err(reject) => {
                 rejected += 1;
-                // Its ID as far as a valid one goes: an over-long ID is one reason to refuse.
-                let mut shown: String = card.source_id.chars().take(128).collect();
-                shown.retain(|c| !c.is_control());
-                tracing::debug!(catalogue = catalogue.name(), source_id = %shown, ?reject, "catalogue card rejected");
+                log_rejected(catalogue, &card.source_id, Some(reject));
             }
         }
     }
@@ -351,7 +384,7 @@ async fn write_part_counted(
     .fetch_one(&mut **tx)
     .await?;
     for id in &refused {
-        tracing::debug!(catalogue = catalogue.name(), source_id = %id, "catalogue card rejected by the table's checks");
+        log_rejected(catalogue, id, None);
     }
     let ids: Vec<&str> = part
         .iter()
@@ -786,6 +819,25 @@ pub fn status_table(config: &CataloguesConfig, states: &[State]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// The first refused cards of an hour are named at info; a dump whose every card is refused
+    /// names no more.
+    #[test]
+    fn an_hour_names_a_bounded_number_of_refused_cards() {
+        let start = Instant::now();
+        let mut named = None;
+        let shown = (0..5_000)
+            .filter(|_| names_one_more(&mut named, start))
+            .count();
+        assert_eq!(shown, NAMED_PER_HOUR as usize);
+        assert!(!names_one_more(
+            &mut named,
+            start + Duration::from_secs(3599)
+        ));
+        assert!(names_one_more(
+            &mut named,
+            start + Duration::from_secs(3600)
+        ));
+    }
     #[test]
     fn the_status_table_lists_every_catalogue() {
         let mut config = CataloguesConfig::default();

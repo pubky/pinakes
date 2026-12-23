@@ -84,10 +84,7 @@ impl Sink {
                 Err(reject) => {
                     rejected += 1;
                     self.seen.push(id_hash(&card.source_id));
-                    // Its ID as far as a valid one goes, as `store::upsert` logs it.
-                    let mut shown: String = card.source_id.chars().take(128).collect();
-                    shown.retain(|c| !c.is_control());
-                    tracing::debug!(catalogue = catalogue.name(), source_id = %shown, ?reject, "catalogue card rejected");
+                    super::store::log_rejected(catalogue, &card.source_id, Some(reject));
                 }
             }
         }
