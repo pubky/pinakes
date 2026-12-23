@@ -808,8 +808,10 @@ impl ResourceMeta {
         truncate(&mut self.site, 512);
         // Clients load an image from where it is named: a web link's host is a named public one.
         if self.image.as_ref().is_some_and(|s| {
-            // A link that is the image itself keeps it.
-            s.len() > 2048 || private_web_link(s) || (stand_in(s) && *s != self.url)
+            // A link that is itself the image keeps it, also one that redirects to it.
+            s.len() > 2048
+                || private_web_link(s)
+                || (stand_in(s) && self.type_name != "ImageObject")
         }) {
             self.image = None;
         }
@@ -1803,11 +1805,17 @@ mod tests {
             doc.image = Some(image.into());
             assert_eq!(doc.bounded(&[]).unwrap().image.is_some(), kept, "{image}");
         }
-        // The link of the image itself shows it.
+        // The link of the image itself shows it, also one that redirects to the image.
         let logo = "https://arxiv.org/static/browse/0.3.4/images/arxiv-logo-fb.png";
-        let mut doc = ResourceMeta::new(logo, "web", 100);
-        doc.image = Some(logo.into());
-        assert!(doc.bounded(&[]).unwrap().image.is_some());
+        for link in [
+            logo,
+            "http://arxiv.org/static/browse/0.3.4/images/arxiv-logo-fb.png",
+        ] {
+            let mut doc = ResourceMeta::new(link, "web", 100);
+            doc.set_type("ImageObject");
+            doc.image = Some(logo.into());
+            assert!(doc.bounded(&[]).unwrap().image.is_some(), "{link}");
+        }
         // Nor does a catalogue card or an episode show one.
         assert_eq!(
             crate::catalogue::artwork("https://podcastindex.org/android-chrome-256x256.png"),

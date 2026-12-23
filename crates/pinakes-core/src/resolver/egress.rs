@@ -644,10 +644,12 @@ impl Transport for PinnedTransport {
                 .clone()
                 .unwrap_or_else(|| default_accept(url)),
         );
-        // A read that may be a page (its caller names no type, no feed hint) asks for English: a site
-        // in several languages else answers in the language of the country the server stands in,
-        // so a card's text depended on where Pinakes runs. A site in one language answers in its
-        // own.
+        // A read that may be a page (its caller names no type, no feed hint, and the address does
+        // not look like a feed's) asks for English: a site in several languages else answers in
+        // the language of the country the server stands in, so a card's text depended on where
+        // Pinakes runs. A site in one language answers in its own. A feed at an address that
+        // looks like a page's is asked the same by every read of it: its first megabyte is read
+        // as a page, and the longer read has to begin with it (`cards::read_on`).
         if options.accept.is_none()
             && !options.feed_hint
             && default_accept(url).starts_with(ALLOWED_TYPES[0])
