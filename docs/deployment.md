@@ -140,7 +140,11 @@ outside `migrations/` shows up in the weekly run, so check its latest run before
 `scripts/ci/container-smoke` starts the release daemon and checks that `/v1/info` and
 `/v1/search?limit=1` answer, the ODbL dump downloads, the process runs as UID 10001, the health
 check passes, the image exposes only port 8090, port 9090 is bound to loopback only, and the
-licence notices are in `/usr/share/doc/pinakes/`. It needs no public provider and no test identity.
+licence notices are in `/usr/share/doc/pinakes/`. It mounts the three volumes of
+[Run the container](#run-the-container) and fails when the text index is not built in its volume,
+when a catalogue import (OpenStreetMap's Liechtenstein, a few megabytes) can't write to its own or
+fails for another reason in the image, or when the daemon logs an error. A download site that doesn't answer doesn't fail it. It needs no
+test identity.
 
 The image ships `/usr/share/doc/pinakes/`: Pinakes' `LICENSE`, the licences of the data sets built
 into the binary, and `THIRD-PARTY-NOTICES`, written at build time from the locked crates linked

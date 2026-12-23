@@ -4,7 +4,13 @@ set -euo pipefail
 [[ "${GITHUB_ACTIONS:-}" == true && -n "${RUNNER_TEMP:-}" ]]
 image="${1:-pinakes:ci}"
 name="pinakes-smoke-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}"
-volume="${name}-dumps"
+data=/var/lib/pinakes
+# The volumes docs/deployment.md mounts: the root file system is read-only without them.
+volumes=(dumps catalogues search-index)
+mounts=()
+for v in "${volumes[@]}"; do
+  mounts+=(--mount "type=volume,source=${name}-$v,target=$data/$v")
+done
 psql "$DATABASE_URL" -X -v ON_ERROR_STOP=1 -c 'CREATE DATABASE pinakes_container_smoke'
 # A local-only test socket, with no passwords or registry credentials.
 smoke_db='postgresql:///pinakes_container_smoke?host=/run/postgresql&port=55432&user=pinakes_ci'
@@ -12,18 +18,25 @@ cleanup() {
   local status=$?
   docker logs "$name" || true
   docker rm --force "$name" >/dev/null || true
-  docker volume rm "$volume" >/dev/null || true
+  docker volume rm "${volumes[@]/#/${name}-}" >/dev/null || true
   exit "$status"
 }
 trap cleanup EXIT
-printf '[http]\ncontact = "ci@example.invalid"\n' > "$RUNNER_TEMP/pinakes-smoke.toml"
+# One real import, of a few megabytes: OpenStreetMap's Liechtenstein. The other catalogues are off.
+{
+  printf '[http]\ncontact = "ci@example.invalid"\n'
+  printf '[catalogues.osm]\nregion = "europe/liechtenstein"\n'
+  for c in wikidata musicbrainz openalex podcastindex tranco software gleif openfoodfacts; do
+    printf '[catalogues.%s]\nenabled = false\n' "$c"
+  done
+} > "$RUNNER_TEMP/pinakes-smoke.toml"
 chmod 644 "$RUNNER_TEMP/pinakes-smoke.toml"
 docker run --detach --name "$name" \
   --read-only --cap-drop ALL --security-opt no-new-privileges \
   --tmpfs /tmp:rw,noexec,nosuid,size=64m \
   --mount type=bind,source=/var/run/postgresql,target=/run/postgresql,readonly \
   --mount "type=bind,source=$RUNNER_TEMP/pinakes-smoke.toml,target=/etc/pinakes/pinakes.toml,readonly" \
-  --mount "type=volume,source=$volume,target=/var/lib/pinakes/dumps" \
+  "${mounts[@]}" \
   --publish 127.0.0.1:8090:8090 \
   --env "PINAKES__DATABASE_URL=$smoke_db" \
   --env PINAKES__NEXUS_URL=http://127.0.0.1:1 \
@@ -49,6 +62,31 @@ for _ in {1..30}; do
   sleep 1
 done
 [[ "$ready" == true ]]
+# The text index was built in its volume (CURRENT names the open one).
+ready=false
+for _ in {1..30}; do
+  if docker exec "$name" cat "$data/search-index/CURRENT" >/dev/null 2>&1; then
+    ready=true
+    break
+  fi
+  sleep 1
+done
+[[ "$ready" == true ]] || { printf 'no text index in %s/search-index\n' "$data" >&2; exit 1; }
+# The import ran in its volume. A source that is down or slow is no fault of the image (these
+# classes); anything else is: a directory it can't write, a disk without room, the database.
+state=''
+for _ in {1..120}; do
+  state=$(psql "$smoke_db" -X -A -t -v ON_ERROR_STOP=1 -c "SELECT CASE
+    WHEN last_error ~ '^(download|connect|timeout|read|not_found|rate_limited|checksum)' THEN 'source'
+    WHEN error_count > 0 OR waiting IS NOT NULL THEN 'failed'
+    WHEN last_import_at IS NOT NULL THEN 'imported'
+    ELSE phase END || ' ' || concat_ws(', ', cards || ' cards', last_error, waiting)
+    FROM catalogue_state WHERE catalogue = 'osm'")
+  [[ "$state" =~ ^(failed|source|imported)\  ]] && break
+  sleep 1
+done
+printf 'catalogue import: %s\n' "${state:-never started}"
+[[ "$state" =~ ^(source|imported|import)\  ]] || { printf 'the import failed or never ran\n' >&2; exit 1; }
 [[ "$(docker exec "$name" id -u)" == 10001 ]]
 # The licence notices ship in the image (Dockerfile): Pinakes' licence, the data sets' and every crate's.
 for file in LICENSE LICENSE.tzf-rel.md THIRD-PARTY-NOTICES; do
@@ -82,8 +120,12 @@ listeners = [line.split()[1] for line in (p / 'pinakes-tcp.txt').read_text().spl
 assert '0100007F:2382' in listeners, listeners
 assert all(v == '0100007F:2382' for v in listeners if v.endswith(':2382')), listeners
 PY
+# Nothing the daemon calls an error happened (a source that doesn't answer is a warning).
+if docker logs "$name" 2>&1 | grep '"level":"ERROR"' >&2; then
+  exit 1
+fi
 # SIGTERM is a graceful shutdown: every task must finish and the daemon exit 0.
 docker stop --time 30 "$name" >/dev/null
 exit_code=$(docker inspect --format '{{.State.ExitCode}}' "$name")
 [[ "$exit_code" == 0 ]] || { printf 'pinakesd exited %s after SIGTERM\n' "$exit_code" >&2; exit 1; }
-printf '%s\n' 'Container smoke passed: nonroot release daemon, real schema/API/dump, loopback admin, clean stop.'
+printf '%s\n' 'Container smoke passed: nonroot release daemon, real schema/API/dump, text index and import in their volumes, loopback admin, clean stop.'
