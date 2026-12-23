@@ -1458,8 +1458,22 @@ async fn a_recording_a_source_confirms_does_not_give_way_to_another(pool: PgPool
     for id in [&before, &after] {
         assert!(!common::one_group(&pool, &[id, &tidal]).await);
     }
+    // Switched off, that source confirms nothing; another that names the recording does.
+    let grouped = || async {
+        common::regroup_all(&pool, &cfg.groups).await;
+        common::one_group(&pool, &[&before, &after, &tidal]).await
+    };
+    sqlx::query("INSERT INTO also_on_source_off(source) VALUES('deezer')")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(grouped().await);
     for id in [&before, &after] {
-        record(id.clone(), "deezer", OTHER).await;
+        record(id.clone(), "service", OWN).await;
+    }
+    assert!(!grouped().await);
+    for id in [&before, &after] {
+        record(id.clone(), "service", OTHER).await;
     }
     common::drain_groups(&pool, &cfg.groups).await;
     assert!(common::one_group(&pool, &[&before, &after, &tidal]).await);
