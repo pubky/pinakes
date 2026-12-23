@@ -138,6 +138,7 @@ fn image_url(raw: &str) -> Option<String> {
     let raw = raw.trim();
     (raw.len() <= 2048
         && !crate::capability::contains_credential(raw)
+        && !crate::model::stand_in(raw)
         && crate::sources::web_url(raw)
             .is_some_and(|u| u.scheme() == "https" && crate::model::public_host(&u)))
     .then(|| raw.to_owned())
@@ -1316,6 +1317,17 @@ pub async fn prune(pool: &PgPool) -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An open database's "no cover" icon is no image of the card.
+    #[test]
+    fn a_stand_in_is_no_image() {
+        let cover = "https://covers.openlibrary.org/b/id/9293878-L.jpg";
+        assert_eq!(image_url(cover).as_deref(), Some(cover));
+        assert_eq!(
+            image_url("https://openlibrary.org/static/images/icons/avatar_book-sm.png"),
+            None
+        );
+    }
 
     /// A page's keys are read through the keys' index, however many they are.
     #[sqlx::test(migrations = "../../migrations")]

@@ -603,6 +603,7 @@ pub(crate) fn artwork(link: &str) -> Option<String> {
         });
     (url.scheme() == "https"
         && crate::model::public_host(&url)
+        && !crate::model::stand_in(link)
         && link.len() <= 512
         && !wikimedia
         && !crate::capability::contains_credential(link))

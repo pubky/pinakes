@@ -602,6 +602,7 @@ pub trait Transport: Send + Sync {
         self.get(url, addresses).await
     }
 }
+const ACCEPT_LANGUAGE: &str = "accept-language";
 pub struct PinnedTransport;
 #[async_trait]
 impl Transport for PinnedTransport {
@@ -643,6 +644,22 @@ impl Transport for PinnedTransport {
                 .clone()
                 .unwrap_or_else(|| default_accept(url)),
         );
+        // A read that may be a page (its caller names no type, no feed hint, and the address does
+        // not look like a feed's) asks for English: a site in several languages else answers in
+        // the language of the country the server stands in, so a card's text depended on where
+        // Pinakes runs. A site in one language answers in its own. A feed at an address that
+        // looks like a page's is asked the same by every read of it: its first megabyte is read
+        // as a page, and the longer read has to begin with it (`cards::read_on`).
+        if options.accept.is_none()
+            && !options.feed_hint
+            && default_accept(url).starts_with(ALLOWED_TYPES[0])
+            && !options
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(ACCEPT_LANGUAGE))
+        {
+            request = request.header(ACCEPT_LANGUAGE, "en");
+        }
         for (key, value) in &options.headers {
             request = request.header(*key, value);
         }
@@ -2930,6 +2947,72 @@ mod tests {
         assert_eq!((fetched.status, fetched.truncated), (403, true));
         assert_eq!(fetched.body, b"<html><head>");
         server.await.unwrap();
+    }
+    /// A page read asks for English, once; a read that names its type or its own language doesn't
+    /// get another, nor does a link that looks like a feed's. The longer read of a feed asks as
+    /// the page read of its address did.
+    #[tokio::test]
+    async fn a_page_read_asks_for_english() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (path, options, asked) in [
+            ("page", FetchOptions::default(), Some("accept-language: en")),
+            ("feed.xml", FetchOptions::default(), None),
+            (
+                "page",
+                crate::episodes::feed_options(),
+                Some("accept-language: en"),
+            ),
+            (
+                "page",
+                FetchOptions {
+                    feed_hint: true,
+                    ..Default::default()
+                },
+                None,
+            ),
+            (
+                "page",
+                FetchOptions {
+                    accept: Some("application/json".into()),
+                    ..Default::default()
+                },
+                None,
+            ),
+            (
+                "page",
+                FetchOptions {
+                    headers: vec![(ACCEPT_LANGUAGE, "de".into())],
+                    ..Default::default()
+                },
+                Some("accept-language: de"),
+            ),
+        ] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = vec![0u8; 4096];
+                let read = socket.read(&mut request).await.unwrap();
+                socket
+                    .write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/html\r\ncontent-length: 0\r\nconnection: close\r\n\r\n")
+                    .await
+                    .unwrap();
+                String::from_utf8_lossy(&request[..read]).to_ascii_lowercase()
+            });
+            let url: Url = format!("http://127.0.0.1:{}/{path}", addr.port())
+                .parse()
+                .unwrap();
+            PinnedTransport
+                .get_with(&url, &[addr], &options)
+                .await
+                .unwrap();
+            let request = server.await.unwrap();
+            let languages: Vec<&str> = request
+                .lines()
+                .filter(|l| l.starts_with(ACCEPT_LANGUAGE))
+                .collect();
+            assert_eq!(languages, asked.into_iter().collect::<Vec<_>>(), "{path}");
+        }
     }
     /// A TLS failure is an answer about the host (the certificate it serves, a protocol it does
     /// not speak): `connect`, but not unreached, so it still counts toward the dead letter.

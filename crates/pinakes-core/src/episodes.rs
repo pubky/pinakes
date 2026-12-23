@@ -758,7 +758,7 @@ const STREAM_TEXT_CAP: usize = 4096 - 64;
 /// An episode's row as the table takes it, so no one episode fails the show's save: a stream
 /// whose JSON exceeds the table's bound (a URL of 2,048 bytes that JSON escapes to twice that)
 /// is stored as none; a name is cut to 512 bytes, an image outside the bounds or a web link not
-/// on a named public host (`model::private_web_link`) dropped, and a date outside the bounds;
+/// on a named public host (`model::private_web_link`) or a service's stand-in dropped, and a date outside the bounds;
 /// an episode whose GUID or URI exceeds 2,048 bytes is not stored at all.
 fn storable(e: &Episode) -> Option<(Episode, Option<String>)> {
     if e.guid.len() > 2048 || e.uri.len() > 2048 {
@@ -771,9 +771,9 @@ fn storable(e: &Episode) -> Option<(Episode, Option<String>)> {
         .filter(|s| s.len() <= STREAM_TEXT_CAP);
     let mut row = e.clone();
     row.name = row.name.map(|n| bounded(n, 512));
-    row.image = row
-        .image
-        .filter(|i| i.len() <= 2048 && !crate::model::private_web_link(i));
+    row.image = row.image.filter(|i| {
+        i.len() <= 2048 && !crate::model::private_web_link(i) && !crate::model::stand_in(i)
+    });
     row.published = row.published.and_then(crate::event::time::bounded);
     row.stream = row.stream.filter(|_| stream.is_some());
     Some((row, stream))
@@ -1422,6 +1422,20 @@ mod tests {
         }
     }
 
+    /// A directory's logo is no image of an episode: the row has none, its own art stays.
+    #[test]
+    fn an_episodes_image_is_no_service_s_stand_in() {
+        let body = feed(concat!(
+            r#"<item><title>A</title><guid>ep-1</guid><pubDate>Wed, 21 Oct 2026 10:00:00 +0000</pubDate><itunes:image href="https://podcastindex.org/android-chrome-256x256.png"/><enclosure url="https://cdn.example/1.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>B</title><guid>ep-2</guid><pubDate>Tue, 20 Oct 2026 10:00:00 +0000</pubDate><itunes:image href="https://cdn.example/2.jpg"/><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg"/></item>"#,
+        ));
+        let images: Vec<Option<String>> = from_feed(&fetched(&body, false))
+            .unwrap()
+            .iter()
+            .map(|e| storable(e).unwrap().0.image)
+            .collect();
+        assert_eq!(images, [None, Some("https://cdn.example/2.jpg".into())]);
+    }
     /// Items of one identity are one episode, the first in the feed: two without a GUID that
     /// share a link, two with one GUID. Their identities stay: the link, the GUID.
     #[test]

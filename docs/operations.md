@@ -600,8 +600,9 @@ Every fetch a reference can steer goes through one client, the egress. Two clien
 | Time | Ten seconds per fetch, its wait for a [pacing slot](#pacing) included. |
 | Content types | HTML, JSON, JPEG, PNG, WebP, GIF, AVIF and PDF; feeds and calendars. A reader may admit more. |
 
-Card images stay origin URLs and are never fetched. A link that is itself an image resolves to an
-ImageObject card.
+Card images stay origin URLs and are never fetched. An image a service shows on every page without
+its own (Open Library's "no cover" icon, arXiv's and Podcast Index's logos) is left out. A link that
+is itself an image resolves to an ImageObject card.
 
 `egress.allow_hosts` and `egress.deny_hosts` take exact names or `*.example.org`, which covers
 `example.org` too. They never override the IP policy, and deny wins. A rule may be written in Unicode
@@ -700,6 +701,10 @@ Every request introduces itself as `pinakes/<version> (+https://pubky.app; <cont
 `http.contact` as the contact, or `pinakes/<version> (+https://pubky.app)` without one. Set the contact
 to an address the services you read can reach: some services refuse requests without one, and the
 links of sources that need it (SEC EDGAR filings) wait until it is set.
+
+A read that may be answered with a page (its reader names no other type) also asks for English
+(`Accept-Language: en`), so a site in several languages gives the same text wherever the instance
+runs, not the language of the server's country. A site in one language answers in its own.
 
 ### Official sources
 
@@ -2397,7 +2402,7 @@ setup, the alert rules (`ops/alerts.yml`) and the Grafana dashboard (`ops/grafan
 | `CatalogueNeedsContact`, `CatalogueFirstImportStalled` | warning | `pinakesd catalogue status`: a catalogue that is on has had no importer for an hour (set `http.contact`, or switch it off), or has finished no import in two days (it waits for free disk, the large-import turn or `http.contact`; [an import that keeps waiting](#an-import-that-keeps-waiting)). |
 | `MapClustersBusy` | warning | Over ten map cluster counts answered 503 in ten minutes, for ten minutes: every turn was taken (counts with `reach` hold theirs while Nexus answers: a slow Nexus fills them), a client held its share, or views too wide for their filter ran past `limits.map_cluster_timeout_ms` ([API](api.md#map-clusters)). |
 | `BackgroundLoopFailing`, `HintSweepFailing`, `MaintenanceStepFailing`, `OdblDumpFailing`, `CatalogueCountsFailing` | warning | A background loop keeps failing (`pinakes_background_failures_total{loop}`, `ops/README.md`); its warning log line names the error. A loop that has failed and finished no pass for 25 minutes (grouping, also-on, the hint passes, catalogue joins and extras, the search fold), an hourly hint sweep for an hour and a quarter, a [maintenance](#maintenance) step three passes in a row (two after a start), the [ODbL dump](#odbl-dump) for 25 minutes, the [type counts](#type-counts) for two hours after a start or four after a pass. |
-| `CatalogueCardsRejected`, `CatalogueCardsRemoved` | warning | [Importer rules](#importer-rules): a catalogue's runs rejected over a tenth of the cards they read in an hour (a dump format change, an importer bug: the debug log names the rejected cards), or removed over a tenth of the catalogue in a day (check upstream; a full import under half its cards fails instead). |
+| `CatalogueCardsRejected`, `CatalogueCardsRemoved` | warning | [Importer rules](#importer-rules): a catalogue's runs rejected over a tenth of the cards they read in an hour (a dump format change, an importer bug: the log names the first 100 rejected cards an hour at info, `catalogue card rejected` with their `source_id` and `reason`, the others at debug), or removed over a tenth of the catalogue in a day (check upstream; a full import under half its cards fails instead). |
 
 A new key needs a restart.
 

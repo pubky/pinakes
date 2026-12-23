@@ -187,6 +187,24 @@ pub fn private_web_link(s: &str) -> bool {
     url::Url::parse(s)
         .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && !public_host(&url))
 }
+/// The images a service shows on each of its pages that has none of its own, by host and path: its
+/// "no cover" icon or its logo, which says nothing of the page's subject.
+const STAND_INS: &[(&str, &str)] = &[
+    ("arxiv.org", "/static/browse/"),
+    ("openlibrary.org", "/static/images/icons/"),
+    ("podcastindex.org", "/android-chrome-"),
+];
+/// Whether `s` is such an image ([`STAND_INS`]): a card without one shows more.
+pub(crate) fn stand_in(s: &str) -> bool {
+    url::Url::parse(s).is_ok_and(|url| {
+        url.host_str().is_some_and(|host| {
+            let host = host.strip_prefix("www.").unwrap_or(host);
+            STAND_INS
+                .iter()
+                .any(|(site, path)| host == *site && url.path().starts_with(path))
+        })
+    })
+}
 /// A query parameter that signs a URL or makes it expire (`X-Amz-Signature`, Deezer's
 /// `hdnea`, a `token`, an `expires`): such a link stops working, or works only for whom it was
 /// made, so it is no public stream.
@@ -789,11 +807,12 @@ impl ResourceMeta {
         // A site's name is short where it is set; here it only loses a NUL.
         truncate(&mut self.site, 512);
         // Clients load an image from where it is named: a web link's host is a named public one.
-        if self
-            .image
-            .as_ref()
-            .is_some_and(|s| s.len() > 2048 || private_web_link(s))
-        {
+        if self.image.as_ref().is_some_and(|s| {
+            // A link that is itself the image keeps it, also one that redirects to it.
+            s.len() > 2048
+                || private_web_link(s)
+                || (stand_in(s) && self.type_name != "ImageObject")
+        }) {
             self.image = None;
         }
         self.stream = self.stream.take().and_then(|s| {
@@ -1762,6 +1781,46 @@ mod tests {
             doc.image = Some(public.into());
             assert_eq!(doc.bounded(&[]).unwrap().image.as_deref(), Some(public));
         }
+    }
+    /// A service's "no cover" icon or logo is no image of the page's subject; its own covers stay.
+    #[test]
+    fn a_card_image_is_no_service_s_stand_in() {
+        for (image, kept) in [
+            (
+                "https://openlibrary.org/static/images/icons/avatar_book-sm.png",
+                false,
+            ),
+            (
+                "https://arxiv.org/static/browse/0.3.4/images/arxiv-logo-fb.png",
+                false,
+            ),
+            ("https://podcastindex.org/android-chrome-256x256.png", false),
+            ("https://covers.openlibrary.org/b/id/9293878-L.jpg", true),
+            (
+                "https://example.org/static/images/icons/avatar_book-sm.png",
+                true,
+            ),
+        ] {
+            let mut doc = ResourceMeta::new("https://example.org/p", "web", 100);
+            doc.image = Some(image.into());
+            assert_eq!(doc.bounded(&[]).unwrap().image.is_some(), kept, "{image}");
+        }
+        // The link of the image itself shows it, also one that redirects to the image.
+        let logo = "https://arxiv.org/static/browse/0.3.4/images/arxiv-logo-fb.png";
+        for link in [
+            logo,
+            "http://arxiv.org/static/browse/0.3.4/images/arxiv-logo-fb.png",
+        ] {
+            let mut doc = ResourceMeta::new(link, "web", 100);
+            doc.set_type("ImageObject");
+            doc.image = Some(logo.into());
+            assert!(doc.bounded(&[]).unwrap().image.is_some(), "{link}");
+        }
+        // Nor does a catalogue card or an episode show one.
+        assert_eq!(
+            crate::catalogue::artwork("https://podcastindex.org/android-chrome-256x256.png"),
+            None
+        );
     }
     #[test]
     fn documents_are_bounded() {
