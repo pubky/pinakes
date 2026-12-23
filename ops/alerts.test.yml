@@ -383,7 +383,7 @@ tests:
         exp_alerts:
           - exp_labels: {severity: warning, instance: a, job: pinakes, catalogue: musicbrainz}
             exp_annotations:
-              summary: "The musicbrainz catalogue's runs rejected over a tenth of the cards they read in the last hour (as invalid): a dump format change or an importer bug; the debug log names the rejected cards"
+              summary: "The musicbrainz catalogue's runs rejected over a tenth of the cards they read in the last hour (as invalid): a dump format change or an importer bug; the log names the first 100 rejected cards an hour"
   # Removed cards: a removes 5,000 of 20,000 in a day (fires); b 2,000 of 1,000,000.
   - interval: 1h
     input_series:

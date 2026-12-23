@@ -929,10 +929,16 @@ impl Importer for Wikidata {
             for (card, items) in cards {
                 let card = entity::resolve(card, &items, &labels).0;
                 // A card the table would refuse: the item leaves rather than keep a stale card.
-                if card.checked(Catalogue::Wikidata).is_ok() {
-                    keep.push(card);
-                } else {
-                    gone.push(card.source_id);
+                match card.checked(Catalogue::Wikidata) {
+                    Ok(_) => keep.push(card),
+                    Err(reject) => {
+                        super::store::log_rejected(
+                            Catalogue::Wikidata,
+                            &card.source_id,
+                            Some(reject),
+                        );
+                        gone.push(card.source_id);
+                    }
                 }
             }
             gone.sort();
