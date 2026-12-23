@@ -67,7 +67,7 @@ The commands start the daemon with a read-only root file system, named volumes f
 the catalogue files and the text index, and the public port published on the host's loopback only:
 
 ```sh
-PINAKES_IMAGE=ghcr.io/pubky/pinakes:v0.3.0
+PINAKES_IMAGE=ghcr.io/pubky/pinakes:v0.3.1
 docker pull "$PINAKES_IMAGE"
 for v in pinakes-dumps pinakes-catalogues pinakes-search-index; do docker volume create "$v"; done
 docker run --detach --name pinakes --restart unless-stopped \
@@ -244,7 +244,7 @@ review and CI on that commit, and check the repository settings above. These com
 push the signed tag; they don't deploy the image:
 
 ```sh
-VERSION=v0.3.0
+VERSION=v0.3.1
 git tag -s "$VERSION" -m "Pinakes $VERSION"
 git push origin "refs/tags/$VERSION"
 # After the publish jobs succeed, check that the manifest holds both platforms.
@@ -639,11 +639,12 @@ Follow these steps in order:
 5. **Configuration.** Copy `deploy/staging.toml` or `deploy/production.toml` and set
    `api.trusted_proxies` to the TLS proxy's address as the daemon sees it
    ([client addresses](#network-and-secrets)). UID 10001 must be able to read the file.
-6. **Start.** The first start creates the schema on the empty database, then follows the Nexus feed
+6. **Start.** The first start creates the schema on the empty database (a later version's upgrades
+   it), then follows the Nexus feed
    and starts the catalogue imports (`--migrate` instead creates the schema and exits):
 
    ```sh
-   PINAKES_IMAGE=ghcr.io/pubky/pinakes:v0.3.0
+   PINAKES_IMAGE=ghcr.io/pubky/pinakes:v0.3.1
    for v in pinakes-dumps pinakes-catalogues pinakes-search-index; do docker volume create "$v"; done
    docker run --detach --name pinakes --restart unless-stopped \
      --read-only --cap-drop ALL --security-opt no-new-privileges \

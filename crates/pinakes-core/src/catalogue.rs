@@ -92,6 +92,13 @@ impl Catalogue {
     pub fn parse(name: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|c| c.name() == name)
     }
+    /// Whether its cards have places: only these catalogues' cards may hold a point
+    /// ([`Card::checked`]), and only they have the `point` indexes a read near a place goes through
+    /// (`catalogue_card_point_<name>_idx`, `catalogue_card_geography_<name>_idx`), so such a read
+    /// asks no other. A catalogue whose cards get places brings its two indexes in a migration.
+    pub fn placed(self) -> bool {
+        matches!(self, Catalogue::Wikidata | Catalogue::Osm)
+    }
     /// A large catalogue's full import needs tens of gigabytes of temporary files (a dump, a node
     /// index): only one of them runs at a time (`locks::CATALOGUE_LARGE_IMPORT`).
     pub fn large(self) -> bool {
@@ -896,7 +903,8 @@ impl Card {
     /// The row this card is stored as, or why it is not: its link normalized as a referenced
     /// link is (`model::identity`), its type one Pinakes knows, a name, its texts without control
     /// characters and within their caps, its labels tag labels, its keys and related links valid
-    /// and each once, its point on the globe, its fame within 0–1, its details within their cap
+    /// and each once, its point on the globe (of a catalogue
+    /// whose cards have places), its fame within 0–1, its details within their cap
     /// and its identifiers as [`stored_ids`] keeps them. Entries of a list that are not valid are
     /// left out; the card stays.
     pub fn checked(&self, catalogue: Catalogue) -> Result<Row, Reject> {
@@ -985,6 +993,7 @@ impl Card {
             .collect();
         let (lon, lat) = match &self.point {
             None => (None, None),
+            Some(_) if !catalogue.placed() => return Err(Reject::Point),
             Some(p)
                 if p.lat.is_finite()
                     && p.lon.is_finite()

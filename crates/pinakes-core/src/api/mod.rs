@@ -2565,7 +2565,8 @@ type LabelHolder = (i64, String, String, String, Vec<String>, f32, bool, bool);
 /// A branch whose index does not serve every filter looks at a bounded number of its cards
 /// ([`CARD_SCAN`]); the nearest reads with a filter look at that many nearest. The branches of
 /// one read are merged in their order, so it stops after `cap` rows. The nearest reads go one
-/// branch per catalogue in its own `point` index (partial, `WHERE catalogue=…`).
+/// branch per catalogue in its own `point` index (partial, `WHERE catalogue=…`); with `near` or
+/// `bbox` only the catalogues whose cards have places are read.
 ///
 /// With `inside` (a text of one character found inside names, which the text index leaves to
 /// Postgres): only the [`FAMOUS_PROBE`] times `cap` best known cards of each catalogue are read
@@ -2587,10 +2588,13 @@ async fn best_known_cards(
     inside: Option<&str>,
     deadline: Option<std::time::Instant>,
 ) -> Result<CardUnits, ApiError> {
-    let Some(read) = CardRead::new(pool, q, tags, spatial, catalogues, cap, deadline).await? else {
+    let placed = spatial.near.is_some() || spatial.bbox.is_some();
+    // In a place only the catalogues whose cards have one are read.
+    let read = catalogues.iter().filter(|c| !placed || has_places(c));
+    let read: Vec<String> = read.cloned().collect();
+    let Some(read) = CardRead::new(pool, q, tags, spatial, &read, cap, deadline).await? else {
         return Ok(CardUnits::default());
     };
-    let placed = spatial.near.is_some() || spatial.bbox.is_some();
     let mut rows = match (sort, spatial.near) {
         (Some("distance"), Some(near)) if inside.is_none() => read.nearest_first(near).await?,
         _ if placed || inside.is_some() || !tags.is_empty() => read.kept_among_many(inside).await?,
@@ -2604,6 +2608,10 @@ async fn best_known_cards(
         .collect();
     let ambiguous = ambiguous_keys(pool, &rows, deadline).await?;
     with_replacers(pool, catalogues, units_of(rows, &ambiguous), deadline).await
+}
+/// Whether the cards of `catalogue` have places ([`crate::catalogue::Catalogue::placed`]).
+fn has_places(catalogue: &str) -> bool {
+    crate::catalogue::Catalogue::parse(catalogue).is_some_and(|c| c.placed())
 }
 /// `rows` best known first, each card once.
 fn by_fame_once(rows: &mut Vec<FamedCard>) {
@@ -6238,8 +6246,9 @@ async fn read_unshared_with(
 }
 
 /// The catalogue cards a map view counts one by one (`x`, `y`, `n` rows, each branch after a
-/// `UNION ALL`): one branch per catalogue, its name a literal, so the planner reads that
-/// catalogue's partial point index (a bound list of names matches none of them).
+/// `UNION ALL`): one branch per catalogue whose cards have places, its name a literal, so the
+/// planner reads that catalogue's partial point index (a bound list of names matches none of
+/// them).
 fn push_cluster_cards(
     sql: &mut QueryBuilder<'_, Postgres>,
     catalogues: &[String],
@@ -6252,6 +6261,7 @@ fn push_cluster_cards(
     for catalogue in catalogues
         .iter()
         .filter_map(|c| crate::catalogue::Catalogue::parse(c))
+        .filter(|c| c.placed())
     {
         sql.push(format!(
             " UNION ALL SELECT ST_X(c.point),ST_Y(c.point),1 FROM catalogue_card c WHERE c.catalogue='{}' AND c.point IS NOT NULL AND (",
@@ -7396,7 +7406,7 @@ async fn full_info(state: &AppState) -> Result<Value, ApiError> {
 #[openapi(
     info(
         title = "Pinakes",
-        version = "0.3.0",
+        version = "0.3.1",
         description = "Pinakes ranks, Nexus hydrates. External resource metadata and search. Every operation carries examples named by their values, covering every kind of card and source; pick one in a dropdown and use Try it out.",
         license(name = "MIT")
     ),
@@ -8352,8 +8362,8 @@ mod tests {
         }
     }
 
-    /// The card-by-card cluster count reads each catalogue's partial point index, with every
-    /// catalogue of the default configuration on (a bound list of names would read none).
+    /// The card-by-card cluster count reads the partial point index of each catalogue whose cards
+    /// have places, and no other catalogue, with every catalogue of the default configuration on (a bound list of names would read none).
     #[sqlx::test(migrations = "../../migrations")]
     async fn cluster_cards_read_each_catalogues_point_index(pool: PgPool) {
         let config = Config::default();
@@ -8410,7 +8420,11 @@ mod tests {
         }
         let mut found = vec![];
         scans(&plan[0]["Plan"], &mut found);
-        assert_eq!(found.len(), catalogues.len(), "{plan}");
+        assert_eq!(
+            found.len(),
+            catalogues.iter().filter(|c| has_places(c)).count(),
+            "{plan}"
+        );
         for scan in found {
             let cond = scan["Index Cond"]
                 .as_str()

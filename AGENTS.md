@@ -89,7 +89,7 @@ thread clock (`CLOCK_THREAD_CPUTIME_ID`).
 - `crates/pinakes-core/examples/`: `e2e_stack` (the e2e harness's daemon) and `adapter_probe`
   (a read-only canary probe).
 - `crates/pinakesd/`: the daemon binary.
-- `migrations/0001_schema.sql`: the schema.
+- `migrations/`: the schema, as numbered files applied in order.
 - `data/`: pinned data sets (schema.org, oEmbed registry, event adapters, wall markers, tenant
   rules, time zones, API examples). [data/README.md](data/README.md) names each one's source,
   and the checksum of each pinned upstream file.
@@ -97,10 +97,13 @@ thread clock (`CLOCK_THREAD_CPUTIME_ID`).
 
 ## Conventions
 
-**Schema.** There is one file, `migrations/0001_schema.sql`. Until the first deployment a schema
-change edits that file, and local and test databases are recreated (the daemon refuses a database
-built from another version of the file; tests create their own). Numbered migrations come back
-with the first deployment.
+**Schema.** Every schema change is a new file in `migrations/` with the next number, never an edit of
+a released one (`MIGRATIONS` in `scripts/ci/test_contracts.py` holds each file's checksum: a new file
+adds its own). A file that no release has yet may still change: recreate your local database
+then. A migration runs at the daemon's start, in one transaction, while nothing answers: it changes
+definitions and small tables, and never rewrites or reads a table of millions of rows (`NOT VALID`
+constraints, no index on a filled large table). Migrations only go forward. How operators
+upgrade and go back: [`docs/operations.md`](docs/operations.md#schema).
 
 **Re-extraction.** Stored documents do not change when a parser does. After you change a
 resolver, a routing rule or an alias rule, say in the PR which `pinakesd reextract <route…>` an

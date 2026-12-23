@@ -131,6 +131,11 @@ pub(crate) fn failed_check(error: &sqlx::Error) -> Check {
     }
 }
 impl InstanceLock {
+    /// Give the lock up while the process lives on: its session is closed. Dropping it would hand
+    /// the connection back to the pool with the lock still on it.
+    pub async fn release(self) -> Result<()> {
+        Ok(self.0.close().await?)
+    }
     /// One check of the lock's session. The lock is the session's: a PostgreSQL restart or a
     /// dropped connection ends both, while the daemon's other connections reconnect. An error
     /// that leaves the session open is [`Check::Slow`] ([`failed_check`]).
@@ -348,10 +353,16 @@ mod tests {
     }
 
     /// The schema takes only keys listed here, each by its number: every advisory lock its
-    /// functions take is one of [`ALL`], and the map cells' key is taken there.
-    #[test]
-    fn the_schema_takes_only_these_keys() {
-        let schema = include_str!("../../../migrations/0001_schema.sql");
+    /// functions take, as the migrations leave them, is one of [`ALL`], and the map cells' key is
+    /// taken there.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn the_schema_takes_only_these_keys(pool: sqlx::PgPool) {
+        let schema: String = sqlx::query_scalar(
+            "SELECT string_agg(prosrc,' ') FROM pg_proc WHERE pronamespace='public'::regnamespace AND prosrc LIKE '%advisory\\_%'",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
         let mut taken = vec![];
         for (_, call) in schema
             .split("advisory_")

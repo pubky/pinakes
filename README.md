@@ -228,7 +228,7 @@ End-to-end checks ([e2e/README.md](e2e/README.md)) also need Node 20 or newer:
 | --- | --- |
 | `crates/pinakes-core` | The library: ingest, queue, resolvers, sources, joins and the API |
 | `crates/pinakesd` | The daemon binary |
-| `migrations` | The database schema, `0001_schema.sql` |
+| `migrations` | The database schema, as numbered files |
 | `data` | Pinned data sets: oEmbed providers, event platforms, time zones, wall markers |
 | `docs` | Documentation |
 | `e2e` | The end-to-end harness |

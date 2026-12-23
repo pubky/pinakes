@@ -21,6 +21,16 @@ IMAGE = 'ghcr.io/pubky/pinakes'
 SOURCE = 'https://github.com/pubky/pinakes'
 GHCR_LOGIN = {'registry': 'ghcr.io', 'username': '${{ github.actor }}', 'password': '${{ secrets.GITHUB_TOKEN }}'}
 PUSH_PERMISSIONS = {'contents': 'read', 'packages': 'write'}
+# The SHA-384 of each migration, as sqlx stores it in the databases it built: a database refuses a file
+# that changed. A new file adds its line. Once a release ships the file, neither changes again.
+MIGRATIONS = {
+    # Released with 0.2.0.
+    '0001_schema.sql': '659aa06ae48ca66485d3955663a4a119353b9c6674bbf66d7a9726a3422ead62'
+                       '99e74ac23305fdc5381a7ea62da13dd4',
+    # Released with 0.3.1.
+    '0002_identifiers_and_images.sql': '47f3a37985eb6a6dbb6241dd9dcc20cb239a208d7fa386e130e945bec3b339a0'
+                                       'b81703355249874768cb56679f84f30c',
+}
 
 
 def workflow(name='ci.yml'):
@@ -1067,7 +1077,7 @@ if '--raw' in sys.argv or '--dry-run' in sys.argv:
             for word in old:
                 self.assertNotIn(word, text, path)
         docs = (ROOT / 'docs/deployment.md').read_text()
-        self.assertIn(f'PINAKES_IMAGE={IMAGE}:v0.3.0', docs)
+        self.assertIn(f'PINAKES_IMAGE={IMAGE}:v0.3.1', docs)
         self.assertIn(f'| Git tag | Image tags under `{IMAGE}` |', docs)
         self.assertIn(f'docker buildx imagetools inspect "{IMAGE}:$VERSION"', docs)
         self.assertIn('`GITHUB_TOKEN`', docs)
@@ -1102,6 +1112,15 @@ if '--raw' in sys.argv or '--dry-run' in sys.argv:
                 f'[workspace.package]\nversion = "{version}"\n[workspace.dependencies]\naxum = {{ version = "9.9.9" }}\n')
             return subprocess.run(['python3', str(ROOT / 'scripts/ci/release-tag'), tag], cwd=d,
                                   capture_output=True, text=True)
+
+    def test_released_migrations_never_change(self):
+        files = sorted(p.name for p in (ROOT / 'migrations').iterdir())
+        # Numbered from 0001 without a gap or a repeat, so every database applies them in one order.
+        self.assertEqual([name[:5] for name in files], [f'{n:04}_' for n in range(1, len(files) + 1)])
+        self.assertEqual(files, list(MIGRATIONS))
+        for name, checksum in MIGRATIONS.items():
+            self.assertEqual(hashlib.sha384((ROOT / 'migrations' / name).read_bytes()).hexdigest(), checksum,
+                             f'{name} changed: once released, a migration never changes; add a new one')
 
     def test_semver_classification_and_rejection(self):
         cases = {'v1.2.3': 'true', 'v0.0.0': 'true', 'v1.2.3-rc.1': 'false',

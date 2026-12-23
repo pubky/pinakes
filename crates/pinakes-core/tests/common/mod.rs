@@ -8,6 +8,18 @@ pub mod spotify_api;
 use serde_json::Value;
 use std::collections::BTreeSet;
 
+/// The schema as 0.2.0 made it (`migrations/0001_schema.sql` alone), on an empty database: what an
+/// upgrade starts from.
+pub async fn schema_of_020(pool: &sqlx::PgPool) {
+    sqlx::migrate::Migrator {
+        migrations: pinakes_core::MIGRATOR.migrations[..1].to_vec().into(),
+        ..sqlx::migrate::Migrator::DEFAULT
+    }
+    .run(pool)
+    .await
+    .unwrap();
+}
+
 /// How often `source`'s configured credential was refused in this test process
 /// (`pinakes_source_token_refusals_total{source}`).
 pub fn token_refusals(source: &str) -> u64 {
