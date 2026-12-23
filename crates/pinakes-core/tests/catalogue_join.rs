@@ -1397,6 +1397,68 @@ async fn a_song_from_a_catalogue_groups_by_the_recording_that_stands_for_its_dup
     }
     common::drain_groups(&pool, &cfg.groups).await;
     assert!(common::one_group(&pool, &[&recording, &deezer, &tidal]).await);
+    // A source keys the Deezer link by the card's own recording too: the sources disagree, so it
+    // is no longer taken for the other one. Built again, the card changes nothing of that.
+    let mut found = pinakes_core::also_on::Found::default();
+    found.keys.push(pinakes_core::also_on::Key {
+        key: format!("mb:recording:{OWN}"),
+        via: "musicbrainz".into(),
+    });
+    pinakes_core::also_on::record(
+        &pool,
+        &deezer,
+        "deezer",
+        found,
+        std::time::Duration::from_secs(86400),
+        &Default::default(),
+    )
+    .await
+    .unwrap();
+    common::regroup_all(&pool, &cfg.groups).await;
+    assert!(!common::one_group(&pool, &[&deezer, &tidal]).await);
+    let mut changed = song.clone();
+    changed.fame = 0.5;
+    changed.labels = vec!["rock".into()];
+    import_at(&pool, Catalogue::Musicbrainz, 2, &[changed]).await;
+    drain(&pool, &cfg).await;
+    common::regroup_all(&pool, &cfg.groups).await;
+    assert!(!common::one_group(&pool, &[&deezer, &tidal]).await);
+    assert!(common::one_group(&pool, &[&recording, &tidal]).await);
+}
+
+/// A DOI's landing pages read while its card was being built from the row as it was before are
+/// overwritten by that build: they are read again.
+#[sqlx::test(migrations = "../../migrations")]
+async fn landing_pages_a_build_overwrote_are_read_again(pool: PgPool) {
+    import(&pool, Catalogue::Openalex, &[paper(100)]).await;
+    let cfg = queue_cfg();
+    let doi = tagged(&pool, DOI).await;
+    let due = || {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT due_at IS NOT NULL FROM catalogue_extras WHERE resource_id=$1",
+        )
+        .bind(&doi)
+        .fetch_one(&pool)
+    };
+    // The read ends after the build looked at the row.
+    sqlx::query(
+        "INSERT INTO catalogue_extras(resource_id,read_at) VALUES($1,now()+interval '1 minute')",
+    )
+    .bind(&doi)
+    .execute(&pool)
+    .await
+    .unwrap();
+    join::referenced(&pool, &cfg, std::slice::from_ref(&doi)).await;
+    assert!(due().await.unwrap());
+    // One that ended before it stands.
+    sqlx::query("UPDATE catalogue_extras SET due_at=NULL,read_at=now()-interval '1 minute' WHERE resource_id=$1")
+        .bind(&doi)
+        .execute(&pool)
+        .await
+        .unwrap();
+    import_at(&pool, Catalogue::Openalex, 2, &[paper(101)]).await;
+    drain(&pool, &cfg).await;
+    assert!(!due().await.unwrap());
 }
 
 /// A Tranco card for a homepage.

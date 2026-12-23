@@ -177,7 +177,9 @@ fn evidence(row: &Value) -> Vec<String> {
 /// recording's own MBID and its card key, when an also-on source keys the link by another
 /// recording. MusicBrainz keeps duplicates of one recording; every source keys them by the one that
 /// stands for them all (`music_sources::recording_key`), which the dump the card is from doesn't
-/// say. With both keys the link would name two recordings, which no group holds.
+/// say. With both keys the link would name two recordings, which no group holds. A recording a
+/// source keys the link by too (`card_keys` lacks it) stays: then the sources disagree, and the
+/// link joins neither.
 fn standing_recordings(row: &Value) -> BTreeSet<String> {
     let listed = |field: &str| -> BTreeSet<&str> {
         row[field]
@@ -316,7 +318,7 @@ pub async fn sync(tx: &mut Transaction<'_, Postgres>, id: &str, cfg: &GroupConfi
     .bind(id)
     .fetch_all(&mut **tx)
     .await?;
-    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('unit_id',unit_id,'resource_id',id,'uri',uri,'keys',coalesce(doc->'group_keys','[]'),'type_path',type_path,'hub_keys',coalesce((SELECT jsonb_agg(h.key ORDER BY h.key) FROM (SELECT k.key FROM resource_key k WHERE k.resource_id=search_unit.id AND k.expires_at>now() AND k.source NOT IN (SELECT source FROM also_on_source_off) UNION SELECT l.key FROM derived_link l WHERE l.link_id=search_unit.id AND l.key IS NOT NULL AND l.expires_at>now() AND l.source NOT IN (SELECT source FROM also_on_source_off)) h),'[]'),'card_keys',coalesce((SELECT jsonb_agg(k.key) FROM resource_key k WHERE k.resource_id=search_unit.id AND k.source='catalogue'),'[]'),'occurrence',occurrence,'source',doc->>'source','lat',ST_Y(point),'lon',ST_X(point),'start',start_at) FROM search_unit WHERE id=$1 LIMIT $2")
+    let rows: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('unit_id',unit_id,'resource_id',id,'uri',uri,'keys',coalesce(doc->'group_keys','[]'),'type_path',type_path,'hub_keys',coalesce((SELECT jsonb_agg(h.key ORDER BY h.key) FROM (SELECT k.key FROM resource_key k WHERE k.resource_id=search_unit.id AND k.expires_at>now() AND k.source NOT IN (SELECT source FROM also_on_source_off) UNION SELECT l.key FROM derived_link l WHERE l.link_id=search_unit.id AND l.key IS NOT NULL AND l.expires_at>now() AND l.source NOT IN (SELECT source FROM also_on_source_off)) h),'[]'),'card_keys',coalesce((SELECT jsonb_agg(k.key) FROM resource_key k WHERE k.resource_id=search_unit.id AND k.source='catalogue' AND k.via='catalogue' AND NOT EXISTS(SELECT 1 FROM derived_link l WHERE l.link_id=k.resource_id AND l.key=k.key AND l.expires_at>now())),'[]'),'occurrence',occurrence,'source',doc->>'source','lat',ST_Y(point),'lon',ST_X(point),'start',start_at) FROM search_unit WHERE id=$1 LIMIT $2")
         .bind(id)
         .bind((cfg.max_graph_units + 1) as i64)
         .fetch_all(&mut **tx)

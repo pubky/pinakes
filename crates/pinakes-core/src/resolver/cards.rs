@@ -554,6 +554,12 @@ pub(crate) async fn doi_landing(
         .group_keys
         .into_iter()
         .filter(|k| k.basis == "registry")
+        // Never stored, as `changes::save` strips it from a fetched card.
+        .filter(|k| {
+            !k.target
+                .as_deref()
+                .is_some_and(crate::capability::names_credential)
+        })
         .collect())
 }
 pub fn parse_doi(uri: &str, f: &Fetched, ttl: u64) -> Result<ResourceMeta> {

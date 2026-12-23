@@ -34,17 +34,21 @@ pub fn article(card: &CardRow) -> Option<String> {
 }
 /// Mark `id`'s extras due now: its card was built from a card or an article it has no summary
 /// of (`article`: the one it takes, if any), or for a DOI without its landing pages. A read of the
-/// same article within [`KEEP`] (it found no summary, or no landing page) is not asked again.
+/// same article within [`KEEP`] (it found no summary, or no landing page) is not asked again,
+/// unless it ended after `since`: the card was built from the row as it was then, without what
+/// that read wrote.
 pub(crate) async fn mark(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
     article: Option<&str>,
+    since: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
     sqlx::query("INSERT INTO catalogue_extras(resource_id,due_at,article) VALUES($1,now(),$2) ON CONFLICT (resource_id) DO UPDATE SET due_at=now(),attempts=0,article=excluded.article
-        WHERE catalogue_extras.article IS DISTINCT FROM excluded.article OR catalogue_extras.read_at IS NULL OR catalogue_extras.read_at<now()-$3*interval '1 second'")
+        WHERE catalogue_extras.article IS DISTINCT FROM excluded.article OR catalogue_extras.read_at IS NULL OR catalogue_extras.read_at<now()-$3*interval '1 second' OR catalogue_extras.read_at>=$4")
         .bind(id)
         .bind(article)
         .bind(KEEP.as_secs() as f64)
+        .bind(since)
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -168,6 +172,7 @@ async fn landing(pool: &PgPool, egress: &Egress, id: &str, link: &str) -> Result
 struct Due {
     id: String,
     attempts: i32,
+    due_at: chrono::DateTime<chrono::Utc>,
     /// Its own link.
     link: String,
     /// The link of the catalogue card it is built from, if it still is, and the Wikipedia article
@@ -191,7 +196,7 @@ pub async fn run_due(
         return Ok(0);
     }
     let due: Vec<Due> = sqlx::query_as(
-        "SELECT e.resource_id AS id,e.attempts,r.uri AS link,c.uri,c.details->>'wikipedia' AS named FROM catalogue_extras e JOIN resource r ON r.id=e.resource_id LEFT JOIN catalogue_card c ON c.id=r.catalogue_card WHERE e.due_at<=now() AND (c.id IS NULL OR c.catalogue=ANY($2)) ORDER BY e.due_at,e.resource_id LIMIT $1",
+        "SELECT e.resource_id AS id,e.attempts,e.due_at,r.uri AS link,c.uri,c.details->>'wikipedia' AS named FROM catalogue_extras e JOIN resource r ON r.id=e.resource_id LEFT JOIN catalogue_card c ON c.id=r.catalogue_card WHERE e.due_at<=now() AND (c.id IS NULL OR c.catalogue=ANY($2)) ORDER BY e.due_at,e.resource_id LIMIT $1",
     )
     .bind(limit)
     .bind(catalogues)
@@ -200,6 +205,7 @@ pub async fn run_due(
     for Due {
         id,
         attempts,
+        due_at,
         link,
         uri,
         named,
@@ -242,15 +248,17 @@ pub async fn run_due(
             (Found::Unread, _) => Ok(false),
             _ => Ok(true),
         };
-        let written = match (written, landing(pool, egress, id, link).await) {
-            (Ok(read), Ok(())) => Ok(read),
-            (Err(error), _) | (_, Err(error)) => Err(error),
+        let written = match written {
+            Ok(true) => landing(pool, egress, id, link).await.map(|()| true),
+            unread => unread,
         };
         match written {
             Ok(true) => {
-                sqlx::query("UPDATE catalogue_extras SET read_at=now(),due_at=NULL,attempts=0,article=$2 WHERE resource_id=$1")
+                // Marked again meanwhile, by a build from the row as it was before: read again.
+                sqlx::query("UPDATE catalogue_extras SET read_at=now(),due_at=NULL,attempts=0,article=$2 WHERE resource_id=$1 AND due_at=$3")
                     .bind(id)
                     .bind(&page)
+                    .bind(due_at)
                     .execute(pool)
                     .await?;
             }

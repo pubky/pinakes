@@ -1983,9 +1983,9 @@ A catalogue-backed card:
   them: they are kept from the card before, else asked for in the background (one `doi.org` request
   a DOI, `catalogue_extras`), and again when the card is opened more than 30 days later;
 - of a MusicBrainz recording, gives up the recording's own keys (`mb:recording:…` and its
-  `catalogue:musicbrainz:…`) in grouping once an also-on source keys the link by another recording:
-  MusicBrainz keeps duplicates of one recording, and the sources key them all by the one that stands
-  for them;
+  `catalogue:musicbrainz:…`) in grouping once an also-on source keys the link by another recording
+  and none by the card's: MusicBrainz keeps duplicates of one recording, and the sources key them
+  all by the one that stands for them;
 - is built again when its card changes. When the card is removed upstream, or no longer holds
   the link, the link goes back to the fetch queue: it is due at once (within the hour while more
   than 1,000 join checks are due, a large removal) and keeps its card until the fetch replaces it.

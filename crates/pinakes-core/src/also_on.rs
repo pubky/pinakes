@@ -1091,7 +1091,7 @@ pub async fn record(
     recordings.dedup();
     let disagrees = match recordings.as_slice() {
         [] => false,
-        [mine] => sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM resource_key WHERE resource_id=$1 AND source<>$2 AND key LIKE 'mb:recording:%' AND key<>$3 AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off))")
+        [mine] => sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM resource_key WHERE resource_id=$1 AND source<>$2 AND via<>'catalogue' AND key LIKE 'mb:recording:%' AND key<>$3 AND expires_at>now() AND source NOT IN (SELECT source FROM also_on_source_off))")
             .bind(resource_id)
             .bind(source)
             .bind(*mine)
@@ -1116,6 +1116,10 @@ pub async fn record(
     // resource is regrouped as for a new key (the triggers on `key`).
     sqlx::query("UPDATE resource_key t SET key=t.key,source=$2,via=v->>'via',seen_at=now(),expires_at=$4 FROM jsonb_array_elements($3) v WHERE t.resource_id=$1 AND t.key=v->>'key' AND t.source<>$2 AND (t.expires_at<=now() OR t.source IN (SELECT source FROM also_on_source_off))")
         .bind(resource_id).bind(source).bind(Value::from(key_rows.clone())).bind(expires).execute(&mut *tx).await?;
+    // A recording the resource's catalogue card named first is one this source vouches for too:
+    // `via` says so, and grouping keeps it beside another source's (`groups::standing_recordings`).
+    sqlx::query("UPDATE resource_key t SET key=t.key,via=v->>'via' FROM jsonb_array_elements($2) v WHERE t.resource_id=$1 AND t.key=v->>'key' AND t.key LIKE 'mb:recording:%' AND t.source='catalogue' AND t.via='catalogue'")
+        .bind(resource_id).bind(Value::from(key_rows.clone())).execute(&mut *tx).await?;
     // A key another live source vouches for keeps that source; this one adds nothing to it.
     sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) SELECT $1,v->>'key',$2,v->>'via',$4 FROM jsonb_array_elements($3) v ON CONFLICT(resource_id,key) DO UPDATE SET seen_at=now(),expires_at=greatest(resource_key.expires_at,excluded.expires_at) WHERE resource_key.source=excluded.source")
         .bind(resource_id).bind(source).bind(Value::from(key_rows)).bind(expires).execute(&mut *tx).await?;
