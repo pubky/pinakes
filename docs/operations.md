@@ -600,8 +600,9 @@ Every fetch a reference can steer goes through one client, the egress. Two clien
 | Time | Ten seconds per fetch, its wait for a [pacing slot](#pacing) included. |
 | Content types | HTML, JSON, JPEG, PNG, WebP, GIF, AVIF and PDF; feeds and calendars. A reader may admit more. |
 
-Card images stay origin URLs and are never fetched. A link that is itself an image resolves to an
-ImageObject card.
+Card images stay origin URLs and are never fetched. An image a service shows on every page without
+its own (Open Library's "no cover" icon, arXiv's and Podcast Index's logos) is left out. A link that
+is itself an image resolves to an ImageObject card.
 
 `egress.allow_hosts` and `egress.deny_hosts` take exact names or `*.example.org`, which covers
 `example.org` too. They never override the IP policy, and deny wins. A rule may be written in Unicode
@@ -700,6 +701,10 @@ Every request introduces itself as `pinakes/<version> (+https://pubky.app; <cont
 `http.contact` as the contact, or `pinakes/<version> (+https://pubky.app)` without one. Set the contact
 to an address the services you read can reach: some services refuse requests without one, and the
 links of sources that need it (SEC EDGAR filings) wait until it is set.
+
+A read of a page also asks for English (`Accept-Language: en`), so a site in several languages gives the
+same text wherever the instance runs, not the language of the server's country. A site in one language
+answers in its own.
 
 ### Official sources
 
