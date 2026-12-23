@@ -1469,7 +1469,7 @@ async fn card_reads_without_text_are_bounded_by_place_and_type(pool: PgPool) {
     // Across the antimeridian.
     import(
         &pool,
-        Catalogue::Openalex,
+        Catalogue::Osm,
         &[
             card(
                 2001,
@@ -1490,7 +1490,7 @@ async fn card_reads_without_text_are_bounded_by_place_and_type(pool: PgPool) {
             card(2003, "Far away", "Place", &[], Some((0.0, 0.0)), 0.3),
         ]
         .map(|mut c| {
-            c.source_id = c.source_id.replace('Q', "W");
+            c.source_id = c.source_id.replace('Q', "node/");
             c
         }),
     )
@@ -1761,13 +1761,13 @@ async fn card_reads_without_text_skip_a_catalogue_that_is_off(pool: PgPool) {
             c
         })
         .collect();
-    import(&pool, Catalogue::Musicbrainz, &off).await;
+    import(&pool, Catalogue::Osm, &off).await;
     sqlx::query("ANALYZE catalogue_card")
         .execute(&pool)
         .await
         .unwrap();
     let mut config = Config::default();
-    config.catalogues.musicbrainz.enabled = false;
+    config.catalogues.osm.enabled = false;
     config.search.text_candidates = 20;
     let app = app(&pool, config);
     for (path, first) in [
@@ -2123,11 +2123,11 @@ async fn a_one_character_card_read_stops_with_the_budget(pool: PgPool) {
     );
 }
 
-/// Each catalogue has its own two `point` indexes (geometry and geography, partial on it), which
+/// Each catalogue whose cards have places has its own two `point` indexes (geometry and geography, partial on it), which
 /// the reads near a place use one catalogue at a time.
 #[sqlx::test(migrations = "../../migrations")]
-async fn every_catalogue_has_its_own_point_indexes(pool: PgPool) {
-    for catalogue in Catalogue::ALL {
+async fn every_placed_catalogue_has_its_own_point_indexes(pool: PgPool) {
+    for catalogue in Catalogue::ALL.into_iter().filter(|c| c.placed()) {
         for kind in ["point", "geography"] {
             let name = format!("catalogue_card_{kind}_{}_idx", catalogue.name());
             let definition: Option<String> =

@@ -1,46 +1,234 @@
 use sqlx::PgPool;
 
-/// `migrate` creates the schema once and then leaves the database as it is; a database built from
-/// another version of `0001_schema.sql`, or from the numbered chain before it, is refused with the
-/// remedy instead of being served.
+mod common;
+
+async fn applied(pool: &PgPool) -> Vec<i64> {
+    sqlx::query_scalar("SELECT version FROM _sqlx_migrations ORDER BY version")
+        .fetch_all(pool)
+        .await
+        .unwrap()
+}
+/// The advisory locks sessions of this database hold, once a session just closed is gone (none
+/// after ten seconds, else their number).
+async fn locks_held(pool: &PgPool) -> i64 {
+    let mut held = 0;
+    for _ in 0..100 {
+        held = sqlx::query_scalar("SELECT count(*) FROM pg_locks WHERE locktype='advisory' AND database=(SELECT oid FROM pg_database WHERE datname=current_database())")
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if held == 0 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    held
+}
+/// This build's migrations.
+fn all() -> Vec<i64> {
+    pinakes_core::MIGRATOR.iter().map(|m| m.version).collect()
+}
+
+/// `migrate` applies each file once and then leaves the database as it is. A database whose files
+/// are not this build's (a changed one, or one of a later version) is refused with where the way on
+/// is described, and nothing in it is altered.
 #[sqlx::test(migrations = false)]
-async fn a_database_from_another_schema_is_refused_with_the_remedy(pool: PgPool) {
+async fn a_database_with_other_migrations_is_refused_with_the_remedy(pool: PgPool) {
     pinakes_core::migrate(&pool).await.unwrap();
     pinakes_core::migrate(&pool).await.unwrap();
-    let applied: Vec<i64> = sqlx::query_scalar("SELECT version FROM _sqlx_migrations")
-        .fetch_all(&pool)
+    assert_eq!(applied(&pool).await, all());
+
+    // One a later version added.
+    sqlx::query("INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time) VALUES(9000,'later',true,'\\x00',0)")
+        .execute(&pool)
         .await
         .unwrap();
-    assert_eq!(applied, [1]);
+    let later = pinakes_core::migrate(&pool).await.unwrap_err().to_string();
+    assert!(later.contains("has migration 9000"), "{later}");
+    assert!(later.contains("docs/operations.md (Database)"), "{later}");
+    assert_eq!(locks_held(&pool).await, 0, "the next try would wait for it");
+    sqlx::query("DELETE FROM _sqlx_migrations WHERE version=9000")
+        .execute(&pool)
+        .await
+        .unwrap();
 
-    // An edited schema file.
-    sqlx::query("UPDATE _sqlx_migrations SET checksum='\\x00'::bytea")
+    // A changed file.
+    sqlx::query("UPDATE _sqlx_migrations SET checksum='\\x00' WHERE version=1")
         .execute(&pool)
         .await
         .unwrap();
     let edited = pinakes_core::migrate(&pool).await.unwrap_err().to_string();
     assert!(
-        edited.contains("another version of migrations/0001_schema.sql"),
+        edited.contains("another version of migration 1 "),
         "{edited}"
     );
     // It names where the way on is described, and no command that drops the database.
     assert!(edited.contains("docs/operations.md (Database)"), "{edited}");
     assert!(!edited.contains("dropdb"), "{edited}");
+    assert_eq!(applied(&pool).await, all());
+}
 
-    // The numbered chain: versions the file no longer has.
-    sqlx::query("DELETE FROM _sqlx_migrations")
+/// Every relation, column, constraint, index, function, view and trigger of the schema, each as
+/// PostgreSQL prints it.
+async fn described(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT format('%s %s %s',c.relkind,c.relname,c.reloptions) FROM pg_class c WHERE c.relnamespace='public'::regnamespace
+         UNION ALL SELECT format('%s.%s %s %s %s %s',c.relname,a.attname,a.attnum,format_type(a.atttypid,a.atttypmod),a.attnotnull,pg_get_expr(d.adbin,d.adrelid)) FROM pg_attribute a JOIN pg_class c ON c.oid=a.attrelid LEFT JOIN pg_attrdef d ON d.adrelid=a.attrelid AND d.adnum=a.attnum WHERE c.relnamespace='public'::regnamespace AND c.relkind='r' AND a.attnum>0 AND NOT a.attisdropped
+         UNION ALL SELECT format('%s.%s %s',conrelid::regclass,conname,pg_get_constraintdef(oid)) FROM pg_constraint WHERE connamespace='public'::regnamespace
+         UNION ALL SELECT indexdef FROM pg_indexes WHERE schemaname='public'
+         UNION ALL SELECT format('%s %s',viewname,definition) FROM pg_views WHERE schemaname='public'
+         UNION ALL SELECT format('%s %s',tgrelid::regclass,pg_get_triggerdef(oid)) FROM pg_trigger WHERE NOT tgisinternal
+         UNION ALL SELECT pg_get_functiondef(p.oid) FROM pg_proc p WHERE p.pronamespace='public'::regnamespace AND p.prokind='f' AND NOT EXISTS (SELECT 1 FROM pg_depend x WHERE x.objid=p.oid AND x.deptype='e')
+         ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+/// What a database of 0.2.0 holds: a link with a curated group, its change line and the feed's
+/// cursor, and three catalogues: one read in full, one cut off in its second import and one off.
+async fn data_of_020(pool: &PgPool) {
+    common::schema_of_020(pool).await;
+    let link = pinakes_core::store::ensure_resource(pool, "https://example.org/a")
+        .await
+        .unwrap();
+    for sql in [
+        "INSERT INTO feed_cursor(nexus,cursor) VALUES('https://nexus.example.org',42)",
+        "INSERT INTO resource_change(seq,resource_id,class,fields,source) SELECT 9000,id,'created','{}','web' FROM resource",
+        "INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,point,content_hash,seen_generation) SELECT c,c,'x'||n,'https://example.org/'||c||'/'||n,'Place',c||n,CASE WHEN c='osm' THEN ST_SetSRID(ST_MakePoint(8,47),4326) END,sha256(n::text::bytea),1 FROM generate_series(1,50) n CROSS JOIN (VALUES ('wikidata'),('osm'),('tranco')) x(c)",
+        "INSERT INTO catalogue_state(catalogue,phase,generation,cards,last_import_at,run,cursor,position) VALUES
+           ('wikidata','import',2,50,now()-interval '9 days','import','{\"next\":30}','{\"sequence\":7}'),
+           ('osm','disabled',1,50,now()-interval '9 days',NULL,NULL,NULL),
+           ('tranco','idle',1,50,now()-interval '9 days',NULL,NULL,NULL)",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+    let mut tx = pool.begin().await.unwrap();
+    for sql in [
+        "INSERT INTO \"group\"(id) VALUES(md5('curated')) ON CONFLICT DO NOTHING",
+        "INSERT INTO group_unit(unit_id,resource_id,group_id) VALUES(md5($1),$1,md5('curated')) ON CONFLICT (unit_id) DO UPDATE SET group_id=excluded.group_id",
+        "INSERT INTO group_override(unit_id,group_id) SELECT md5($1),md5('curated')",
+    ] {
+        let mut query = sqlx::query(sql);
+        if sql.contains("$1") {
+            query = query.bind(&link);
+        }
+        query.execute(&mut *tx).await.unwrap();
+    }
+    tx.commit().await.unwrap();
+}
+/// Everything of [`data_of_020`] an upgrade keeps, and the files the cards and their indexes are in
+/// (a rewritten table or index has a new one).
+async fn kept(pool: &PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT 'resource '||to_jsonb(r)::text FROM resource r
+         UNION ALL SELECT 'unit '||to_jsonb(u)::text FROM group_unit u
+         UNION ALL SELECT 'override '||to_jsonb(o)::text FROM group_override o
+         UNION ALL SELECT 'change '||to_jsonb(c)::text FROM resource_change c
+         UNION ALL SELECT 'cursor '||to_jsonb(f)::text FROM feed_cursor f
+         UNION ALL SELECT 'card '||(to_jsonb(c)-'ids')::text||c.xmin FROM catalogue_card c
+         UNION ALL SELECT 'cell '||to_jsonb(m)::text FROM catalogue_map_cell m
+         UNION ALL SELECT 'state '||catalogue||generation||cards||last_import_at||coalesce(position::text,'') FROM catalogue_state
+         UNION ALL SELECT 'file '||relname||relfilenode FROM pg_class WHERE relname='catalogue_card' OR (relname LIKE 'catalogue\\_card\\_%' AND relkind='i' AND relname !~ '_(point|geography)_(musicbrainz|openalex|podcastindex|tranco|software)_idx$')
+         ORDER BY 1",
+    )
+    .fetch_all(pool)
+    .await
+    .unwrap()
+}
+
+/// A database of 0.2.0 is upgraded in place: its schema is then a new database's exactly, its rows
+/// are as they were (the card table is not rewritten), and every catalogue that keeps identifiers
+/// is to be imported in full from the start, one cut off half-way too, while one that is off stays
+/// off. The instance lock is free again for the daemon.
+#[sqlx::test(migrations = false)]
+async fn a_database_of_020_is_upgraded_in_place(pool: PgPool) {
+    data_of_020(&pool).await;
+    let before = kept(&pool).await;
+    for what in [
+        "resource", "unit", "override", "change", "cursor", "card", "cell", "state", "file",
+    ] {
+        assert!(
+            before.iter().any(|row| row.starts_with(what)),
+            "{what}: {before:?}"
+        );
+    }
+    pinakes_core::migrate(&pool).await.unwrap();
+    assert_eq!(applied(&pool).await, all());
+    assert_eq!(kept(&pool).await, before);
+    let states: Vec<(String, String, Option<String>, bool, bool)> = sqlx::query_as(
+        "SELECT catalogue,phase,run,cursor IS NULL,import_requested IS NOT NULL FROM catalogue_state ORDER BY 1",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        states,
+        [
+            ("osm".into(), "disabled".into(), None, true, true),
+            ("tranco".into(), "idle".into(), None, true, false),
+            ("wikidata".into(), "idle".into(), None, true, true),
+        ]
+    );
+    let lock = pinakes_core::locks::own_database(&pool).await.unwrap();
+    lock.release().await.unwrap();
+
+    let upgraded = described(&pool).await;
+    assert!(upgraded.len() > 500, "{}", upgraded.len());
+    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
         .execute(&pool)
         .await
         .unwrap();
-    sqlx::query(
-        "INSERT INTO _sqlx_migrations(version,description,success,checksum,execution_time)
-         SELECT v,'chain',true,'\\x00'::bytea,0 FROM generate_series(2,6) v",
-    )
-    .execute(&pool)
-    .await
-    .unwrap();
-    let chain = pinakes_core::migrate(&pool).await.unwrap_err().to_string();
-    assert!(chain.contains("docs/operations.md (Database)"), "{chain}");
+    pool.close().await;
+    let pool = PgPool::connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    pinakes_core::migrate(&pool).await.unwrap();
+    assert_eq!(described(&pool).await, upgraded);
+    pool.close().await;
+}
+
+/// An upgrade that fails leaves the database as it was, says so, and goes through once what stopped
+/// it is gone; one waits for a daemon that still runs on the database, and changes nothing.
+#[sqlx::test(migrations = false)]
+async fn a_failed_upgrade_changes_nothing_and_is_tried_again(pool: PgPool) {
+    data_of_020(&pool).await;
+    let (rows, schema) = (kept(&pool).await, described(&pool).await);
+
+    // Another daemon's.
+    let other = pinakes_core::locks::own_database(&pool).await.unwrap();
+    let refused = pinakes_core::migrate(&pool).await.unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("no other pinakesd runs on it"),
+        "{refused:#}"
+    );
+    assert_eq!(applied(&pool).await, [1]);
+    other.release().await.unwrap();
+
+    // A table of the name one of its last statements creates.
+    sqlx::query("CREATE TABLE catalogue_enrichment()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let failed = pinakes_core::migrate(&pool).await.unwrap_err();
+    let text = format!("{failed:#}");
+    assert!(
+        text.contains("migration 2 failed and was rolled back whole"),
+        "{text}"
+    );
+    assert!(text.contains("already exists"), "{text}");
+    assert_eq!(applied(&pool).await, [1]);
+    assert_eq!(locks_held(&pool).await, 0, "the next try would wait for it");
+    sqlx::query("DROP TABLE catalogue_enrichment")
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert_eq!(described(&pool).await, schema);
+    assert_eq!(kept(&pool).await, rows);
+
+    pinakes_core::migrate(&pool).await.unwrap();
+    assert_eq!(applied(&pool).await, all());
+    assert_eq!(kept(&pool).await, rows);
 }
 
 /// No index repeats the leading keys of another: a plain b-tree index whose keys (in their order,
@@ -365,28 +553,25 @@ async fn indexes_and_time_columns_are_named_for_what_they_are(pool: PgPool) {
     assert_eq!(times, Vec::<String>::new());
 }
 
-/// The catalogue cards' point indexes hold only cards with a point (a GiST index keeps an entry
-/// for a NULL, which no reader asks for), and the readers' place tests still pick them: near a
+/// Only the catalogues whose cards have places have point indexes (a GiST index keeps an entry for a
+/// card without a point, which no reader asks for), and the readers' place tests pick them: near a
 /// point (`ST_DWithin`, nearest first; search and the OSM rules), within any of several boxes
 /// (`&&`), each also as a generic plan of bound values.
 #[sqlx::test(migrations = "../../migrations")]
-async fn the_point_indexes_hold_only_points_and_serve_every_place_test(pool: PgPool) {
-    let predicates: Vec<(String, String)> = sqlx::query_as(
-        "SELECT c.relname::text,pg_get_expr(i.indpred,i.indrelid) FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_am am ON am.oid=c.relam WHERE i.indrelid='catalogue_card'::regclass AND am.amname='gist' ORDER BY 1",
+async fn only_placed_catalogues_have_point_indexes_and_they_serve_every_place_test(pool: PgPool) {
+    let indexes: Vec<String> = sqlx::query_scalar(
+        "SELECT c.relname::text FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid JOIN pg_am am ON am.oid=c.relam WHERE i.indrelid='catalogue_card'::regclass AND am.amname='gist' ORDER BY 1",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        predicates.len(),
-        2 * pinakes_core::catalogue::Catalogue::ALL.len()
-    );
-    for (index, predicate) in &predicates {
-        assert!(
-            predicate.ends_with("AND (point IS NOT NULL))"),
-            "{index}: {predicate}"
-        );
-    }
+    let mut placed: Vec<String> = pinakes_core::catalogue::Catalogue::ALL
+        .iter()
+        .filter(|c| c.placed())
+        .flat_map(|c| ["geography", "point"].map(|k| format!("catalogue_card_{k}_{c}_idx")))
+        .collect();
+    placed.sort();
+    assert_eq!(indexes, placed);
     // Wikidata and OSM cards, a tenth of them with a point.
     sqlx::query("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,point,content_hash,seen_generation) SELECT c,c,'x'||n,'https://example.org/'||c||'/'||n,'Place','P'||n,CASE WHEN n%10=0 THEN ST_SetSRID(ST_MakePoint((n%360)-180,(n%170)-85),4326) END,sha256(n::text::bytea),1 FROM generate_series(1,20000) n CROSS JOIN (VALUES ('wikidata'),('osm')) x(c)")
         .execute(&pool)

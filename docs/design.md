@@ -373,8 +373,9 @@ resource table, and an OpenStreetMap link's OSM route reads the card into `osm_p
 
 ## Storage
 
-PostgreSQL with PostGIS and `pg_trgm`. The schema is one file, `migrations/0001_schema.sql`. The
-main tables:
+PostgreSQL with PostGIS and `pg_trgm`. The schema is the numbered files of
+`migrations/`, applied in order at the daemon's start ([operations](operations.md#schema)). The main
+tables:
 
 | Table | Holds |
 | --- | --- |

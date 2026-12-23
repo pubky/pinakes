@@ -814,6 +814,105 @@ async fn the_batch_writer_writes_in_bounded_parts(pool: PgPool) {
             .await
             .unwrap();
     assert_eq!((lon, lat), (8.54, 47.37));
+    // A catalogue whose cards have no places takes none with a point: it has no index for them.
+    let point = pinakes_core::model::Point {
+        lat: 47.37,
+        lon: 8.54,
+    };
+    let report = store::upsert(
+        &pool,
+        Catalogue::Software,
+        1,
+        &[Card {
+            source: "npm".into(),
+            point: Some(point),
+            ..card(3)
+        }],
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!((report.inserted, report.rejected), (0, 1));
+}
+
+/// The daemon imports a catalogue of a 0.2.0 database in full by itself after the upgrade, though
+/// nothing is due. Until that import has finished every old card is there and found, also after it
+/// broke off; its end removes the cards it did not read, and the text index follows.
+#[sqlx::test(migrations = false)]
+async fn an_upgraded_catalogue_is_imported_again_and_keeps_its_old_cards_until_then(pool: PgPool) {
+    common::schema_of_020(&pool).await;
+    // 25 cards named `before…`, of a second import cut off after ten.
+    sqlx::query("INSERT INTO catalogue_card(catalogue,source,source_id,uri,type,name,content_hash,seen_generation) SELECT 'wikidata','wikidata','Q'||n,'https://en.wikipedia.org/wiki/Item_'||n,'Thing','before'||n,sha256(n::text::bytea),CASE WHEN n<10 THEN 2 ELSE 1 END FROM generate_series(0,24) n")
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO catalogue_state(catalogue,phase,run,cursor,generation,cards,last_import_at) VALUES('wikidata','import','import','{\"next\":10}',2,25,now())")
+        .execute(&pool)
+        .await
+        .unwrap();
+    // The index of the version before, with every old card.
+    let index = pinakes_core::search_index::SearchIndex::in_memory();
+    index.set_catalogues(&["wikidata"]);
+    index.sync(&pool).await.unwrap();
+
+    pinakes_core::migrate(&pool).await.unwrap();
+    let mut app = pinakes_core::api::AppState::new(pool.clone(), Config::default()).unwrap();
+    app.search_index = index;
+    let app = pinakes_core::api::router(app);
+    let found = async |name: &str| {
+        let page = common::get(&app, &format!("/v1/search?q={name}")).await;
+        let mut items = page["items"].as_array().unwrap().iter();
+        items.any(|i| i["name"] == name)
+    };
+    assert!(found("before0").await && found("before24").await);
+    let (ctx, _dir) = context(&pool, plenty());
+    // The source holds items 5 to 27 now, with identifiers.
+    let items = (5..28).map(|n| Card {
+        name: format!("after{n}"),
+        ids: [("P1".to_owned(), vec![n.to_string()])].into(),
+        ..card(n)
+    });
+    let fixture = Fixture::new(Catalogue::Wikidata, items.collect());
+    *fixture.next.lock().unwrap() = None;
+    *fixture.fail_after.lock().unwrap() = Some(1);
+    run::step(&fixture, &ctx).await.unwrap_err();
+    assert_eq!(*fixture.started_from.lock().unwrap(), [None]);
+    // Ten cards are the new ones, and no old one is gone: 25 and none of them removed.
+    let s = state(&pool, Catalogue::Wikidata).await;
+    assert_eq!((s.generation, s.cards), (3, 25));
+    assert!(s.import_requested.is_some());
+    for name in [
+        "before0", "before4", "after5", "after14", "before15", "before24",
+    ] {
+        assert!(found(name).await, "{name}");
+    }
+    assert!(!found("before5").await);
+
+    // Taken up and finished: exactly the items read, each with its identifiers.
+    assert_eq!(run::step(&fixture, &ctx).await.unwrap(), Next::Again);
+    let s = state(&pool, Catalogue::Wikidata).await;
+    assert_eq!((s.generation, s.cards, s.run), (3, 23, None));
+    assert_eq!(s.import_requested, None);
+    let (old, with_ids): (i64, i64) = sqlx::query_as(
+        "SELECT count(*) FILTER (WHERE name LIKE 'before%'),count(*) FILTER (WHERE ids<>'{}') FROM catalogue_card",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!((old, with_ids), (0, 23));
+    for (name, there) in [
+        ("before0", false),
+        ("before24", false),
+        ("after5", true),
+        ("after27", true),
+    ] {
+        assert_eq!(found(name).await, there, "{name}");
+    }
+    // Nothing is due after it.
+    assert!(matches!(
+        run::step(&fixture, &ctx).await.unwrap(),
+        Next::Wait(_)
+    ));
 }
 
 /// The daemon's start sets each state row's phase from its switches: `disabled` while off, `idle`

@@ -15,8 +15,8 @@ the procedures for running an instance. Related pages:
 
 | Command | What it does |
 | --- | --- |
-| `pinakesd [--config PATH]` | Runs the daemon. Creates the schema on an empty database. Without `--config`, only the defaults and the environment apply. |
-| `pinakesd [--config PATH] --migrate` | Creates the schema on an empty database and exits. |
+| `pinakesd [--config PATH]` | Runs the daemon. Creates the schema on an empty database and upgrades an older one ([schema](#schema)). Without `--config`, only the defaults and the environment apply. |
+| `pinakesd [--config PATH] --migrate` | Creates or upgrades the schema and exits. |
 | `pinakesd [--config PATH] reextract ROUTE…\|all\|also-on` | Reads stored links again after a parser, routing or source change. Run it with the daemon stopped ([re-extraction](#re-extraction)). |
 | `pinakesd [--config PATH] reindex` | Builds the text index from the database into a new generation and switches to it. Run it with the daemon stopped ([text index](#text-index)). |
 | `pinakesd [--config PATH] catalogue status` | Prints each catalogue's switch, phase, cards, upstream version, last import and update, how current its cards are, wait and last error ([catalogues](#status-and-drop)). |
@@ -374,38 +374,64 @@ which PostgreSQL refuses to a role without `CREATE` on the schema even when the 
 
 ### Schema
 
-`migrations/0001_schema.sql` is the whole schema. `pinakesd --migrate`, the daemon's start,
-`reextract` and the `catalogue` commands each create it on an empty database and leave a database that already has it as it is.
-A database built from another version of the file is refused and left unchanged.
+The schema is the numbered files of `migrations/`, applied in order. `pinakesd --migrate`, the
+daemon's start, `reextract`, `reindex` and the `catalogue` commands each apply the files a database
+does not have yet: all of them on an empty database, none on one that is up to date. A database that
+holds data keeps it.
 
-Schema changes edit that file; there is no incremental migration runner and no general in-place
-upgrade command. To upgrade a production database in place:
-
-1. Back it up and restore-test the backup.
-2. Write and review a procedure specific to the two versions. It must bring the schema to the
-   target version's, and reconcile the `_sqlx_migrations` history (SQLx validates the checksum of
-   `0001_schema.sql`) only after the schema and data change is proven. Don't delete the history or
-   change its checksum just to suppress `VersionMismatch`.
-3. On the restored copy, apply the procedure with the daemon stopped, and prove that the result
-   matches a freshly migrated disposable database.
-4. On the same copy, run the target binary through `--migrate` and a daemon start, and check its
-   API and workers.
-5. Apply the procedure in production, with the daemon stopped.
+- **To upgrade,** start the new version. The daemon answers once the files are applied and logs `the
+  database schema is upgraded` with the time it took. A version's release notes say when a migration
+  takes long or starts imports again.
+- **One daemon at a time.** An upgrade takes the [instance lock](#instance-lock): it waits ten seconds
+  for a daemon that is just stopping, then refuses to start.
+- **All or nothing.** Each file is one transaction. One that fails, or is cut off by a crash, leaves the
+  database as it was before it; the daemon exits with `migration N failed and was rolled back whole`
+  and the reason. Fix the cause and start again. `lock timeout` as the reason means that something
+  else had a table open for 30 seconds, such as a `pg_dump`.
+- **Refused, and left as it is:** a database built from other bytes of a file this version has
+  (`another version of migration N`), and one a later version upgraded (`has migration N, which this
+  version of Pinakes does not know`). The first is a database that 0.3.0 or a development build
+  created: [move to a new one](#move-to-a-new-database). Never change `_sqlx_migrations` to get past
+  either.
 
 Don't drop a production database to upgrade it: a feed replay can't restore operator curation
-(`group_override`) or the change journal (`resource_change`).
-
-Only for a disposable local development database:
+(`group_override`) or the change journal (`resource_change`). Only for a disposable local
+development database:
 
 ```sh
 dropdb pinakes && createdb pinakes
 pinakesd --config pinakes.toml --migrate
 ```
 
+#### Changing the schema
+
+- Every change is a new file with the next number. A released file never changes: its checksum is in
+  every database it built. CI checks this (`scripts/ci/test_contracts.py`).
+- Migrations only go forward. A mistake in a released one is fixed by the next one.
+- **Going back:** an older version refuses a database a later one upgraded, so installing it again
+  is not enough. Before a release that brings a migration, take a normal PostgreSQL backup; to go
+  back, restore it and start the older version. What was written since the backup is lost, except the
+  shared links, which the daemon reads again from the feed.
+- When the previous version must keep running on the database, change the schema in two releases: add
+  the new in the first, remove the old in the second.
+- A migration runs while nothing answers. Keep it to definitions and small tables: add a constraint on
+  a large table as `NOT VALID`, don't rewrite the table, and fill new data from the running daemon.
+
+#### What 0.3.1 changes in a database of 0.2.0
+
+`0002_identifiers_and_images.sql` changes definitions and a few rows, and never reads the imported
+cards: it took under 0.1 s on a database with 6 million of them. Links, groups, those made by hand
+too, the change journal and the feed's cursor stay as they are. The imported cards stay and are
+searched as before, but have no `ids`, so the daemon imports each catalogue in full once more by
+itself, the large ones one after the other (Tranco has no identifiers and is not read again). The
+cards a new import does not read are removed when it has finished.
+
 ### Move to a new database
 
-Where no in-place procedure exists, use a new database of the target version. The index is rebuilt
-from the Nexus feed; you carry curation and the change journal over by hand.
+Where no migration leads from the old database to the target version (one that 0.3.0 or a
+development build created),
+use a new database of the target version. The index is rebuilt from the Nexus feed; you carry
+curation and the change journal over by hand.
 
 1. Stop the daemon and back the old database up (`pg_dump`).
 2. Save the curated groups from the old database, one row per member:
