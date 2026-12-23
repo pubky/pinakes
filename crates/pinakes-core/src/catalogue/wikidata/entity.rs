@@ -401,30 +401,28 @@ fn folded(name: &str) -> String {
         .collect();
     words.join(" ").to_lowercase()
 }
-/// The namespaces of a Wikipedia edition that hold no articles (templates, categories, modules,
+/// The namespaces of the Wikipedia editions that hold no articles (templates, categories, modules,
 /// project and help pages, MediaWiki's settings, portals, ...), by the names a title starts with
-/// there: the edition's own and those every MediaWiki knows. From
-/// `data/wikipedia-namespaces.json`, which is what each edition says of itself: a namespace it
-/// calls content (Spanish `Anexo`) is not among them.
-fn internal_namespaces() -> &'static (BTreeSet<String>, HashMap<String, BTreeSet<String>>) {
-    static NAMES: std::sync::OnceLock<(BTreeSet<String>, HashMap<String, BTreeSet<String>>)> =
-        std::sync::OnceLock::new();
+/// ([`folded`]). From `data/wikipedia-namespaces.json`, which is what each edition says of itself:
+/// a namespace it calls content (Spanish `Anexo`) is not among them.
+#[derive(serde::Deserialize)]
+struct Namespaces {
+    /// Those every MediaWiki knows, in any language.
+    every: BTreeSet<String>,
+    /// Each edition's own, by its site name.
+    editions: HashMap<String, BTreeSet<String>>,
+}
+fn internal_namespaces() -> &'static Namespaces {
+    static NAMES: std::sync::OnceLock<Namespaces> = std::sync::OnceLock::new();
     NAMES.get_or_init(|| {
-        #[derive(serde::Deserialize)]
-        struct File {
-            every: Vec<String>,
-            editions: HashMap<String, Vec<String>>,
-        }
-        let file: File = serde_json::from_str(include_str!(
+        let mut file: Namespaces = serde_json::from_str(include_str!(
             "../../../../../data/wikipedia-namespaces.json"
         ))
         .expect("data/wikipedia-namespaces.json parses");
-        let set = |names: Vec<String>| names.iter().map(|n| folded(n)).collect();
-        let editions = file.editions.into_iter();
-        (
-            set(file.every),
-            editions.map(|(site, names)| (site, set(names))).collect(),
-        )
+        for names in file.editions.values_mut().chain([&mut file.every]) {
+            *names = names.iter().map(|n| folded(n)).collect();
+        }
+        file
     })
 }
 /// Whether a title is a page outside a Wikipedia edition's articles: MediaWiki reads what stands
@@ -435,7 +433,7 @@ fn internal_page(site: &str, title: &str) -> bool {
         return false;
     };
     let namespace = folded(namespace);
-    let (every, editions) = internal_namespaces();
+    let Namespaces { every, editions } = internal_namespaces();
     every.contains(&namespace) || editions.get(site).is_some_and(|e| e.contains(&namespace))
 }
 
@@ -1156,7 +1154,7 @@ mod tests {
         ] {
             assert_eq!(internal_page(site, title), internal, "{site} {title}");
         }
-        let (every, editions) = internal_namespaces();
+        let Namespaces { every, editions } = internal_namespaces();
         assert!(every.len() >= 16 && editions.len() >= 300);
         assert!(!every.contains("") && !editions.values().any(|e| e.contains("")));
         for site in ["enwiki", "dewiki", "zh_yuewiki", "be_x_oldwiki"] {
