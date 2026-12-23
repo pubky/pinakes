@@ -51,6 +51,14 @@ index_dir = "/var/lib/pinakes/search-index"
 # default bridge gateway, and have the proxy append the client address to X-Forwarded-For. While it
 # is empty, every client behind the proxy shares one per-address budget.
 trusted_proxies = []
+# Per client address and minute: a signed-in user's click on a Kind costs 14 units, so 25 clicks (120: 8).
+requests_per_minute = 360
+
+[limits]
+# Turns for several people searching at once: 8 of the API pool's 10 connections at most. A search
+# waits up to 3 s for its turn before it is answered 503; pubky.app gives up after 8 s.
+search_heavy_searches = 8
+search_heavy_wait_ms = 3000
 
 # Catalogues: the staging profile. One region of OpenStreetMap, the million best known items of
 # Wikidata and of MusicBrainz, the other catalogues whole. In all (estimates, docs/deployment.md,

@@ -1205,6 +1205,200 @@ async fn a_summary_wikipedia_does_not_answer_is_read_again_backing_off(pool: PgP
     assert!(transport.0.load(Ordering::SeqCst) >= 1);
 }
 
+const DOI: &str = "doi:10.1038/nature12373";
+const DOI_PAGE: &str = "https://doi.org/10.1038/nature12373";
+const LANDING: &str = "https://www.nature.com/articles/nature12373";
+/// The OpenAlex card of the paper `DOI` names, cited `cited` times.
+fn paper(cited: u32) -> Card {
+    Card {
+        source_id: "W2159974629".into(),
+        uri: DOI_PAGE.into(),
+        r#type: "ScholarlyArticle".into(),
+        name: "Nanometre-scale thermometry in a living cell".into(),
+        description: Some(format!("2013 · Article · Nature, cited {cited} times")),
+        keys: vec![
+            "doi:10.1038/nature12373".into(),
+            "openalex:W2159974629".into(),
+        ],
+        fame: 0.6,
+        ..Default::default()
+    }
+}
+/// The DOI's registry: Crossref's recorded answer, with the status it is set to, counting the
+/// requests.
+struct Registry {
+    asked: AtomicUsize,
+    status: AtomicUsize,
+}
+#[async_trait::async_trait]
+impl pinakes_core::resolver::egress::Transport for Registry {
+    async fn get(
+        &self,
+        url: &url::Url,
+        _: &[SocketAddr],
+    ) -> anyhow::Result<pinakes_core::resolver::egress::Fetched> {
+        assert_eq!(url.as_str(), DOI_PAGE);
+        self.asked.fetch_add(1, Ordering::SeqCst);
+        Ok(common::fetched(
+            url.clone(),
+            self.status.load(Ordering::SeqCst) as u16,
+            "application/vnd.citationstyles.csl+json".into(),
+            include_bytes!("fixtures/registry/crossref-nature12373.csl.json").to_vec(),
+        ))
+    }
+}
+fn registry(status: usize) -> (Arc<Registry>, pinakes_core::resolver::egress::Egress) {
+    let transport = Arc::new(Registry {
+        asked: AtomicUsize::new(0),
+        status: AtomicUsize::new(status),
+    });
+    let egress = pinakes_core::resolver::egress::Egress::with_backends(
+        common::unpaced_egress_config(),
+        Arc::new(common::PublicDns),
+        transport.clone(),
+    );
+    (transport, egress)
+}
+/// A shared page that cites the DOI in its head, stored with its fetched card.
+async fn citing(pool: &PgPool, uri: &str) -> String {
+    let id = tagged(pool, uri).await;
+    let mut doc = ResourceMeta::new(uri, "web", 86400);
+    doc.name = Some("Publisher page".into());
+    doc.set_type("ScholarlyArticle");
+    pinakes_core::group_keys::add(&mut doc, "cites_doi", "10.1038/nature12373");
+    pinakes_core::store::save_document(pool, &id, 0, &doc)
+        .await
+        .unwrap();
+    id
+}
+
+/// A DOI whose card comes from OpenAlex joins the publisher's page that cites it, as a fetched
+/// DOI card does: its registry names the page, read in the background and kept while the card
+/// changes. A page the registry doesn't name stays apart.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_paper_from_a_catalogue_groups_with_the_page_its_registry_names(pool: PgPool) {
+    import(&pool, Catalogue::Openalex, &[paper(100)]).await;
+    let cfg = queue_cfg();
+    let page = citing(&pool, LANDING).await;
+    let copy = citing(&pool, "https://copy.example/nature12373").await;
+    let doi = tagged(&pool, DOI).await;
+    join::referenced(&pool, &cfg, std::slice::from_ref(&doi)).await;
+    assert!(backed(&pool, &doi).await.catalogue_card.is_some());
+    let (transport, egress) = registry(200);
+    let run = || pinakes_core::catalogue::extras::run_due(&pool, &egress, &cfg.catalogues, 20);
+    assert_eq!(run().await.unwrap(), 1);
+    assert_eq!(transport.asked.load(Ordering::SeqCst), 1);
+    common::drain_groups(&pool, &cfg.groups).await;
+    assert!(common::one_group(&pool, &[&doi, &page]).await);
+    assert!(!common::one_group(&pool, &[&doi, &copy]).await);
+    // The card is still the catalogue's.
+    let card = backed(&pool, &doi).await;
+    assert!(card.catalogue_card.is_some());
+    assert_eq!(
+        card.name.as_deref(),
+        Some("Nanometre-scale thermometry in a living cell")
+    );
+    // Built again from a changed card, it keeps the pages and asks nothing.
+    import_at(&pool, Catalogue::Openalex, 2, &[paper(101)]).await;
+    drain(&pool, &cfg).await;
+    assert_eq!(run().await.unwrap(), 0);
+    common::regroup_all(&pool, &cfg.groups).await;
+    assert!(common::one_group(&pool, &[&doi, &page]).await);
+    assert_eq!(transport.asked.load(Ordering::SeqCst), 1);
+}
+
+/// A DOI fetched before its catalogue came keeps the landing pages it was fetched with; a
+/// registry that is busy or refuses is asked again later, and what the card holds stays.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_fetched_doi_keeps_its_landing_page_when_a_catalogue_takes_it(pool: PgPool) {
+    let cfg = queue_cfg();
+    let page = citing(&pool, LANDING).await;
+    let doi = tagged(&pool, DOI).await;
+    let csl = common::fetched(
+        DOI_PAGE.parse().unwrap(),
+        200,
+        "application/vnd.citationstyles.csl+json".into(),
+        include_bytes!("fixtures/registry/crossref-nature12373.csl.json").to_vec(),
+    );
+    let fetched = pinakes_core::resolver::cards::parse_doi(DOI, &csl, 86400).unwrap();
+    pinakes_core::store::save_document(&pool, &doi, 0, &fetched)
+        .await
+        .unwrap();
+    import(&pool, Catalogue::Openalex, &[paper(100)]).await;
+    drain(&pool, &cfg).await;
+    assert!(backed(&pool, &doi).await.catalogue_card.is_some());
+    let (transport, egress) = registry(503);
+    let run = || pinakes_core::catalogue::extras::run_due(&pool, &egress, &cfg.catalogues, 20);
+    assert_eq!(run().await.unwrap(), 0);
+    common::regroup_all(&pool, &cfg.groups).await;
+    assert!(common::one_group(&pool, &[&doi, &page]).await);
+    for status in [503, 403] {
+        transport.status.store(status, Ordering::SeqCst);
+        sqlx::query("INSERT INTO catalogue_extras(resource_id,due_at) VALUES($1,now()) ON CONFLICT (resource_id) DO UPDATE SET due_at=now()")
+            .bind(&doi)
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert_eq!(run().await.unwrap(), 1);
+        let unread: bool = sqlx::query_scalar(
+            "SELECT read_at IS NULL AND due_at>now() FROM catalogue_extras WHERE resource_id=$1",
+        )
+        .bind(&doi)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(unread, "{status}");
+        common::regroup_all(&pool, &cfg.groups).await;
+        assert!(common::one_group(&pool, &[&doi, &page]).await, "{status}");
+    }
+}
+
+/// MusicBrainz keeps two recordings of one song: the dump's card names its own, the also-on
+/// sources the one that stands for both. The links built from the card and those only a source
+/// keys are one group, as without the catalogue.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_song_from_a_catalogue_groups_by_the_recording_that_stands_for_its_duplicates(
+    pool: PgPool,
+) {
+    const OWN: &str = "b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+    const STANDING: &str = "mb:recording:759d23d2-f48b-4197-a364-d9e00aa27bed";
+    const DEEZER: &str = "https://www.deezer.com/track/4329888262";
+    let song = Card {
+        source_id: format!("recording/{OWN}"),
+        uri: format!("https://musicbrainz.org/recording/{OWN}"),
+        r#type: "MusicRecording".into(),
+        name: "Bohemian Rhapsody".into(),
+        keys: vec![format!("mb:recording:{OWN}"), link_key(DEEZER).unwrap()],
+        fame: 0.4,
+        ..Default::default()
+    };
+    import(&pool, Catalogue::Musicbrainz, std::slice::from_ref(&song)).await;
+    let cfg = queue_cfg();
+    let recording = tagged(&pool, &song.uri).await;
+    let deezer = tagged(&pool, DEEZER).await;
+    let tidal =
+        common::save_card(&pool, "https://tidal.com/track/534050211", "MusicRecording").await;
+    join::referenced(&pool, &cfg, &[recording.clone(), deezer.clone()]).await;
+    common::regroup_all(&pool, &cfg.groups).await;
+    // Before a source answers, the card's own keys join its links.
+    assert!(common::one_group(&pool, &[&recording, &deezer]).await);
+    for (id, source) in [
+        (&recording, "musicbrainz_entity"),
+        (&deezer, "musicbrainz"),
+        (&tidal, "service"),
+    ] {
+        sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) VALUES($1,$2,$3,$3,now()+interval '60 days')")
+            .bind(id)
+            .bind(STANDING)
+            .bind(source)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    common::drain_groups(&pool, &cfg.groups).await;
+    assert!(common::one_group(&pool, &[&recording, &deezer, &tidal]).await);
+}
+
 /// A Tranco card for a homepage.
 fn homepage_card(host: &str) -> Card {
     Card {

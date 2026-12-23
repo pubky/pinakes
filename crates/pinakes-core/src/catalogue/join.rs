@@ -817,6 +817,11 @@ async fn build(
             doc = with;
         }
     }
+    // A DOI's landing pages, which its registry names and no catalogue does, stay too.
+    let landing = crate::links::doi(uri).is_none()
+        || stored
+            .as_ref()
+            .is_some_and(|stored| super::extras::keep_landing(&mut doc, stored));
     // Marked in the join queue for a minute while the build runs: one cut off between its writes
     // (a cancelled request, a lost connection) is checked again. A row already marked keeps its
     // own mark.
@@ -857,8 +862,8 @@ async fn build(
     }
     let mut tx = pool.begin().await?;
     write_keys(&mut tx, id, keys).await?;
-    if let Some(article) = article.as_deref().filter(|_| !kept) {
-        super::extras::mark(&mut tx, id, article).await?;
+    if (article.is_some() && !kept) || !landing {
+        super::extras::mark(&mut tx, id, article.as_deref()).await?;
     }
     // The card the build read may have changed or gone meanwhile (its trigger's mark came before
     // this build's save): then the row is checked again now, else the build's own mark goes.

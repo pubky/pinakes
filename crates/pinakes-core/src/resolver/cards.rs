@@ -331,25 +331,7 @@ impl Resolver for CardResolver {
                 }
                 "doi" => {
                     let Some(number) = doi(uri) else { return Ok(missing(uri,"doi",0)); };
-                    let mut url = Url::parse(DOI_URL)?;
-                    url.set_path(&format!(
-                        "{}{}",
-                        url.path().trim_end_matches('/').to_owned() + "/",
-                        number
-                    ));
-                    let f = self
-                        .web
-                        .egress
-                        .fetch_with(
-                            url.as_str(),
-                            &FetchOptions {
-                                accept: Some("application/vnd.citationstyles.csl+json".into()),
-                                ..Default::default()
-                            },
-                        )
-                        .await?;
-                    let uri = uri.to_owned();
-                    crate::resolver::html::blocking(move || parse_doi(&uri, &f, ttl)).await?
+                    registered(&self.web.egress, uri, &number, ttl).await
                 }
                 "nostr" => {
                     let target = crate::event::adapters::nostr::Target::decode(uri)?;
@@ -520,6 +502,59 @@ fn registry_url(d: &mut ResourceMeta, base: &Url, s: &str) {
     if d.aliases.len() < 4 && !d.aliases.contains(&url) {
         d.aliases.push(url);
     }
+}
+/// The card of `uri`, the DOI `number`, from its registry's own record (Crossref's or DataCite's
+/// CSL JSON, asked through the DOI proxy).
+async fn registered(
+    egress: &crate::resolver::egress::Egress,
+    uri: &str,
+    number: &str,
+    ttl: u64,
+) -> Result<ResourceMeta> {
+    let mut url = Url::parse(DOI_URL)?;
+    url.set_path(&format!(
+        "{}{}",
+        url.path().trim_end_matches('/').to_owned() + "/",
+        number
+    ));
+    let f = egress
+        .fetch_with(
+            url.as_str(),
+            &FetchOptions {
+                accept: Some("application/vnd.citationstyles.csl+json".into()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let uri = uri.to_owned();
+    crate::resolver::html::blocking(move || parse_doi(&uri, &f, ttl)).await?
+}
+/// The landing pages the registry of the DOI `uri` names, as the grouping evidence a fetched card
+/// of it holds ([`registry_url`]): for a card built from a catalogue card, whose link is not
+/// fetched (`catalogue::extras`). Empty for a DOI the registry doesn't know or names no page of;
+/// an error when it gave no answer.
+pub(crate) async fn doi_landing(
+    egress: &crate::resolver::egress::Egress,
+    uri: &str,
+) -> Result<Vec<crate::group_keys::GroupKey>> {
+    let Some(number) = doi(uri) else {
+        return Ok(vec![]);
+    };
+    let record = tokio::time::timeout(budget("doi"), registered(egress, uri, &number, 0))
+        .await
+        .map_err(|_| super::RetryLater {
+            class: "timeout",
+            seconds: 60,
+        })??;
+    ensure!(
+        record.status != Status::Unreachable,
+        "the identifier's registry refused"
+    );
+    Ok(record
+        .group_keys
+        .into_iter()
+        .filter(|k| k.basis == "registry")
+        .collect())
 }
 pub fn parse_doi(uri: &str, f: &Fetched, ttl: u64) -> Result<ResourceMeta> {
     if let Some(d) = check_status(uri, "doi", f, ttl)? {

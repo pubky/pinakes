@@ -72,6 +72,11 @@ A shared link joins the card by the key it names by itself
 or PDF page, a PubMed article page (`pubmed.ncbi.nlm.nih.gov/<n>/`) and an openalex.org work
 page are the same paper.
 
+The publisher's page of a paper is a link of its own. OpenAlex names a paper's DOI there, not the
+page's address, so Pinakes asks the DOI's registry for the landing page of a shared DOI in the
+background: a page that cites the DOI and is that landing page joins the DOI's group
+([shared links](../operations.md#shared-links-a-catalogue-holds)).
+
 **Works that share a DOI.** OpenAlex keeps some duplicate works that name the same DOI. Two cards
 holding one DOI would tie, and a shared DOI link would join neither, so one card holds it: the most
 cited (then the lowest ID). Each other one links its openalex.org page and drops the DOI's keys,

@@ -1,13 +1,17 @@
 //! The extras of a card built from a catalogue card that are read from other services, in the
 //! background, and kept in the stored card: its Wikipedia article's summary as its description,
-//! credited to Wikipedia. Also on needs nothing here: the card's save queues its also-on sources
-//! as any saved card's.
+//! credited to Wikipedia, and for a DOI the landing pages its registry names, so the publisher's
+//! page that cites the DOI joins its group as it joins a fetched DOI card's (`groups::evidence`; no
+//! catalogue names those pages). Also on needs nothing here: the card's save queues its also-on
+//! sources as any saved card's.
 //!
-//! A read is due when the card is built from a card or an article it has no summary of yet
-//! (`join`), and when someone opens it after [`KEEP`] (`opened`). Only a stored card has extras: a
-//! read of a card nobody shared asks no other service.
+//! A read is due when the card is built from a card or an article it has no summary of yet, or
+//! for a DOI whose landing pages it doesn't hold (`join`), and when someone opens it after
+//! [`KEEP`] (`opened`). Only a stored card has extras: a read of a card nobody shared asks no
+//! other service.
 use super::join::CardRow;
 use crate::{
+    group_keys::GroupKey,
     model::{CreditField, CreditProvider, ResourceMeta},
     resolver::egress::Egress,
     wikimedia::Found,
@@ -29,11 +33,12 @@ pub fn article(card: &CardRow) -> Option<String> {
         .find_map(|uri| crate::wikipedia::parse(uri).map(|a| a.canonical))
 }
 /// Mark `id`'s extras due now: its card was built from a card or an article it has no summary
-/// of. A read of the same article within [`KEEP`] (it found no summary) is not asked again.
+/// of (`article`: the one it takes, if any), or for a DOI without its landing pages. A read of the
+/// same article within [`KEEP`] (it found no summary, or no landing page) is not asked again.
 pub(crate) async fn mark(
     tx: &mut Transaction<'_, Postgres>,
     id: &str,
-    article: &str,
+    article: Option<&str>,
 ) -> Result<()> {
     sqlx::query("INSERT INTO catalogue_extras(resource_id,due_at,article) VALUES($1,now(),$2) ON CONFLICT (resource_id) DO UPDATE SET due_at=now(),attempts=0,article=excluded.article
         WHERE catalogue_extras.article IS DISTINCT FROM excluded.article OR catalogue_extras.read_at IS NULL OR catalogue_extras.read_at<now()-$3*interval '1 second'")
@@ -86,6 +91,29 @@ pub fn keep_summary(doc: &mut ResourceMeta, stored: &ResourceMeta) {
         c.summary = s.summary.clone();
     }
 }
+/// Keep in `doc`, the card of a DOI built again, the landing pages its registry named, as `stored`
+/// (the card before, fetched or built) holds them: they are the DOI's, whichever card it is built
+/// from. Whether there are any.
+pub(crate) fn keep_landing(doc: &mut ResourceMeta, stored: &ResourceMeta) -> bool {
+    let pages: Vec<GroupKey> = stored
+        .group_keys
+        .iter()
+        .filter(|k| k.basis == "registry")
+        .cloned()
+        .collect();
+    !pages.is_empty() && set_landing(doc, pages)
+}
+/// Give `doc` the landing pages `pages` in place of its own; not when it would not fit. Whether
+/// it holds them.
+fn set_landing(doc: &mut ResourceMeta, pages: Vec<GroupKey>) -> bool {
+    let mut with = doc.clone();
+    with.group_keys = pages;
+    let Some(with) = super::join::fit(with) else {
+        return false;
+    };
+    *doc = with;
+    true
+}
 /// `doc` with its description the summary `text` of `article`, credited by `credit` unless the
 /// card's own link is the article (then the text is the link's own); `None` when it is no card
 /// built from a catalogue card, the text carries a credential, or the card would not fit.
@@ -115,6 +143,38 @@ fn with_summary(
     Some(doc)
 }
 
+/// Read the landing pages the registry of `link` names, when it is a DOI, into `id`'s card in
+/// place of those it holds.
+async fn landing(pool: &PgPool, egress: &Egress, id: &str, link: &str) -> Result<()> {
+    if crate::links::doi(link).is_none() {
+        return Ok(());
+    }
+    let pages = crate::resolver::cards::doi_landing(egress, link).await?;
+    crate::changes::rewrite(
+        pool,
+        id,
+        || async { anyhow::Ok(()) },
+        |doc, ()| {
+            // Fetched meanwhile, it holds its own.
+            doc.catalogue.is_some() && doc.group_keys != pages && set_landing(doc, pages)
+        },
+    )
+    .await?;
+    Ok(())
+}
+
+/// A card whose extras are due.
+#[derive(sqlx::FromRow)]
+struct Due {
+    id: String,
+    attempts: i32,
+    /// Its own link.
+    link: String,
+    /// The link of the catalogue card it is built from, if it still is, and the Wikipedia article
+    /// that card's details name.
+    uri: Option<String>,
+    named: Option<String>,
+}
 /// Read the extras of up to `limit` cards that are due, through `egress` (paced and cached as
 /// every request), of the cards built from a catalogue that is on (`catalogues`, those joined):
 /// a card of a catalogue that is off is read from no service (the start's sweep then gives it
@@ -130,14 +190,21 @@ pub async fn run_due(
     if catalogues.is_empty() {
         return Ok(0);
     }
-    let due: Vec<(String, i32, Option<String>, Option<String>)> = sqlx::query_as(
-        "SELECT e.resource_id,e.attempts,c.uri,c.details->>'wikipedia' FROM catalogue_extras e JOIN resource r ON r.id=e.resource_id LEFT JOIN catalogue_card c ON c.id=r.catalogue_card WHERE e.due_at<=now() AND (c.id IS NULL OR c.catalogue=ANY($2)) ORDER BY e.due_at,e.resource_id LIMIT $1",
+    let due: Vec<Due> = sqlx::query_as(
+        "SELECT e.resource_id AS id,e.attempts,r.uri AS link,c.uri,c.details->>'wikipedia' AS named FROM catalogue_extras e JOIN resource r ON r.id=e.resource_id LEFT JOIN catalogue_card c ON c.id=r.catalogue_card WHERE e.due_at<=now() AND (c.id IS NULL OR c.catalogue=ANY($2)) ORDER BY e.due_at,e.resource_id LIMIT $1",
     )
     .bind(limit)
     .bind(catalogues)
     .fetch_all(pool)
     .await?;
-    for (id, attempts, uri, named) in &due {
+    for Due {
+        id,
+        attempts,
+        link,
+        uri,
+        named,
+    } in &due
+    {
         if uri.is_none() {
             // No longer built from a card.
             sqlx::query("DELETE FROM catalogue_extras WHERE resource_id=$1")
@@ -175,6 +242,10 @@ pub async fn run_due(
             (Found::Unread, _) => Ok(false),
             _ => Ok(true),
         };
+        let written = match (written, landing(pool, egress, id, link).await) {
+            (Ok(read), Ok(())) => Ok(read),
+            (Err(error), _) | (_, Err(error)) => Err(error),
+        };
         match written {
             Ok(true) => {
                 sqlx::query("UPDATE catalogue_extras SET read_at=now(),due_at=NULL,attempts=0,article=$2 WHERE resource_id=$1")
@@ -184,10 +255,11 @@ pub async fn run_due(
                     .await?;
             }
             failed => {
-                // Unread (Wikipedia did not answer) or not written: counted, read again later.
+                // Unread (Wikipedia or the DOI's registry did not answer) or not written: counted,
+                // read again later.
                 crate::telemetry::catalogue_join_error("extras");
                 if let Err(error) = failed {
-                    tracing::warn!(resource_id = %id, kind = crate::resolver::error_class(&error), "a catalogue card's summary was not written; it is read again later");
+                    tracing::warn!(resource_id = %id, kind = crate::resolver::error_class(&error), "a catalogue card's extras were not read or not written; they are read again later");
                 }
                 let wait = 60u64
                     .saturating_mul(1 << (*attempts).clamp(0, 12))

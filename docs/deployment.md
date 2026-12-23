@@ -600,7 +600,8 @@ Two configuration files hold the whole configuration of each environment:
 
 Both use the public Nominatim ([Nominatim](#nominatim)), switch on the reach set
 (`nexus_reach_set`, for a Nexus that serves `/v1/user/{id}/reach-set`) and leave every other key at
-its default; a comment names each value that matters and its size. Neither holds a secret: the
+its default, except that staging gives searches more turns and each client a larger budget, as measured
+with 30 users at once; a comment names each value that matters and its size. Neither holds a secret: the
 database URL, the admin token, the contact and the provider keys come from the environment file,
 [`.env.example`](../.env.example), which says for each provider key what it turns on and where to
 get it. A test loads both files and `pinakes.example.toml` with the daemon's own loader, so a
