@@ -1460,14 +1460,23 @@ async fn a_recording_a_source_confirms_does_not_give_way_to_another(pool: PgPool
     }
     // Switched off, that source confirms nothing; another that names the recording does.
     let grouped = || async {
-        common::regroup_all(&pool, &cfg.groups).await;
+        common::drain_groups(&pool, &cfg.groups).await;
         common::one_group(&pool, &[&before, &after, &tidal]).await
     };
-    sqlx::query("INSERT INTO also_on_source_off(source) VALUES('deezer')")
-        .execute(&pool)
-        .await
-        .unwrap();
-    assert!(grouped().await);
+    for on in [false, true, false] {
+        let mut config = pinakes_core::config::Config::default();
+        config.also_on.sources.insert(
+            "deezer".into(),
+            pinakes_core::also_on::SourceOptions {
+                enabled: Some(on),
+                ..Default::default()
+            },
+        );
+        pinakes_core::also_on::configure(&pool, &config)
+            .await
+            .unwrap();
+        assert_eq!(grouped().await, !on);
+    }
     for id in [&before, &after] {
         record(id.clone(), "service", OWN).await;
     }

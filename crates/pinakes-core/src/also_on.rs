@@ -645,6 +645,12 @@ pub async fn configure(pool: &PgPool, config: &Config) -> Result<()> {
     if !changed.is_empty() {
         // Many resources' rows, in no particular order.
         crate::store::lock_writers(&mut tx, crate::store::WriteOrder::Exclusive).await?;
+        // What the table's trigger does for a source's own keys, for the catalogue's recordings a
+        // switched source confirms (`via`, `record`).
+        sqlx::query("WITH bumped AS (UPDATE resource r SET group_revision=r.group_revision+1 WHERE r.id IN (SELECT resource_id FROM resource_key WHERE source='catalogue' AND via=ANY($1) AND key COLLATE \"C\">='mb:recording:' AND key COLLATE \"C\"<'mb:recording;') RETURNING r.id) INSERT INTO group_dirty(resource_id) SELECT id FROM bumped ON CONFLICT DO NOTHING")
+            .bind(&changed)
+            .execute(&mut *tx)
+            .await?;
         // A final card is read once too (its next save makes it final again): a switch is rare.
         // Not one too complex to parse: it has no card, and only a re-extraction revives it.
         let due = sqlx::query("UPDATE resource SET final=false,next_attempt_at=now(),refresh_at=now(),priority_at=coalesce(priority_at,now()) WHERE id IN (SELECT resource_id FROM resource_key WHERE source=ANY($1) UNION SELECT resource_id FROM resource_fact WHERE source=ANY($1)) AND NOT dead_letter AND last_error IS DISTINCT FROM 'too_complex'")
