@@ -204,7 +204,7 @@ pub async fn read_item(egress: &Egress, qid: &str) -> anyhow::Result<Option<Item
 }
 
 /// The card's type by its item: the item's first class (`P31`, best rank) in the Wikidata
-/// catalogue's table (`catalogue::wikidata::entity::TYPES`), else `Place` for an item with a
+/// catalogue's tables (`catalogue::wikidata::entity::item_type`), else `Place` for an item with a
 /// point on Earth; `None` when neither says (the card stays an `Article`).
 pub fn item_type(entity: &Value) -> Option<String> {
     let classes: Vec<String> = wikidata::best(&entity["claims"]["P31"])

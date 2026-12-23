@@ -13,8 +13,9 @@
 //! - **Related:** the official websites (P856), and the item's one source code repository on
 //!   GitHub or GitLab (P1324), also kept as its `repo:` key, which relates a shared link of the
 //!   repository in the spellings the key folds ([`crate::catalogue::join`]) and never backs it.
-//! - **Type** from the direct `P31` ([`TYPES`]), music by its identifiers, else `Place` with an
-//!   Earth coordinate, else `Thing`; **fame** from the number of Wikipedia editions.
+//! - **Type** from the direct `P31` ([`TYPES`], [`ENSEMBLES`]), else music by its identifiers (an
+//!   artist's only without a class or with a record label), else `Place` with an Earth coordinate, else `Thing`;
+//!   **fame** from the number of Wikipedia editions.
 //! - **Labels:** the items its genres (P136) and classes (P31) name, resolved to their English
 //!   labels through [`Labels`].
 //! - **Ids** ([`ids`]): every best-rank value of each identifier (datatype `external-id`) and
@@ -41,7 +42,7 @@ const RELATED_SITES: usize = 3;
 /// property.
 const LABEL_ITEMS: usize = 16;
 /// Fame is the number of Wikipedia editions on a log scale: an item in 300 or more is 1.
-const FAME_EDITIONS: f64 = 300.0;
+const FAME_EDITIONS: usize = 300;
 /// The other names a card keeps from the item's aliases and labels in other languages.
 const OTHER_NAMES: usize = 15;
 /// Languages a name and other names come from, in this order (then any other).
@@ -234,6 +235,111 @@ pub const TYPES: &[(&str, &str)] = &[
     ("Q40080", "Beach"),
 ];
 
+/// The kinds of musical ensemble (bands, duos, orchestras, choirs, ...): the classes under
+/// "musical ensemble" (Q2088357, by `P279`) with at least ten items that have an article, read
+/// from Wikidata in December 2026, but for the three in [`TYPES`]. Each is a `MusicGroup`.
+const ENSEMBLES: [&str; 99] = [
+    "Q9212979",   // musical duo
+    "Q131186",    // choir
+    "Q42998",     // orchestra
+    "Q641066",    // girl group
+    "Q11446438",  // female idol group
+    "Q239582",    // symphony orchestra
+    "Q216337",    // boy band
+    "Q207338",    // string quartet
+    "Q1426710",   // marching band
+    "Q281643",    // musical trio
+    "Q20819922",  // opera company
+    "Q120544",    // vocal group
+    "Q2470540",   // chamber orchestra
+    "Q3276909",   // mixed choir
+    "Q762048",    // concert band
+    "Q56816954",  // heavy metal band
+    "Q25391823",  // punk band
+    "Q19464263",  // rap group
+    "Q1684352",   // male choir
+    "Q11664239",  // music unit
+    "Q1078286",   // military band
+    "Q2707384",   // side project
+    "Q881942",    // wind orchestra
+    "Q19351429",  // a cappella group
+    "Q1135557",   // quartet
+    "Q215048",    // supergroup
+    "Q8059337",   // youth orchestra
+    "Q7558495",   // solo musical project
+    "Q108424578", // idol group
+    "Q11264216",  // fanfare orchestra
+    "Q3244156",   // brass band
+    "Q2491498",   // pop band
+    "Q207378",    // big band
+    "Q1261230",   // drum and bugle corps
+    "Q6619719",   // fictional musical ensemble
+    "Q3085519",   // pipe band
+    "Q1684430",   // jazz band
+    "Q6942541",   // musical collective
+    "Q113292621", // folk music group
+    "Q1723154",   // chamber choir
+    "Q10269077",  // sertanejo duo
+    "Q1775755",   // school band
+    "Q1776834",   // boys' choir
+    "Q11578153",  // male idol group
+    "Q1451652",   // female choir
+    "Q12302",     // bagad
+    "Q389888",    // quintet
+    "Q7623897",   // all-female band
+    "Q18444336",  // unit group
+    "Q1753063",   // children's choir
+    "Q1711403",   // youth symphony orchestra
+    "Q2989770",   // cobla
+    "Q136450043", // ad hoc orchestra
+    "Q850978",    // seiyū vocalist group
+    "Q43304311",  // piano trio
+    "Q21998289",  // sinfonietta
+    "Q12360944",  // singing duo
+    "Q3736859",   // virtual band
+    "Q7229089",   // pop duo
+    "Q61653556",  // gay men's chorus
+    "Q48805843",  // police band
+    "Q78425721",  // musical family
+    "Q1538570",   // gospel choir
+    "Q591250",    // youth choir
+    "Q11284860",  // amateur orchestra
+    "Q19191604",  // chamber music ensemble
+    "Q80003726",  // military music unit
+    "Q1090674",   // string orchestra
+    "Q12376778",  // vocal trio
+    "Q1398645",   // vocal quartet
+    "Q120145795", // United States army band unit
+    "Q19464251",  // hip-hop collective
+    "Q20715189",  // barbershop quartet
+    "Q29881373",  // vocal ensemble
+    "Q12765911",  // folkloristic group
+    "Q290702",    // music chapel
+    "Q1190668",   // tribute band
+    "Q12765907",  // folk ensemble
+    "Q1164847",   // dansband
+    "Q109429068", // guitar duo
+    "Q2382616",   // dweilorkest
+    "Q1820625",   // LGBT chorus
+    "Q883323",    // brass ensemble
+    "Q71129815",  // electronica duo
+    "Q19201596",  // symphonic radio orchestra
+    "Q814344",    // backing band
+    "Q43136500",  // piano duo
+    "Q5154918",   // community band
+    "Q1340826",   // regional youth choir
+    "Q1069564",   // wind quintet
+    "Q106821425", // Love Live! music group
+    "Q4863056",   // Baroque orchestra
+    "Q140010193", // sibling musical trio
+    "Q11072804",  // instrumental ensemble
+    "Q120146527", // United States navy band unit
+    "Q432536",    // brass quintet
+    "Q1261571",   // radio orchestra
+    "Q1944586",   // sextet
+    "Q9390516",   // chamber ensemble
+];
+
 /// The site names of wikis that are not a Wikipedia edition though their name ends in `wiki`.
 const NOT_WIKIPEDIA: [&str; 17] = [
     "commonswiki",
@@ -386,6 +492,9 @@ pub struct Parsed {
     /// The entity's own label, when it is a class or a genre others may name: `None` inside is
     /// an item whose label makes no tag label.
     pub label: Option<(u32, Option<Box<str>>)>,
+    /// The Wikipedia editions with an article on a kept item, at most [`FAME_EDITIONS`]: how known
+    /// it is, in the order of its card's fame.
+    pub editions: usize,
     /// What kind of line it was.
     pub kind: Kind,
 }
@@ -508,6 +617,7 @@ pub fn parse_entity(entity: Value, labels: &Labels) -> Parsed {
         Some((card, label_items)) => {
             parsed.card = Some(resolve(card, &label_items, labels).0);
             parsed.label_items = label_items;
+            parsed.editions = articles.len().min(FAME_EDITIONS);
             parsed.kind = Kind::Kept;
         }
         None => parsed.kind = Kind::Unusable,
@@ -605,7 +715,15 @@ fn card(
     }
     let description = text_in(&entity["descriptions"], &DESCRIPTION_LANGUAGES).map(str::to_owned);
     let level = music_level(&item);
-    let r#type = item_type(classes, level, point(&entity).is_some());
+    // MusicBrainz has an artist for whoever is credited on a recording (a film character, a
+    // football team, an air force), so an artist ID makes a `MusicGroup` only of an item that
+    // says nothing of its kind (no class, and no class itself by P279), or has a record label
+    // (P264).
+    let has = |property| !best(&entity, property, 1).is_empty();
+    let music = level.filter(|l| {
+        *l != crate::music::Level::Artist || (classes.is_empty() && !has("P279")) || has("P264")
+    });
+    let r#type = item_type(classes, music, point(&entity).is_some());
     let mut keys: Vec<String> = Vec::new();
     let mut links: Vec<String> = Vec::new();
     if let Some(key) = crate::hubs::key::wikidata(qid) {
@@ -744,7 +862,7 @@ fn card(
         .collect();
     related_uris.extend(repo.map(|r| r.url()));
     let editions = articles.len() as f64;
-    let fame = ((1.0 + editions).ln() / (1.0 + FAME_EDITIONS).ln()).min(1.0) as f32;
+    let fame = ((1.0 + editions).ln() / (1.0 + FAME_EDITIONS as f64).ln()).min(1.0) as f32;
     // The file of its image on Wikimedia Commons: shown only once Commons says it is free
     // (`catalogue::enrichment`).
     let mut details = serde_json::Map::new();
@@ -848,14 +966,15 @@ pub(crate) fn point(entity: &Value) -> Option<crate::model::Point> {
     })
 }
 
-/// The item's type: its first class in [`TYPES`], else music by its level, else `Place` with a
-/// point, else `Thing`.
+/// The item's type: its first class in [`TYPES`] or [`ENSEMBLES`], else music by its `level`,
+/// else `Place` with a point, else `Thing`.
 pub fn item_type(classes: &[String], level: Option<crate::music::Level>, point: bool) -> String {
     use crate::music::Level;
-    if let Some(t) = classes
-        .iter()
-        .find_map(|c| TYPES.iter().find(|(q, _)| q == c).map(|(_, t)| *t))
-    {
+    let known = classes.iter().find_map(|c| {
+        let listed = TYPES.iter().find(|(q, _)| q == c).map(|(_, t)| *t);
+        listed.or_else(|| ENSEMBLES.contains(&c.as_str()).then_some("MusicGroup"))
+    });
+    if let Some(t) = known {
         return t.to_owned();
     }
     match level {
@@ -910,6 +1029,9 @@ mod tests {
                 crate::hubs::qid(class).is_some() && seen.insert(*class),
                 "{class}"
             );
+        }
+        for q in ENSEMBLES {
+            assert!(crate::hubs::qid(q).is_some() && seen.insert(q), "{q}");
         }
         for q in WIKIMEDIA_PAGES.iter().chain(&GENRE_CLASSES) {
             assert!(crate::hubs::qid(q).is_some(), "{q}");
@@ -1138,6 +1260,55 @@ mod tests {
             parse_entity(entity(serde_json::json!({})), &labels).label,
             None
         );
+    }
+
+    /// A MusicBrainz artist ID alone makes no `MusicGroup` (MusicBrainz has an artist for a film
+    /// character or a football team); a musical ensemble's class does, with or without the ID, and
+    /// so does a record label beside the ID, or the ID of an item that says nothing of its kind.
+    /// The ID stays the card's key and identifier.
+    #[test]
+    fn a_musicbrainz_artist_is_a_music_group_by_its_class_or_its_label() {
+        let id = |v: &str| {
+            serde_json::json!({"rank": "normal", "mainsnak": {"snaktype": "value",
+                "datatype": "external-id", "datavalue": {"value": v, "type": "string"}}})
+        };
+        const MBID: &str = "a74b1b7f-71a5-4011-9441-d0b5e4122711";
+        let card = |classes: &[&str], artist: bool, label: bool| {
+            let mut claims = serde_json::json!({});
+            if classes == ["subclass"] {
+                claims["P279"] = serde_json::json!([claim(serde_json::json!({"id": "Q11028"}))]);
+            }
+            let classes = classes.iter().filter(|c| **c != "subclass");
+            claims["P31"] = classes
+                .map(|c| claim(serde_json::json!({"id": c})))
+                .collect();
+            if artist {
+                claims["P434"] = serde_json::json!([id(MBID)]);
+            }
+            if label {
+                claims["P264"] = serde_json::json!([claim(serde_json::json!({"id": "Q183387"}))]);
+            }
+            parse_entity(entity(claims), &Labels::new()).card.unwrap()
+        };
+        // A superhero (Q188784), a business conglomerate (Q778575), a concept ("data": no class,
+        // a subclass of information).
+        for classes in [&["Q188784"][..], &["Q778575"], &["subclass"]] {
+            let bare = card(classes, true, false);
+            assert_eq!(bare.r#type, "Thing", "{classes:?}");
+            assert!(bare.keys.contains(&format!("mb:artist:{MBID}")));
+            assert_eq!(bare.ids["P434"], [MBID]);
+            assert_eq!(card(classes, true, true).r#type, "MusicGroup");
+            assert_eq!(card(classes, false, true).r#type, "Thing");
+        }
+        // A girl group, an orchestra, a musical group; a class the table types otherwise wins.
+        for class in ["Q641066", "Q42998", "Q215380"] {
+            assert_eq!(card(&[class], true, false).r#type, "MusicGroup", "{class}");
+            assert_eq!(card(&[class], false, false).r#type, "MusicGroup", "{class}");
+        }
+        assert_eq!(card(&["Q5"], true, true).r#type, "Person");
+        // An item with nothing but the ID.
+        assert_eq!(card(&[], true, false).r#type, "MusicGroup");
+        assert_eq!(card(&[], false, false).r#type, "Thing");
     }
 
     /// The real entities of the fixture: what each kind of line gives.

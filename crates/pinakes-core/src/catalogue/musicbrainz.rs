@@ -29,9 +29,10 @@
 //! --request`). Otherwise the second pass writes only the cards that are new or changed (an
 //! unchanged card is not written at all), and the listed cards are removed.
 //!
-//! `[catalogues.musicbrainz] limit` imports at most that many cards: the first releases whose
-//! recordings, release groups and credited artists fit, then only those release groups and
-//! artists.
+//! `[catalogues.musicbrainz] limit` keeps that many of the best known cards: the artists, release
+//! groups and recordings on the most releases ([`Best`]). The dump is in no order of fame, so it
+//! is read whole all the same, and the sorted records say which cards those are before any is
+//! written; one that is no longer among them leaves with the next dump.
 pub mod records;
 
 use super::{
@@ -74,8 +75,7 @@ pub const DISK_NEED: u64 = 40_000_000_000;
 /// The disk a read of a local dump needs per byte of its files (the sorted runs took 0.6 of the
 /// downloaded files' bytes on a sample of the real dump: `docs/deployment.md`).
 const DISK_PER_DUMP_BYTE: u64 = 4;
-/// The disk a read needs per card of `limit`, and at least.
-const DISK_PER_LIMITED_CARD: u64 = 16_384;
+/// The disk a read needs at least.
 const DISK_LEAST: u64 = 256 << 20;
 /// What the file system keeps free while runs are written.
 const DISK_FLOOR: u64 = 1 << 30;
@@ -167,7 +167,7 @@ pub struct MusicBrainz {
     client: super::fetch::Client,
     /// Readers that parse lines in parallel.
     threads: usize,
-    /// `[catalogues.musicbrainz] limit`, for the disk a run needs.
+    /// `[catalogues.musicbrainz] limit`, for the plan and the refusal of a dump.
     limit: Option<u64>,
     /// `catalogues.dir/musicbrainz`: what a run cut off left there counts towards its disk need.
     work_dir: Option<PathBuf>,
@@ -207,7 +207,7 @@ impl MusicBrainz {
         self.limit(config.catalogues.limit(Catalogue::Musicbrainz))
             .work_dir(config.catalogues.work_dir(Catalogue::Musicbrainz))
     }
-    /// The `limit` the runs read with (`[catalogues.musicbrainz] limit`), for their disk need.
+    /// The `limit` the runs write with (`[catalogues.musicbrainz] limit`), for the plan.
     pub fn limit(mut self, limit: Option<u64>) -> Self {
         self.limit = limit;
         self
@@ -315,8 +315,7 @@ impl MusicBrainz {
         self.room().holding(bytes)
     }
     /// What a read takes at most: [`DISK_NEED`]; for a local dump [`DISK_PER_DUMP_BYTE`] times
-    /// its files' size; for a `limit` [`DISK_PER_LIMITED_CARD`] per card; at least
-    /// [`DISK_LEAST`].
+    /// its files' size; at least [`DISK_LEAST`].
     fn need(&self) -> u64 {
         let mut need = DISK_NEED;
         if let Source::Dir(dir) = &self.source {
@@ -326,9 +325,6 @@ impl MusicBrainz {
                 .map(|m| m.len())
                 .sum();
             need = need.min(files.saturating_mul(DISK_PER_DUMP_BYTE));
-        }
-        if let Some(limit) = self.limit {
-            need = need.min(limit.saturating_mul(DISK_PER_LIMITED_CARD));
         }
         need.max(DISK_LEAST)
     }
@@ -350,11 +346,20 @@ impl MusicBrainz {
         let mut resumed: Option<Cursor> = job
             .cursor()
             .and_then(|c| serde_json::from_value(c.clone()).ok());
-        // A cursor of another source or limit is another run's: this one starts over.
-        if resumed
-            .as_ref()
-            .is_some_and(|c| c.source != self.source_id() || c.limit != job.limit())
-        {
+        // A cursor of another source or limit is another run's: this one starts over. So does one
+        // that wrote cards under a limit without the choice its read made (a version before made
+        // none): the items before it may not be the ones this version keeps.
+        let other = |c: &Cursor| {
+            c.source != self.source_id()
+                || c.limit != job.limit()
+                || c.limit.is_some()
+                    && c.phase == Phase::Write
+                    && c.after.is_some()
+                    && valid_version(&c.version)
+                    && read_chosen(&job.dir().join(format!("spill-{}", c.version)), c.limit)
+                        .is_none()
+        };
+        if resumed.as_ref().is_some_and(other) {
             resumed = None;
             if mode == Run::Import {
                 job.new_generation().await?;
@@ -379,7 +384,7 @@ impl MusicBrainz {
         let spill_of = |v: &str| work.join(format!("spill-{v}"));
         if let Some(c) = &resumed {
             if c.phase == Phase::Write
-                && read_done(&spill_of(&c.version)).is_none()
+                && read_chosen(&spill_of(&c.version), c.limit).is_none()
                 && self.sums(&c.version).await?.is_none()
             {
                 tracing::warn!(catalogue = "musicbrainz", version = c.version, "the dump a cut-off run read is gone from the mirror; the run starts over on the newest dump");
@@ -606,23 +611,18 @@ impl MusicBrainz {
         stop: &Stop,
     ) -> Result<Done> {
         if resumed {
-            if let Some(done) = read_done(dir) {
+            if let Some(done) = read_chosen(dir, job.limit()) {
                 return Ok(done);
             }
         }
         let disk = || Failure::new("disk").at(dir.display().to_string());
         std::fs::create_dir_all(dir).with_context(disk)?;
         let limit = job.limit();
-        // What is kept: the files whose manifests are whole (not under a limit, whose subset
-        // spans the files); everything else goes.
+        // What is kept: the files whose manifests are whole; everything else goes.
         let mut kept: BTreeMap<String, FileDone> = BTreeMap::new();
-        if limit.is_none() {
-            for file in FILES {
-                if let Some(done) =
-                    read_file_done(dir, file).filter(|d| d.source == self.source_id())
-                {
-                    kept.insert(file.to_owned(), done);
-                }
+        for file in FILES {
+            if let Some(done) = read_file_done(dir, file).filter(|d| d.source == self.source_id()) {
+                kept.insert(file.to_owned(), done);
             }
         }
         clear_spill(dir, &kept)?;
@@ -641,8 +641,7 @@ impl MusicBrainz {
             handle: tokio::runtime::Handle::current(),
             version: version.to_owned(),
             sums,
-            limit,
-            threads: if limit.is_some() { 1 } else { self.threads },
+            threads: self.threads,
             dir: dir.to_owned(),
             room: room.clone(),
             sort_memory: self.sort_memory,
@@ -661,6 +660,9 @@ impl MusicBrainz {
             done.runs = spill::reduce(&final_dir, runs, fan_in, &room, &|| {
                 flag.load(Ordering::Relaxed)
             })?;
+            done.best = limit
+                .map(|limit| Best::of(&done.runs, limit, &flag))
+                .transpose()?;
             Ok(done)
         })
         .await
@@ -700,11 +702,11 @@ impl MusicBrainz {
         done: &Done,
         stop: &Stop,
     ) -> Result<Tally> {
-        let runs = done.runs.clone();
+        let (runs, best) = (done.runs.clone(), done.best);
         let (path, tally_path) = (removals.to_owned(), Tally::path(spill_dir));
         let flag = stop.flag();
         let tally =
-            tokio::task::spawn_blocking(move || list_gone(&runs, &path, &tally_path, &flag))
+            tokio::task::spawn_blocking(move || list_gone(&runs, best, &path, &tally_path, &flag))
                 .await
                 .map_err(|_| Failure::new("panic"))??;
         tracing::info!(
@@ -735,12 +737,10 @@ impl MusicBrainz {
         stop: &Stop,
     ) -> Result<()> {
         let (tx, mut rx) = tokio::sync::mpsc::channel::<Part>(4);
-        let runs = done.runs.clone();
+        let (runs, best) = (done.runs.clone(), done.best);
         let flag = stop.flag();
-        // Under a `limit` an ISRC unique in the subset may be shared in the dump: none is a key.
-        let limited = job.limit().is_some();
         let merging =
-            tokio::task::spawn_blocking(move || merge(runs, mode, after, limited, tx, &flag));
+            tokio::task::spawn_blocking(move || merge(runs, mode, after, best, tx, &flag));
         let started = Instant::now();
         let mut said = Instant::now();
         let mut rejected = 0;
@@ -870,8 +870,10 @@ pub struct Done {
     #[serde(default)]
     pub cut: u64,
     pub records: u64,
-    /// The records each file read gave (a file not read, as `recording` under a `limit`, is not
-    /// named).
+    /// Under a `limit`, the cards it keeps.
+    #[serde(default)]
+    best: Option<Best>,
+    /// The records each file read gave.
     #[serde(default)]
     pub files: BTreeMap<String, u64>,
     pub downloaded: u64,
@@ -964,6 +966,10 @@ fn read_done(dir: &Path) -> Option<Done> {
     }
     done.runs = resolved(dir, &done.runs)?;
     Some(done)
+}
+/// [`read_done`], under a `limit` only of a read that chose the cards it keeps.
+fn read_chosen(dir: &Path, limit: Option<u64>) -> Option<Done> {
+    read_done(dir).filter(|done| limit.is_none() || done.best.is_some())
 }
 fn write_done(dir: &Path, done: &Done) -> Result<()> {
     let mut kept = done.clone();
@@ -1106,6 +1112,73 @@ fn kind_of(key: &str) -> Option<usize> {
     let entity = key.split_once('/')?.0;
     KINDS.iter().position(|k| *k == entity)
 }
+/// The releases an item is on, from its records' counts ([`tag`]): what its card's fame is made
+/// of, but that a recording on none counts as on one (its one record). `None` when it has no record that makes a card.
+fn releases(key: &str, counts: &[u64; spill::TAGS]) -> Option<u64> {
+    let entity = entity_tag(key).filter(|t| counts[*t] > 0)?;
+    Some(match entity {
+        tag::ARTIST => counts[tag::CREDITED],
+        tag::GROUP => counts[tag::RELEASE],
+        _ => counts[entity],
+    })
+}
+/// The cards a `limit` keeps: every one on more than `least` releases, and the first `ties` (in
+/// key order) of those on just that many.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+struct Best {
+    least: u64,
+    ties: u64,
+}
+impl Best {
+    /// The `limit` items on the most releases, of those the sorted runs hold.
+    fn of(runs: &[PathBuf], limit: u64, stop: &AtomicBool) -> Result<Self> {
+        let mut merged = spill::Merge::open(runs)?;
+        let mut items: BTreeMap<u64, u64> = BTreeMap::new();
+        let mut seen = 0u64;
+        while let Some((key, counts)) = merged.next_counts()? {
+            seen += 1;
+            if seen.is_multiple_of(65_536) {
+                stopped(stop)?;
+            }
+            let key = std::str::from_utf8(&key).map_err(|_| Failure::new("spill"))?;
+            if let Some(n) = releases(key, &counts) {
+                *items.entry(n).or_default() += 1;
+            }
+        }
+        let best = Self::among(&items, limit);
+        tracing::info!(
+            catalogue = "musicbrainz",
+            limit,
+            items = items.values().sum::<u64>(),
+            least_releases = best.least,
+            "musicbrainz's best known cards are chosen"
+        );
+        Ok(best)
+    }
+    /// [`Self::of`] from the number of items by their releases.
+    fn among(items: &BTreeMap<u64, u64>, limit: u64) -> Self {
+        let mut room = limit;
+        for (releases, n) in items.iter().rev() {
+            if *n >= room {
+                return Self {
+                    least: *releases,
+                    ties: room,
+                };
+            }
+            room -= n;
+        }
+        Self {
+            least: 0,
+            ties: u64::MAX,
+        }
+    }
+    /// Whether an item on `releases` is kept, asked once for each item in key order.
+    fn keeps(&mut self, releases: u64) -> bool {
+        let tie = releases == self.least && self.ties > 0;
+        self.ties -= u64::from(tie);
+        tie || releases > self.least
+    }
+}
 /// An update's stored cards and those it removes, by kind ([`KINDS`]).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 struct Tally {
@@ -1117,7 +1190,7 @@ impl Tally {
         self.gone.iter().sum()
     }
     /// The first kind that would lose more than [`MAX_REMOVED_SHARE`] of its cards, said as a
-    /// refusal's note; none under a `limit` (its subset may move).
+    /// refusal's note; none under a `limit` (its choice may move).
     fn too_many(&self, limit: Option<u64>, what: &str, version: &str) -> Option<String> {
         (0..KINDS.len())
             .find(|&k| too_many(self.gone[k], self.stored[k], limit))
@@ -1135,9 +1208,15 @@ impl Tally {
     }
 }
 /// An update's first pass over the merge: each stored card under a key with no record that
-/// makes a card, written to `path` (in key order). The stored cards and those gone, by kind, kept
+/// makes a card, or that a `limit` doesn't keep, written to `path` (in key order). The stored cards and those gone, by kind, kept
 /// at `tally_path` before the list is put in place.
-fn list_gone(runs: &[PathBuf], path: &Path, tally_path: &Path, stop: &AtomicBool) -> Result<Tally> {
+fn list_gone(
+    runs: &[PathBuf],
+    mut best: Option<Best>,
+    path: &Path,
+    tally_path: &Path,
+    stop: &AtomicBool,
+) -> Result<Tally> {
     let disk = || Failure::new("disk").at(path.display().to_string());
     // Written whole, then put in place: a list there is always a whole one.
     let tmp = path.with_extension("tmp");
@@ -1160,12 +1239,14 @@ fn list_gone(runs: &[PathBuf], path: &Path, tally_path: &Path, stop: &AtomicBool
             }
         }
         let key = String::from_utf8(key).map_err(|_| Failure::new("spill"))?;
-        let (Some(entity), Some(kind)) = (entity_tag(&key), kind_of(&key)) else {
+        let Some(kind) = kind_of(&key) else {
             continue;
         };
+        let kept =
+            releases(&key, &counts).is_some_and(|n| best.as_mut().is_none_or(|b| b.keeps(n)));
         if counts[tag::STORED] > 0 {
             tally.stored[kind] += 1;
-            if counts[entity] == 0 {
+            if !kept {
                 writeln!(out, "{key}").with_context(disk)?;
                 tally.gone[kind] += 1;
                 gone += 1;
@@ -1195,16 +1276,12 @@ fn merge(
     runs: Vec<PathBuf>,
     mode: Run,
     after: Option<String>,
-    limited: bool,
+    mut best: Option<Best>,
     tx: tokio::sync::mpsc::Sender<Part>,
     stop: &AtomicBool,
 ) -> Result<()> {
     let mut merged = spill::Merge::open(&runs)?;
-    let mut shared = if limited {
-        Shared::every()
-    } else {
-        Shared::default()
-    };
+    let mut shared = Shared::default();
     let empty = |last: String| Part {
         rows: vec![],
         gone: vec![],
@@ -1229,6 +1306,13 @@ fn merge(
         }
         let key = String::from_utf8(group.key).map_err(|_| Failure::new("spill"))?;
         let isrc = key.starts_with("isrc/");
+        // Not among the best known: no card (an update's first pass lists one stored). Asked of
+        // the items before the cursor too, whose ties count.
+        if let (Some(best), Some(n)) = (&mut best, releases(&key, &group.counts)) {
+            if !best.keeps(n) {
+                continue;
+            }
+        }
         // Written before the cursor: skipped, but for the ISRCs, which the recordings after it
         // need.
         if !isrc && after.as_ref().is_some_and(|a| key <= *a) {
@@ -1360,7 +1444,7 @@ fn count_kinds(path: &Path) -> Result<[u64; 3]> {
         Err(_) => bail!(disk()),
     }
 }
-/// More than [`MAX_REMOVED_SHARE`] of `cards`; never under a limit (its subset may move).
+/// More than [`MAX_REMOVED_SHARE`] of `cards`; never under a limit (its choice may move).
 fn too_many(n: u64, cards: u64, limit: Option<u64>) -> bool {
     limit.is_none() && n as f64 > cards as f64 * MAX_REMOVED_SHARE
 }
@@ -1388,7 +1472,6 @@ struct ReadPlan {
     handle: tokio::runtime::Handle,
     version: String,
     sums: BTreeMap<String, String>,
-    limit: Option<u64>,
     threads: usize,
     dir: PathBuf,
     room: Room,
@@ -1418,60 +1501,6 @@ impl ReadPlan {
                 Ok(Box::new(opened))
             }
         }
-    }
-}
-
-/// The subset a `limit` keeps: the items of the first releases that fit.
-#[derive(Default)]
-struct Subset {
-    cap: u64,
-    recordings: HashSet<String>,
-    groups: HashSet<String>,
-    artists: HashSet<String>,
-    full: bool,
-}
-impl Subset {
-    fn count(&self) -> u64 {
-        (self.recordings.len() + self.groups.len() + self.artists.len()) as u64
-    }
-    /// Take a release's records when its new items fit; `false` once one does not.
-    fn take(&mut self, recs: &[(String, Rec)]) -> bool {
-        if self.full {
-            return false;
-        }
-        let (mut recordings, mut groups, mut artists) =
-            (HashSet::new(), HashSet::new(), HashSet::new());
-        for (key, rec) in recs {
-            match rec {
-                Rec::Track(t) => {
-                    if !self.recordings.contains(key) {
-                        recordings.insert(key.clone());
-                    }
-                    for a in &t.artists {
-                        let k = records::key(crate::hubs::MbKind::Artist, a);
-                        if !self.artists.contains(&k) {
-                            artists.insert(k);
-                        }
-                    }
-                }
-                Rec::Release { .. } if !self.groups.contains(key) => {
-                    groups.insert(key.clone());
-                }
-                Rec::Credited if !self.artists.contains(key) => {
-                    artists.insert(key.clone());
-                }
-                _ => {}
-            }
-        }
-        let new = (recordings.len() + groups.len() + artists.len()) as u64;
-        if self.count() + new > self.cap {
-            self.full = true;
-            return false;
-        }
-        self.recordings.extend(recordings);
-        self.groups.extend(groups);
-        self.artists.extend(artists);
-        true
     }
 }
 
@@ -1566,22 +1595,13 @@ fn read_dump(plan: ReadPlan) -> Result<Done> {
         format: RECORDS_FORMAT,
         ..Done::default()
     };
-    let mut subset = plan.limit.map(|cap| Subset {
-        cap,
-        ..Subset::default()
-    });
     let budget = plan.sort_memory / plan.threads;
     for file in FILES {
-        if file == "recording" && subset.is_some() {
-            continue;
-        }
         let read = match plan.kept.get(file) {
             Some(kept) => kept.clone(),
             None => {
-                let read = read_file(&plan, file, subset.as_mut(), budget)?;
-                if subset.is_none() {
-                    write_file_done(&plan.dir, file, &read)?;
-                }
+                let read = read_file(&plan, file, budget)?;
+                write_file_done(&plan.dir, file, &read)?;
                 read
             }
         };
@@ -1603,12 +1623,7 @@ fn read_dump(plan: ReadPlan) -> Result<Done> {
     Ok(done)
 }
 /// One file read into sorted runs.
-fn read_file(
-    plan: &ReadPlan,
-    file: &'static str,
-    subset: Option<&mut Subset>,
-    budget: usize,
-) -> Result<FileDone> {
+fn read_file(plan: &ReadPlan, file: &'static str, budget: usize) -> Result<FileDone> {
     let name = format!("{file}.tar.xz");
     let at = match &plan.source {
         Source::Mirror(u) => u.host_str().unwrap_or_default().to_owned(),
@@ -1621,8 +1636,7 @@ fn read_file(
         bail!(Failure::new("checksum").at(at));
     }
     let dir = plan.dir.join(format!("{file}-{}", nonce()));
-    let threads = if subset.is_some() { 1 } else { plan.threads };
-    let mut spills: Vec<Spill> = (0..threads)
+    let mut spills: Vec<Spill> = (0..plan.threads)
         .map(|i| Spill::new(&dir.join(format!("w{i}")), budget, plan.room.clone()))
         .collect::<Result<_>>()?;
     let mut hashed = bulk::Hashed::new(plan.open(&name)?);
@@ -1631,7 +1645,6 @@ fn read_file(
         source: plan.source_id.clone(),
         ..FileDone::default()
     };
-    let stopped_early;
     {
         let decoded = bulk::xz(
             BufReader::with_capacity(1 << 20, &mut hashed),
@@ -1659,42 +1672,34 @@ fn read_file(
                 continue;
             }
             let lines = Lines::new(BufReader::with_capacity(1 << 20, tar.data()), LINE_CAP);
-            let read = match subset {
-                Some(subset) => read_limited(file, lines, subset, &mut spills[0], &at, &plan.stop)?,
-                None => read_parallel(file, lines, &mut spills, &at, &plan.stop, Queue::default())?,
-            };
+            let read = read_parallel(file, lines, &mut spills, &at, &plan.stop, Queue::default())?;
             out.lines = read.lines;
             out.cut = read.cut;
             out.bad_lines = read.bad;
             out.too_long = read.too_long;
             out.records = read.records;
-            stopped_early = read.stopped;
             break;
         }
-        if !stopped_early {
-            // The rest of the archive and of the file, so the checksum covers all of it; an
-            // archive holds little after its last entry.
-            let mut decoded = tar.into_inner();
-            let trailing = std::io::copy(
-                &mut (&mut decoded).take(TRAILING_CAP + 1),
-                &mut std::io::sink(),
-            )
-            .map_err(|e| read_failure(e.into(), &at))?;
-            if trailing > TRAILING_CAP {
-                bail!(Failure::new("archive").at(at.clone()));
-            }
-            std::io::copy(&mut decoded.into_inner(), &mut std::io::sink())
-                .map_err(|e| read_failure(e.into(), &at))?;
+        // The rest of the archive and of the file, so the checksum covers all of it; an
+        // archive holds little after its last entry.
+        let mut decoded = tar.into_inner();
+        let trailing = std::io::copy(
+            &mut (&mut decoded).take(TRAILING_CAP + 1),
+            &mut std::io::sink(),
+        )
+        .map_err(|e| read_failure(e.into(), &at))?;
+        if trailing > TRAILING_CAP {
+            bail!(Failure::new("archive").at(at.clone()));
         }
+        std::io::copy(&mut decoded.into_inner(), &mut std::io::sink())
+            .map_err(|e| read_failure(e.into(), &at))?;
     }
     out.downloaded = hashed.count();
-    if !stopped_early {
-        if let Some(want) = want {
-            if want != hashed.hex() {
-                bail!(Failure::new("checksum").at(at));
-            }
-            out.checked = true;
+    if let Some(want) = want {
+        if want != hashed.hex() {
+            bail!(Failure::new("checksum").at(at));
         }
+        out.checked = true;
     }
     for spill in spills {
         out.runs.extend(spill.finish()?);
@@ -1739,8 +1744,6 @@ struct FileRead {
     bad: u64,
     too_long: u64,
     records: u64,
-    /// The read stopped before the file's end (a `limit`).
-    stopped: bool,
     /// The most bytes of lines queued for the parsing threads at once.
     queued_peak: usize,
 }
@@ -1774,29 +1777,6 @@ fn parse_line(file: &str, line: &[u8], out: &mut dyn FnMut(String, Rec)) -> Opti
         _ => return None,
     }
     (made > 0).then_some(())
-}
-/// [`parse_line`] into a vector (a limited read takes a release's records together, and the
-/// tests), at most `cap` records: `None` past it, as for a line that is not one.
-fn parse_into(file: &str, line: &[u8], cap: usize) -> Option<Vec<(String, Rec)>> {
-    let mut out = vec![];
-    let mut over = false;
-    parse_line(file, line, &mut |k, r| {
-        if out.len() < cap {
-            out.push((k, r));
-        } else {
-            over = true;
-        }
-    })?;
-    (!over).then_some(out)
-}
-/// The most records a limited read takes of one release.
-const LIMITED_RELEASE_RECORDS: usize = 50_000;
-fn push_all(spill: &mut Spill, recs: &mut Vec<(String, Rec)>) -> Result<u64> {
-    let n = recs.len() as u64;
-    for (key, rec) in recs.drain(..) {
-        spill.push(key.as_bytes(), &postcard::to_allocvec(&rec)?)?;
-    }
-    Ok(n)
 }
 /// One file's lines parsed on `spills.len()` threads, each sorting into its own runs.
 fn read_parallel<R: BufRead>(
@@ -1963,75 +1943,6 @@ fn read_parallel<R: BufRead>(
     );
     Ok(read)
 }
-/// One file's lines in order on this thread, kept to `subset`: releases while their items fit,
-/// then only the release groups and artists those name (stopping once all are found).
-fn read_limited<R: BufRead>(
-    file: &'static str,
-    mut lines: Lines<R>,
-    subset: &mut Subset,
-    spill: &mut Spill,
-    at: &str,
-    stop: &AtomicBool,
-) -> Result<FileRead> {
-    let mut read = FileRead::default();
-    let mut line = vec![];
-    let mut recs = vec![];
-    let mut found = 0usize;
-    let wanted = match file {
-        "release-group" => subset.groups.len(),
-        "artist" => subset.artists.len(),
-        _ => usize::MAX,
-    };
-    if wanted == 0 {
-        read.stopped = true;
-        return Ok(read);
-    }
-    while lines
-        .next_line(&mut line)
-        .map_err(|e| read_failure(e.into(), at))?
-    {
-        read.lines += 1;
-        if read.lines.is_multiple_of(4096) {
-            stopped(stop)?;
-        }
-        match parse_into(file, &line, LIMITED_RELEASE_RECORDS) {
-            Some(parsed) => recs = parsed,
-            None => {
-                read.bad += 1;
-                if too_bad(read.bad, read.lines) {
-                    bail!(Failure::new("parse").at(at.to_owned()));
-                }
-                continue;
-            }
-        }
-        match file {
-            "release" => {
-                if !subset.take(&recs) {
-                    recs.clear();
-                    read.stopped = true;
-                    break;
-                }
-            }
-            _ => {
-                let set = if file == "artist" {
-                    &subset.artists
-                } else {
-                    &subset.groups
-                };
-                recs.retain(|(k, _)| set.contains(k));
-                found += recs.len();
-            }
-        }
-        read.records += push_all(spill, &mut recs)?;
-        if found >= wanted {
-            read.stopped = true;
-            break;
-        }
-    }
-    read.too_long = lines.too_long();
-    Ok(read)
-}
-
 fn position_version(state: &State) -> String {
     state
         .position
@@ -2094,7 +2005,7 @@ async fn holds_kind(pool: &sqlx::PgPool, prefix: &str) -> Result<bool> {
 }
 impl MusicBrainz {
     /// What a run refused from this source with this limit ([`run::refusal`]): not read again
-    /// (another limit reads it once more, as a new subset).
+    /// (another limit reads it once more, for a choice of its own).
     fn refusal<'s>(&self, state: &'s State) -> Option<&'s serde_json::Value> {
         super::run::refusal(
             state.position.as_ref(),
@@ -2126,7 +2037,7 @@ impl Importer for MusicBrainz {
             {
                 let finished_read = c.phase == Phase::Write
                     && self.work_dir.as_ref().is_some_and(|d| {
-                        read_done(&d.join(format!("spill-{}", c.version))).is_some()
+                        read_chosen(&d.join(format!("spill-{}", c.version)), c.limit).is_some()
                     });
                 if matches!(c.phase, Phase::Remove | Phase::Finished) || finished_read {
                     return 0;
@@ -2160,7 +2071,7 @@ impl Importer for MusicBrainz {
         match self.latest().await {
             Ok(latest) if self.refused(state, &latest) => Ok(Plan::Wait(POLL)),
             Ok(_) if never => Ok(Plan::Run(Run::Import)),
-            // A changed limit: an update, which hands over to a full import of the new subset.
+            // A changed limit: an update, which hands over to a full import with the new one.
             Ok(_) if position_limit(state) != self.limit => Ok(Plan::Run(Run::Update)),
             Ok(latest) if latest > position_version(state) => Ok(Plan::Run(Run::Update)),
             Ok(_) => Ok(Plan::Wait(POLL)),
@@ -2176,7 +2087,7 @@ impl Importer for MusicBrainz {
         self.read_and_write(job, Run::Import).await
     }
     /// An update; a full import instead when one was asked for, or when the `limit` changed (a
-    /// different subset is a new import, not a change of the old one).
+    /// different choice is a new import, not a change of the old one).
     async fn update(&self, job: &mut Job<'_>) -> Result<UpdateEnd> {
         if job.state().import_requested.is_some() {
             return Ok(UpdateEnd::NeedsImport(super::run::REQUESTED));
@@ -2265,8 +2176,6 @@ mod tests {
         )
         .unwrap();
         assert!(records::budget_left() > records::LINE_ELEMENTS - 10);
-        // A limited read refuses a release of more records than it takes.
-        assert!(parse_into("release", line.as_bytes(), 0).is_none());
     }
 
     /// The lines queued for the parsing threads hold at most the cap in bytes: past it the
@@ -2360,11 +2269,11 @@ mod tests {
     fn a_line_without_an_mbid_is_bad() {
         for file in ["release", "recording", "artist", "release-group"] {
             assert!(
-                parse_into(file, br#"{"title":"x","name":"x"}"#, 10).is_none(),
+                parse_line_vec(file, br#"{"title":"x","name":"x"}"#, &mut vec![]).is_none(),
                 "{file}"
             );
             assert!(
-                parse_into(file, br#"{"id":"not-an-mbid","name":"x"}"#, 10).is_none(),
+                parse_line_vec(file, br#"{"id":"not-an-mbid","name":"x"}"#, &mut vec![]).is_none(),
                 "{file}"
             );
         }
@@ -2582,7 +2491,7 @@ mod tests {
     }
 
     /// A run that resumes needs only the disk its directory does not already hold, a removal or a
-    /// refused update none, and a limit's need is within a full read's.
+    /// refused update none; a `limit` reads the whole dump and needs as much.
     #[test]
     fn the_disk_a_run_needs() {
         let dir = tempfile::tempdir().unwrap();
@@ -2655,11 +2564,25 @@ mod tests {
         let small = MusicBrainz::new(Source::official(), "")
             .unwrap()
             .limit(Some(10));
-        assert_eq!(small.disk_need(Run::Import, &state(None, None)), DISK_LEAST);
-        let big = MusicBrainz::new(Source::official(), "")
-            .unwrap()
-            .limit(Some(10_000_000));
-        assert_eq!(big.disk_need(Run::Import, &state(None, None)), DISK_NEED);
+        assert_eq!(small.disk_need(Run::Import, &state(None, None)), DISK_NEED);
+        // Cut off in its writes under a limit: nothing more to read when its read chose the best
+        // known cards, all of it when an earlier version's did not.
+        let work = tempfile::tempdir().unwrap();
+        let small = small.work_dir(work.path().to_owned());
+        let spill = work.path().join("spill-20261125-001001");
+        std::fs::create_dir(&spill).unwrap();
+        let writing = serde_json::json!({"version": "20261125-001001", "phase": "write", "after": null, "removed": 0, "as_of": null, "source": MIRROR, "limit": 10});
+        let need = |best: Option<Best>| {
+            let done = Done {
+                format: RECORDS_FORMAT,
+                best,
+                ..Done::default()
+            };
+            write_done(&spill, &done).unwrap();
+            small.disk_need(Run::Import, &state(Some("import"), Some(writing.clone())))
+        };
+        assert!(need(None) > DISK_NEED - 5000);
+        assert_eq!(need(Some(Best::default())), 0);
         // A local dump: four times its files.
         let dump = dir.path().join("20261125-001001");
         std::fs::create_dir(&dump).unwrap();
@@ -2843,41 +2766,28 @@ mod tests {
         assert_eq!(dump_time("yesterday"), None);
     }
 
-    /// The limit's subset takes a release only when all its new items fit, and stops at the first
-    /// that does not.
+    /// A `limit` keeps the items on the most releases, and of those on just as many as the last
+    /// that fits, the first; one over their number keeps them all.
     #[test]
-    fn a_limit_takes_whole_releases() {
-        let mut releases = vec![];
-        for line in fixture("release") {
-            let mut recs = vec![];
-            parse_line_vec("release", &line, &mut recs).unwrap();
-            releases.push(recs);
+    fn a_limit_keeps_those_on_the_most_releases() {
+        let releases = [3u64, 0, 7, 3, 1, 3, 7, 0];
+        let mut items = BTreeMap::new();
+        for n in releases {
+            *items.entry(n).or_default() += 1;
         }
-        // Arovane's album: 4 recordings, its release group and its artist.
-        let arovane = releases
-            .iter()
-            .find(|r| {
-                r.iter()
-                    .filter(|(k, _)| k.starts_with("recording/"))
-                    .count()
-                    == 4
-            })
-            .unwrap()
-            .clone();
-        let mut subset = Subset {
-            cap: 5,
-            ..Subset::default()
+        let kept = |limit: u64| -> Vec<usize> {
+            let mut best = Best::among(&items, limit);
+            (0..releases.len())
+                .filter(|i| best.keeps(releases[*i]))
+                .collect()
         };
-        assert!(!subset.take(&arovane));
-        assert_eq!(subset.count(), 0);
-        let mut subset = Subset {
-            cap: 6,
-            ..Subset::default()
-        };
-        assert!(subset.take(&arovane));
-        assert_eq!(subset.count(), 6);
-        // Again: nothing new, it fits.
-        assert!(subset.take(&arovane));
+        assert_eq!(kept(1), [2]);
+        assert_eq!(kept(2), [2, 6]);
+        assert_eq!(kept(4), [0, 2, 3, 6]);
+        assert_eq!(kept(6), [0, 2, 3, 4, 5, 6]);
+        assert_eq!(kept(7), [0, 1, 2, 3, 4, 5, 6]);
+        assert_eq!(kept(8).len(), 8);
+        assert_eq!(kept(9).len(), 8);
     }
 
     /// Spill runs of `n` stored artist cards with no record left: an update's stored cards the
@@ -2903,10 +2813,10 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let runs = stored_runs(&dir.path().join("runs"), 65_536);
         let (list, tally) = (dir.path().join("removals"), dir.path().join("tally.json"));
-        let stopped = list_gone(&runs, &list, &tally, &AtomicBool::new(true)).unwrap_err();
+        let stopped = list_gone(&runs, None, &list, &tally, &AtomicBool::new(true)).unwrap_err();
         assert_eq!(class(&stopped), "stopped");
         assert!(!list.exists());
-        let listed = list_gone(&runs, &list, &tally, &AtomicBool::new(false)).unwrap();
+        let listed = list_gone(&runs, None, &list, &tally, &AtomicBool::new(false)).unwrap();
         assert_eq!(listed.gone(), 65_536);
         assert!(list.exists());
     }
@@ -2922,7 +2832,7 @@ mod tests {
             runs.clone(),
             Run::Update,
             None,
-            false,
+            None,
             tx,
             &AtomicBool::new(true),
         )
@@ -2930,7 +2840,7 @@ mod tests {
         assert_eq!(class(&stopped), "stopped");
         assert!(rx.try_recv().is_err(), "no part sent");
         let (tx, mut rx) = tokio::sync::mpsc::channel(16);
-        merge(runs, Run::Update, None, false, tx, &AtomicBool::new(false)).unwrap();
+        merge(runs, Run::Update, None, None, tx, &AtomicBool::new(false)).unwrap();
         assert_eq!(rx.try_recv().unwrap().last, "artist/00004095");
     }
 }

@@ -14,12 +14,12 @@ Maps or Steam page, …) gets its card from the catalogue without a fetch
 | Credentials | None |
 | Rate | The dump on two connections (Wikimedia's limit); the API one request at a time and at least 0.3 s apart, with `maxlag=5`, waiting as long as a `Retry-After` or a `maxlag` refusal asks (up to 5 minutes; longer, or `maxlag` refusals past the tries, fails the run with `rate_limited`, and nothing more is asked of that host until the time it asked for has passed, a day at most). A dump read (a download round or a stream) that brings under 8 MB in ten minutes of waiting for the server fails `download` and is taken up again from its cursor. In the daemon each API request also takes the egress's turn for `www.wikidata.org`, so the importer's and the resolver's requests to it go one at a time, at the egress's 200 a minute for the host. HTTPS only, no redirects |
 | Refresh | Every 15 minutes from the recent changes, at once while more than an hour behind; a daemon down for over 5 days waits for the next weekly dump |
-| Needs | `http.contact`: without it the daemon does not start the importer (`catalogue status` shows it `waiting` for `http.contact`, and `pinakes_catalogue_needs_contact` is 1) and `catalogue import wikidata` refuses; 129 GB free under `catalogues.dir/wikidata` for a new whole import (the dump and the label files; a download cut off, what it still lacks), 1 GB for an update or an import read as a stream ([a part](#a-part-of-wikidata)) |
+| Needs | `http.contact`: without it the daemon does not start the importer (`catalogue status` shows it `waiting` for `http.contact`, and `pinakes_catalogue_needs_contact` is 1) and `catalogue import wikidata` refuses; 129 GB free under `catalogues.dir/wikidata` for a new whole import (the dump and the label files; a download cut off, what it still lacks), 1 GB for an update; an import with a `limit`, read as a stream, 12 KiB for each card of the limit and 1 GB ([a part](#a-part-of-wikidata)) |
 | Card types | Schema.org types by the item's class, else `Place` (with a point) or `Thing` ([type](#type)) |
 | Keys | `wikidata:Q…`, MusicBrainz, OpenStreetMap, `imdb:`, `isbn:`, `doi:`, and `url:` keys of the item's pages ([keys](#keys-and-groups)) |
 | Credit | `from: "wikidata"` (Wikidata, CC0); the card's link is its Wikipedia article |
 | Licence | CC0: nothing to show. A Wikipedia summary a built card takes is CC BY-SA and carries Wikipedia's credit ([cards](#cards)) |
-| Switch | `[catalogues.wikidata] enabled`, on by default; `limit` for a part |
+| Switch | `[catalogues.wikidata] enabled`, on by default; `limit` for the best known part |
 
 ## What it reads
 
@@ -96,9 +96,14 @@ and web series, television programs), `TVSeason`, `TVEpisode` (also television s
 universities, newspapers and periodicals, `WebSite`, `SoftwareApplication`, languages, events,
 `EventSeries` (a recurring event or sporting event) and festivals, countries, states, cities and administrative areas, mountains, waters, museums,
 churches and other buildings, parks, stations and airports, and a few more (`entity.rs`, `TYPES`).
-An item of no class in the table is a music artist, album or recording by its MusicBrainz and
-Discogs identifiers (as Pinakes reads Wikidata items everywhere, `music_enrichment::ItemKind`),
-else a `Place` when it has a coordinate, else a `Thing`.
+So does each kind of musical ensemble (`ENSEMBLES`: bands, duos, orchestras, choirs and the other
+classes under "musical ensemble" with at least ten items), a `MusicGroup`.
+An item of no class in either table is an album or a recording by its MusicBrainz and Discogs
+identifiers. An artist's identifier alone doesn't make a `MusicGroup`: MusicBrainz has an artist for
+everyone credited on a recording, a film character or a football team too. It does for an item with
+a record label (`P264`), and for one that says nothing of its kind (no `P31` and no `P279`). Any
+other item is a `Place` when it has a coordinate, else a `Thing`. The identifier stays among the
+card's keys and `ids` whatever its type.
 
 ### Labels
 
@@ -186,11 +191,24 @@ dump's data was already days old ([allowed update lag](../operations.md#allowed-
 
 ## A part of Wikidata
 
-`[catalogues.wikidata] limit = N` imports the first N items with an article in dump order (the
-oldest, mostly well-known ones). The dump is then read as a stream over HTTP, from the start, and
-the read stops at the limit: nothing is downloaded to disk, and a few hundred megabytes are read
-for tens of thousands of cards. An update of a limited catalogue changes and removes its cards, and
-adds new items only while it holds fewer than the limit. Taking the limit out of the
+`[catalogues.wikidata] limit = N` imports the N best known items: those with an article in the most
+Wikipedia editions, which is also what a card's `fame` counts. The million best known are the items
+in ten or more editions (counted in December 2026; the hundred thousand best known, in 40 or more).
+Of items in equally many editions, the first in the dump are taken.
+
+The dump is in no order of fame: it is eight parts one after the other, each by item number, and
+half of the million best known have numbers over one million. So a limited import reads the whole
+dump all the same, about 104 GB, as a stream on one connection (6-8 hours at the 4-5 MB/s Wikimedia
+gives one). The dump itself is never on disk. While it is read, each card that is among the best
+known so far goes to `best.tsv` in the catalogue's directory, about three for each one that still is
+at the end (about 5 GB for a million, 1 GB for a hundred thousand); no card is in the database until
+the read has ended. Then the best known are written, each with all its labels, and the file is
+deleted. A read or a write cut off goes on where it stopped, with the same choice.
+
+An update of a limited catalogue changes and removes its cards. While it holds fewer than the limit
+it adds items that are new to it, the best known first, and none less known than the least known
+card it holds. An item that becomes well known later comes with the next full import, which chooses
+anew. Taking the limit out of the
 configuration lifts it at the restart: the updates add the new items they see, and the next full
 import, also one an update asks for after a long gap, reads the whole dump (the 104 GB download).
 An import under way keeps the limit it started with. A limit given on the command line
@@ -233,7 +251,7 @@ and resumes as the task's would. `--request` asks the daemon for a full import i
 ## Sample run
 
 `scripts/catalogue-sample wikidata` checks the importer on a sample of the real dump: it imports
-the first records into a new database, counts the cards, keys and labels, checks that
+some of the first records into a new database, counts the cards, keys and labels, checks that
 `/v1/search` finds a card and that a shared Wikipedia link gets its card, runs an update from the
 real recent changes, and checks that switching the catalogue off hides it; then it drops the
 database. `--limit`, `--window` and `--report` change what it reads and writes; the server, the

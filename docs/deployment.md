@@ -140,7 +140,11 @@ outside `migrations/` shows up in the weekly run, so check its latest run before
 `scripts/ci/container-smoke` starts the release daemon and checks that `/v1/info` and
 `/v1/search?limit=1` answer, the ODbL dump downloads, the process runs as UID 10001, the health
 check passes, the image exposes only port 8090, port 9090 is bound to loopback only, and the
-licence notices are in `/usr/share/doc/pinakes/`. It needs no public provider and no test identity.
+licence notices are in `/usr/share/doc/pinakes/`. It mounts the three volumes of
+[Run the container](#run-the-container) and fails when the text index is not built in its volume,
+when a catalogue import (OpenStreetMap's Liechtenstein, a few megabytes) can't write to its own or
+fails for another reason in the image, or when the daemon logs an error. A download site that doesn't answer doesn't fail it. It needs no
+test identity.
 
 The image ships `/usr/share/doc/pinakes/`: Pinakes' `LICENSE`, the licences of the data sets built
 into the binary, and `THIRD-PARTY-NOTICES`, written at build time from the locked crates linked
@@ -359,7 +363,7 @@ on average over the [small regional profile](#small-regional-profile)'s 1.3 mill
 Every catalogue is on by default; switch off the ones you don't want
 ([operations](operations.md#catalogue-sections)). A small instance takes a part:
 `catalogues.osm.region` for one region of OpenStreetMap, `catalogues.wikidata.limit` and
-`catalogues.musicbrainz.limit` for the first items of those.
+`catalogues.musicbrainz.limit` for the best known items of those.
 
 ### Backups
 
@@ -393,8 +397,8 @@ figures are estimates from them.
 
 | Catalogue | Cards | A card in PostgreSQL, with its indexes | Database | First import | Downloads |
 | --- | --- | --- | --- | --- | --- |
-| `wikidata` | 21.4 million (estimate) | 1.6-2.1 KB on average (estimate: an average item has 4-5 keys); the first 100,000-150,000 items, the best known, measured 3.3-3.9 KB with 11-13 keys | 35-45 GB (estimate) | 4-5 hours (estimate): 3 hours to download on two connections at Wikimedia's ~5 MB/s each, the read on half the cores, and about an hour to write again the ~60% of cards whose labels come later in the dump | The 104 GB dump once; then API requests |
-| `musicbrainz` | 48.8 million (estimate) | 1.4-1.8 KB (measured: 1.43 KB on a 177,190-card sample of the whole dump, 1.77 KB on a 84,621-card limited subset) | 70-90 GB (estimate) | About an hour (estimate): 15-20 minutes to read and sort, bound by the download (about 35 MB/s), about 40 minutes to write | 26 GB a dump, streamed; two dumps a week |
+| `wikidata` | 21.4 million (estimate) | 1.6-2.1 KB on average (estimate: an average item has 4-5 keys); the first 100,000-150,000 items of the dump, older and better known than most, measured 3.3-3.9 KB with 11-13 keys | 35-45 GB (estimate) | 4-5 hours (estimate): 3 hours to download on two connections at Wikimedia's ~5 MB/s each, the read on half the cores, and about an hour to write again the ~60% of cards whose labels come later in the dump | The 104 GB dump once; then API requests |
+| `musicbrainz` | 48.8 million (estimate) | 1.4-1.8 KB (measured: 1.43 KB on a 177,190-card sample of the whole dump, 1.77 KB on the 84,621 cards of the dump's first releases) | 70-90 GB (estimate) | About an hour (estimate): 15-20 minutes to read and sort, bound by the download (about 35 MB/s), about 40 minutes to write | 26 GB a dump, streamed; two dumps a week |
 | `osm` | About 35 million for the planet (estimate); Switzerland 400,838 (measured) | 1.4 KB (1,391 B measured on Switzerland) | About 49 GB for the planet (estimate), and a few million rows of map-cell totals (Switzerland: 48,914 rows, 7.5 MB); Switzerland 0.56 GB | Up to 15 hours plus the download for the planet (estimate from a debug build's 673 cards a second; a release build wrote 5,420 a second on Luxembourg); Switzerland 596 s after the download (measured, debug build) | The planet's 96 GB file every 90 days (a region's extract every 30), and one change file a day (about 130 MB for the planet) |
 | `openalex` | About 15 million (estimate) | 1.9-2.1 KB (1,855 and 2,132 B measured on samples) | 28-32 GB (estimate) | About 2 hours (estimate), bound by the read from S3 | 675 GB from S3 for each full import (the first new snapshot 180 days after the last); a new snapshot's newer files after |
 | `podcastindex` | About 4.8 million (estimate) | 1.7-2.2 KB (1,678 and 2,143 B measured on samples) | 8-10.5 GB (estimate) | 15-30 minutes (estimate): the 1.9 GB download, then 3,900-10,700 cards a second (measured) | 1.9 GB a week |
@@ -429,8 +433,8 @@ for all of them (estimate).
 
 | Catalogue | Free disk it waits for under `catalogues.dir` | Disk while it runs | Memory |
 | --- | --- | --- | --- |
-| `wikidata` | 129 GB before it knows the dump's size, then the dump's size and 4 GB; a resumed download what is left of it and 4 GB; 1 GB with a `limit` and for an update | The dump until the import ends, and the label files (kept); nothing with a `limit` (read as a stream up to the limit) | Up to about 1 GB for the read (bounded queues; decoded text waiting to be cut is held near 512 MB), plus the labels of classes and genres, kept between updates (estimate: a few hundred MB; at most 16 million labels), and during an update one API answer at a time (up to 64 MB of JSON, a few hundred MB once parsed) |
-| `musicbrainz` | 40 GB (`DISK_NEED`), less what a cut-off run left; with a `limit`, 16 KiB a card of it | Sorted runs: 0.6 of the dump files' bytes on a sample, so about 16 GB for an import and 19 GB for an update (estimate; the stored cards' hashes too) | About 1.5 GB (estimate: 512 MiB of records being sorted, the xz decoder, the lines in flight); 158-229 MB measured on samples |
+| `wikidata` | 129 GB before it knows the dump's size, then the dump's size and 4 GB; a resumed download what is left of it and 4 GB; with a `limit`, 12 KiB a card of it and 1 GB; 1 GB for an update | The dump until the import ends, and the label files (kept); with a `limit` no dump (it is read as a stream), but the best known cards read so far, about 5 GB for a million | Up to about 1 GB for the read (bounded queues; decoded text waiting to be cut is held near 512 MB), plus the labels of classes and genres, kept between updates (estimate: a few hundred MB; at most 16 million labels), and during an update one API answer at a time (up to 64 MB of JSON, a few hundred MB once parsed) |
+| `musicbrainz` | 40 GB (`DISK_NEED`), less what a cut-off run left; the same with a `limit` | Sorted runs: 18.4 GB measured for an import of the 25.9 GB dump; about 21 GB for an update of all cards (estimate: the stored cards' hashes too) | 878 MB measured for the whole dump with a `limit` of a million; about 1.5 GB for all cards (estimate) |
 | `osm` | The planet 215 GB (120 GB to resume); a region 2 GB, then three times its file once it is downloaded; an update 1 GB | The file, the node index (the planet's about 115 GB, dense: the import stops with `disk` past about 172 GB; a region's about twice its file, 16 bytes a node) and the set-aside relations (a few GB); removed once the import has finished | The planet up to about 4 GB: 2.5 GB for the relations' member ways, plus decoded blocks waiting (at most 2 per decoding thread, at most 8 threads, each at most about 250 MB; real blocks are a few MB); a region hundreds of MB (131-225 MB measured); an update about 1 GB (estimate), and a change file that would hold more than 1 GiB is refused (`size`) |
 | `openalex` | Nothing (nothing is downloaded to disk; the cards' database share is sized apart) | Nothing | Up to 16 files' kept cards (50,000 cards each at most, the IDs that don't qualify counted 32 to a card: 1-2 GB at worst, a few hundred MB as a rule) and the IDs with a card (64-bit numbers, about 250-500 MB at full size) |
 | `podcastindex` | 12 GiB (the database's cap), less what a cut-off run's unpacked database holds | The unpacked database (5 GB today) while a run reads it | Under 1 GB (54-83 MB measured) |
@@ -445,15 +449,14 @@ for all of them (estimate).
   daemon whose configuration has no `[catalogues]` section and sets `http.contact` starts the
   Wikidata importer, which downloads the 104 GB dump once the disk is free. An instance that
   should import nothing sets `[catalogues] enabled = false`; one that should import other
-  catalogues but not Wikidata sets `[catalogues.wikidata] enabled = false`, or `limit = N` for a
-  part of it. An update asks the changed items' sitelinks first and reads in full only those with
+  catalogues but not Wikidata sets `[catalogues.wikidata] enabled = false`, or `limit = N` for its
+  N best known items (the whole dump is read all the same, as a stream). An update asks the changed items' sitelinks first and reads in full only those with
   a Wikipedia article or a label the catalogue keeps: 24 items a second measured on one window of
   real changes, so a median day of changes (about 240,000 items) in about 3 hours, and the 2-3 days
   a first import starts behind in 6-8 hours (estimates).
 - **MusicBrainz** ([catalogue page](sources/musicbrainz_catalogue.md)). An update writes only the
   cards that changed (0.9% of a sample's cards from one dump to the next). With a `limit`, a run
-  reads the release file until the limit is full, then the release-group and artist files until
-  it has found every item the subset needs, which is most of those files (1.2 GB and 1.8 GB).
+  reads and sorts the whole dump too, then writes only the best known cards.
 - **OpenStreetMap** ([catalogue page](sources/osm_catalogue.md)). With the default
   `catalogues.osm.region = "planet"`, a daemon with the catalogue on downloads the planet file as
   soon as `catalogues.dir` has the room: set a region (`europe/switzerland`) on a small or staging
@@ -500,7 +503,7 @@ part of both is read from disk and lookups and text searches slow down by the di
 
 ## Small regional profile
 
-A regional instance imports one region of OpenStreetMap, the first part of Wikidata and
+A regional instance imports one region of OpenStreetMap, the best known part of Wikidata and
 MusicBrainz, and the software and Tranco catalogues. Set these in the configuration and leave the
 rest as in `pinakes.example.toml`:
 
@@ -532,9 +535,10 @@ of the profile (below).
 ### Measured
 
 Measured on 2026-11-27 with a release build and PostgreSQL 16, on a shared 20-core host while
-other builds ran (load average 40-60): times are one run each. Each catalogue was imported with
+other builds ran (load average 40-60): times are one run each. Wikidata's and MusicBrainz's cards
+were then the first of their dumps; a `limit` reads the whole dump today (below). Each catalogue was imported with
 `pinakesd catalogue import NAME` while the daemon served searches. OpenStreetMap read the
-Luxembourg extract and Wikidata its dump up to the limit. MusicBrainz read the first 143 MB of one
+Luxembourg extract and Wikidata the start of its dump. MusicBrainz read the first 143 MB of one
 dump's files, OpenAlex, Podcast Index and crates.io the first 252-315 MB of their real files (all
 with `--from`), F-Droid and Flathub their whole files, and Tranco its list and 45 homepages. The
 run imported samples of OpenAlex and Podcast Index too.
@@ -560,22 +564,25 @@ run imported samples of OpenAlex and Podcast Index too.
 | Search, busy host | Median 98 ms, 95th percentile 227 ms under the load above; 84 ms and 173 ms for one client |
 
 The block above, run as configured, holds other amounts than this run (estimate): a database of
-about 2.5 GB (Wikidata 0.4 GB, MusicBrainz 0.2 GB, OpenStreetMap 0.05 GB, software 0.5 GB and
+about 2.6 GB (Wikidata 0.5 GB, MusicBrainz 0.2 GB, OpenStreetMap 0.05 GB, software 0.5 GB and
 Tranco 1.25 GB once its homepages are read) and a text index of about 0.5 GB. It downloads the
-Luxembourg extract (48 MB) every 30 days and a change file a day, 340 MB of the Wikidata dump once,
-about 0.1 GB of MusicBrainz's release file and most of its release-group and artist files (up to
-3 GB) for each dump, twice a week, about 0.6 GB of software files a day, and Tranco's 22 MB list a
-day and its homepages (about 140 GB in its first pass of about two days).
+Luxembourg extract (48 MB) every 30 days and a change file a day, the 104 GB Wikidata dump once
+and MusicBrainz's 26 GB for each dump, twice a week, both as streams, about 0.6 GB of software
+files a day, and Tranco's 22 MB list a day and its homepages (about 140 GB in its first pass of
+about two days).
 
-For the block above, plan on 2 vCPU, 4 GB of RAM and 20 GB of disk (estimate). The daemon peaked
-at 891 MB with the importers in their own processes; with one running in it, about 1.1 GB
-(estimate). The rest of the RAM holds the catalogue indexes and the text index. The disk holds the
+For the block above, plan on 2 vCPU, 4 GB of RAM and 60 GB of disk, most of it the 40 GB a
+MusicBrainz run waits for (its sorted runs take about 18 GB); without MusicBrainz 20 GB
+(estimates). Reading Wikidata's dump takes 0.6-0.75 seconds of one core for each megabyte
+(measured), so on 2 vCPU the first import takes most of a day (estimate). The daemon peaked at
+891 MB with the importers in their own processes; with MusicBrainz's or Wikidata's running in it,
+plan about 2 GB (estimate). The rest of the RAM holds the catalogue indexes and the text index. The disk holds the
 database with room for updates, the text index twice during `reindex`, and the importers'
-free-disk checks (1-2 GB each). OpenAlex and Podcast Index switched on and imported whole add
-43-50 GB of database with their identifiers, 7.5 GB of text index and Podcast Index's disk check
-(12 GiB under `catalogues.dir`): about 4 vCPU, 32 GB of RAM (about 20 GB of catalogue indexes and
-8 GB of text index) and 140 GB of disk (estimate). GLEIF and Open Food Facts add 17.5 GB of
-database, about 3 GB of text index and nothing under `catalogues.dir`: about 16 GB of RAM and 55
+free-disk checks (1-3 GB each but for MusicBrainz's). OpenAlex and Podcast Index switched on and
+imported whole add 43-50 GB of database with their identifiers, 7.5 GB of text index and Podcast
+Index's disk check (12 GiB under `catalogues.dir`): about 4 vCPU, 32 GB of RAM (about 20 GB of catalogue indexes and
+8 GB of text index) and 180 GB of disk (estimate). GLEIF and Open Food Facts add 17.5 GB of
+database, about 3 GB of text index and nothing under `catalogues.dir`: about 16 GB of RAM and 95
 GB of disk (estimate).
 
 A bigger region grows only OpenStreetMap: its download, the node index (about twice the file) and
@@ -586,8 +593,8 @@ about 1.4 KB a card in PostgreSQL. Switzerland's 552 MB extract gives 400,838 ca
 Two configuration files hold the whole configuration of each environment:
 
 - [`deploy/staging.toml`](../deploy/staging.toml): the staging Nexus, one region of OpenStreetMap
-  (`europe/switzerland`), the first million items of Wikidata and of MusicBrainz, and the other
-  catalogues whole.
+  (`europe/switzerland`), the million best known items of Wikidata and of MusicBrainz, and the
+  other catalogues whole.
 - [`deploy/production.toml`](../deploy/production.toml): the production Nexus and every catalogue
   whole, the OpenStreetMap planet included.
 
@@ -621,7 +628,7 @@ Follow these steps in order:
    | Volume | Mounted at | Staging | Production | Backup |
    | --- | --- | --- | --- | --- |
    | `pinakes-dumps` | `/var/lib/pinakes/dumps` (`osm.dump_dir`) | About 50 MB | About 4 GB | Yes ([ODbL dump](operations.md#odbl-dump)) |
-   | `pinakes-catalogues` | `/var/lib/pinakes/catalogues` (`catalogues.dir`) | About 30-35 GB | About 270 GB | No |
+   | `pinakes-catalogues` | `/var/lib/pinakes/catalogues` (`catalogues.dir`) | About 70 GB | About 270 GB | No |
    | `pinakes-search-index` | `/var/lib/pinakes/search-index` (`search.index_dir`) | About 24 GB (12 GB, twice during `reindex`) | About 100 GB (50 GB, twice during `reindex`) | No: rebuilt from the database when missing. Use local disk. |
 
 4. **Environment file.** Copy `.env.example` to a file only its owner can read (`chmod 600`), and set
@@ -676,14 +683,14 @@ for updates, a full import's rewrites and WAL; shared links add to it
 
 | Need | Staging (estimate) | Production (estimate) |
 | --- | --- | --- |
-| PostgreSQL | About 70-80 GB: OpenAlex 28-32 GB, GLEIF 9 GB, Open Food Facts 8.5 GB, Podcast Index 8-10.5 GB, Wikidata 2-4 GB (its first million items are the best known, between the 1.6-2.1 KB average and 3.9 KB a card), MusicBrainz 1.4-1.8 GB, Tranco 1.25 GB, OpenStreetMap 0.6 GB, software 0.5 GB, and about 8 GB for the [identifiers](#sizes) the cards keep (OpenAlex 6 GB) | About 235-270 GB: MusicBrainz 70-90 GB, OpenStreetMap 49 GB, Wikidata 35-45 GB, OpenAlex 28-32 GB, GLEIF 9 GB, Open Food Facts 8.5 GB, Podcast Index 8-10.5 GB, Tranco 1.25 GB, software 0.5 GB, and 26 GB for the identifiers |
+| PostgreSQL | About 70-80 GB: OpenAlex 28-32 GB, GLEIF 9 GB, Open Food Facts 8.5 GB, Podcast Index 8-10.5 GB, Wikidata 3-5 GB (its million best known items are larger than the 1.6-2.1 KB average), MusicBrainz 2.1 GB (measured), Tranco 1.25 GB, OpenStreetMap 0.6 GB, software 0.5 GB, and about 8 GB for the [identifiers](#sizes) the cards keep (OpenAlex 6 GB) | About 235-270 GB: MusicBrainz 70-90 GB, OpenStreetMap 49 GB, Wikidata 35-45 GB, OpenAlex 28-32 GB, GLEIF 9 GB, Open Food Facts 8.5 GB, Podcast Index 8-10.5 GB, Tranco 1.25 GB, software 0.5 GB, and 26 GB for the identifiers |
 | Text index (`search.index_dir`) | About 12 GB; 24 GB during `reindex` | About 50 GB; 100 GB during `reindex` |
-| `catalogues.dir` | About 30-35 GB: a MusicBrainz update waits for 16 GB (16 KiB a card of its limit); beside it Podcast Index's run waits for 12 GiB, the Wikidata and OpenStreetMap updates for 1 GB each, and software for 512 MiB (OpenAlex, GLEIF, Open Food Facts and Tranco need none) | About 270 GB: the planet's import waits for 215 GB (the 96 GB file and the 115 GB node index), Wikidata's for 129 GB (its 104 GB dump), one at a time; beside it a MusicBrainz update waits for 40 GB, Podcast Index's run for 12 GiB, a Wikidata update for 1 GB, and software for 512 MiB (OpenAlex, GLEIF, Open Food Facts and Tranco need none) |
+| `catalogues.dir` | About 70 GB: a MusicBrainz update waits for 40 GB (its sorted runs take about 18 GB); beside it Podcast Index's run waits for 12 GiB, the first Wikidata import for 13 GB (it takes about 5 GB; an update waits for 1 GB), an OpenStreetMap update for 1 GB, and software for 512 MiB (OpenAlex, GLEIF, Open Food Facts and Tranco need none) | About 270 GB: the planet's import waits for 215 GB (the 96 GB file and the 115 GB node index), Wikidata's for 129 GB (its 104 GB dump), one at a time; beside it a MusicBrainz update waits for 40 GB, Podcast Index's run for 12 GiB, a Wikidata update for 1 GB, and software for 512 MiB (OpenAlex, GLEIF, Open Food Facts and Tranco need none) |
 | Dump directory (`osm.dump_dir`) | About 50 MB (two copies) | About 4 GB (two copies) |
-| Downloads | OpenAlex 675 GB from S3 for each full import; Switzerland's 552 MB extract every 30 days and a change file a day (kilobytes to a few MB); Wikidata 3.4 GB streamed once; MusicBrainz up to 4 GB streamed for each dump (a limit still reads most of the release-group and artist files); Podcast Index 1.9 GB a week; software 0.6 GB a day; GLEIF 0.6 GB and Open Food Facts 1.6 GB a month, and about 50 MB a day of their changes; Tranco's 22 MB list a day and its homepages (about 140 GB in the first pass) | OpenStreetMap 96 GB every 90 days and a change file a day (about 130 MB); Wikidata 104 GB once; MusicBrainz 26 GB for each dump; OpenAlex 675 GB for each full import; Podcast Index 1.9 GB a week; software 0.6 GB a day; GLEIF 0.6 GB and Open Food Facts 1.6 GB a month, and about 50 MB a day of their changes; Tranco 22 MB a day and its homepages (about 140 GB in the first pass) |
+| Downloads | OpenAlex 675 GB from S3 for each full import; Switzerland's 552 MB extract every 30 days and a change file a day (kilobytes to a few MB); Wikidata 104 GB streamed once; MusicBrainz 26 GB streamed for each dump, twice a week (a limit reads the whole dump to find the best known); Podcast Index 1.9 GB a week; software 0.6 GB a day; GLEIF 0.6 GB and Open Food Facts 1.6 GB a month, and about 50 MB a day of their changes; Tranco's 22 MB list a day and its homepages (about 140 GB in the first pass) | OpenStreetMap 96 GB every 90 days and a change file a day (about 130 MB); Wikidata 104 GB once; MusicBrainz 26 GB for each dump; OpenAlex 675 GB for each full import; Podcast Index 1.9 GB a week; software 0.6 GB a day; GLEIF 0.6 GB and Open Food Facts 1.6 GB a month, and about 50 MB a day of their changes; Tranco 22 MB a day and its homepages (about 140 GB in the first pass) |
 | RAM | 64 GB: about 30-34 GB of catalogue indexes, 12 GB of text index, up to 8 GB for the importers that run at once, 1-2 GB for the daemon | 256 GB: about 105-125 GB of catalogue indexes, 50 GB of text index, up to 10 GB for the importers that run at once (the planet's import up to 4 GB), the daemon; the rest caches card data. 192 GB holds the indexes alone |
 | vCPU | 8 | 16 |
-| First import | About 3-3.5 hours: OpenAlex about 2 hours (bound by the read from S3), Wikidata 30-45 minutes, MusicBrainz 10-20 minutes, OpenStreetMap a few minutes, one at a time; Podcast Index, GLEIF, Open Food Facts and software beside them | 15-25 hours: OpenStreetMap up to 15 hours plus the download, Wikidata 4-5 hours, OpenAlex about 2 hours, MusicBrainz about an hour, one at a time |
+| First import | About 10-12 hours: Wikidata 6-8 hours (its dump on one connection at the 4-5 MB/s Wikimedia gives, on about 3 cores), OpenAlex about 2 hours (bound by the read from S3), MusicBrainz 1-1.5 hours (81 minutes measured on a busy machine), OpenStreetMap a few minutes, one at a time; Podcast Index, GLEIF, Open Food Facts and software beside them | 15-25 hours: OpenStreetMap up to 15 hours plus the download, Wikidata 4-5 hours, OpenAlex about 2 hours, MusicBrainz about an hour, one at a time |
 
 Tranco's first pass of homepage reads takes about two days after the large imports (estimate).
 Each catalogue's update jobs and their cadence are in [update jobs](#update-jobs).

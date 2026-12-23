@@ -318,14 +318,26 @@ async fn download(
         "catalogue download starts"
     );
     let part = dest.with_extension("part");
+    let disk = |path: &Path| Failure::new("disk").at(path.display().to_string());
     let (to, failed_at) = (part.clone(), host_of(url));
     let (read, got) = tokio::task::spawn_blocking(move || -> Result<(u64, String)> {
         let mut body = super::bulk::Hashed::<_, md5::Md5>::with(opened);
-        let mut out = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&to)?);
-        let read = std::io::copy(&mut body, &mut out)
-            .with_context(|| Failure::new("download").at(failed_at))?;
-        std::io::Write::flush(&mut out)?;
-        out.get_ref().sync_all()?;
+        let file = std::fs::File::create(&to).with_context(|| disk(&to))?;
+        let mut out = std::io::BufWriter::with_capacity(1 << 20, file);
+        // Read and written apart: a full disk is not the source's failure.
+        let (mut read, mut buf) = (0, vec![0; 1 << 20]);
+        loop {
+            let n = match std::io::Read::read(&mut body, &mut buf) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => return Err(e).context(Failure::new("download").at(failed_at)),
+            };
+            std::io::Write::write_all(&mut out, &buf[..n]).with_context(|| disk(&to))?;
+            read += n as u64;
+        }
+        std::io::Write::flush(&mut out).with_context(|| disk(&to))?;
+        out.get_ref().sync_all().with_context(|| disk(&to))?;
         Ok((read, body.hex()))
     })
     .await
@@ -336,8 +348,12 @@ async fn download(
         let _ = tokio::fs::remove_file(&part).await;
         anyhow::bail!(Failure::new("checksum").at(host_of(answered.as_str())));
     }
-    tokio::fs::rename(&part, dest).await?;
-    tokio::fs::write(&done, url).await?;
+    tokio::fs::rename(&part, dest)
+        .await
+        .with_context(|| disk(dest))?;
+    tokio::fs::write(&done, url)
+        .await
+        .with_context(|| disk(&done))?;
     tracing::info!(
         catalogue = "osm",
         bytes = read,

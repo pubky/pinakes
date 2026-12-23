@@ -320,22 +320,21 @@ dir = "catalogues"
 # (docs/sources/wikidata_catalogue.md). Settings: enabled, limit.
 # Whole: 21.4 million cards, 35-45 GB of database, 129 GB free under catalogues.dir for the 104 GB
 # dump (downloaded once, then API requests), a first import of 4-5 hours.
-# limit = 1000000: 2-4 GB of database, 1 GB free under catalogues.dir, 3.4 GB streamed once,
-# 30-45 minutes. limit = 100000 (measured): 395 MB of database, 340 MB streamed, 181 s.
+# limit = 1000000: 3-5 GB of database, 13 GB free under catalogues.dir, the dump streamed once,
+# 6-8 hours. limit = 100000: about 0.5 GB of database, 2.3 GB free, as long.
 enabled = true
-# Import at most this many items (a small instance): the dump is then read as a stream up to the
-# limit, nothing downloaded. Unset imports all (a 104 GB download into catalogues.dir).
+# Import only this many of the best known items (those in the most Wikipedia editions): the whole
+# dump is then read as a stream. Unset imports all (a 104 GB download into catalogues.dir).
 # limit = 100000
 [catalogues.musicbrainz]
 # Every artist, release group and recording of MusicBrainz's JSON dumps
 # (docs/sources/musicbrainz_catalogue.md). Settings: enabled, limit.
 # Whole: 48.8 million cards, 70-90 GB of database, 40 GB free under catalogues.dir, a 26 GB dump
 # streamed twice a week, a first import of about an hour.
-# limit = 1000000: 1.4-1.8 GB of database, 16 GB free under catalogues.dir (16 KiB a card of the
-# limit), up to 4 GB streamed for each dump, 10-20 minutes. limit = 100000: about 0.2 GB of
-# database, up to 3 GB read for each dump.
+# limit = 1000000 (measured): 2.1 GB of database. limit = 100000: about 0.2 GB. The dump is read
+# and sorted whole all the same.
 enabled = true
-# limit = 100000 # At most this many cards: the dump's first releases that fit.
+# limit = 100000 # Only this many of the best known cards: those on the most releases.
 [catalogues.osm]
 # OpenStreetMap's named places and useful points, from the planet file or a region's extract
 # (docs/sources/osm_catalogue.md). Settings: enabled, region.

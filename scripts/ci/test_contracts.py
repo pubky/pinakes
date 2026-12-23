@@ -413,6 +413,21 @@ class Container(unittest.TestCase):
                          '--config /etc/pinakes/pinakes.toml']:
             self.assertIn(required, s)
 
+    def test_smoke_mounts_the_documented_volumes_and_imports_one_small_catalogue(self):
+        s = (ROOT / 'scripts/ci/container-smoke').read_text()
+        docs = (ROOT / 'docs/deployment.md').read_text()
+        documented = set(re.findall(r'--mount type=volume,source=pinakes-([\w-]+),target=/var/lib/pinakes/\1 ', docs))
+        self.assertEqual(set(re.search(r'(?m)^volumes=\(([\w -]+)\)$', s).group(1).split()), documented)
+        # Which failures count as the source's (docs/operations.md names the classes), and no other.
+        source = re.search(r"last_error ~ '([^']+)' THEN 'source'", s).group(1)
+        for error in ['download (download.geofabrik.de)', 'timeout', 'not_found (download.geofabrik.de)']:
+            self.assertRegex(error, source)
+        for error in ['disk (/var/lib/pinakes/catalogues/osm)', 'database: connection closed', 'panic', 'unclassified']:
+            self.assertNotRegex(error, source)
+        # Every catalogue but the small one is off, a new one too.
+        off = re.search(r'(?m)^  for c in ([a-z ]+); do$', s).group(1).split()
+        catalogues = tomllib.loads((ROOT / 'pinakes.example.toml').read_text())['catalogues']
+        self.assertEqual(sorted([*off, 'osm']), sorted(k for k, v in catalogues.items() if isinstance(v, dict)))
 
     def test_smoke_cleans_up_and_requires_a_clean_exit(self):
         # Recording fakes for docker, curl, psql and sleep: no daemon, database or network.
@@ -433,15 +448,21 @@ elif a[0] == 'exec' and a[2:] == ['cat', '/proc/net/tcp']:
     print('  sl  local_address rem_address   st')
     print('   0: 0100007F:2382 00000000:0000 0A')
     print('   1: 00000000:1F9A 00000000:0000 0A')
+elif a[0] == 'exec' and a[2:] == ['cat', '/var/lib/pinakes/search-index/CURRENT']:
+    if os.environ['FAKE'] == 'no index':
+        sys.exit(1)
+    print('gen-1')
+elif a[0] == 'logs':
+    print('{"level":"%s"}' % ('ERROR' if os.environ['FAKE'] == 'error logged' else 'WARN'))
 elif a[0] == 'exec' and a[2] == 'cat' and a[3].startswith('/usr/share/doc/pinakes/'):
-    if os.environ.get('FAKE_NO_NOTICES'):
+    if os.environ['FAKE'] == 'no notices':
         sys.exit(1)
     print({'LICENSE': 'The MIT License (MIT)', 'LICENSE.tzf-rel.md': 'ODbL-1.0',
            'THIRD-PARTY-NOTICES': 'Third-party notices for pinakesd\\n\\n'
            'cssparser 0.35.0\\n  Licence: MPL-2.0\\n\\ntzf-rel 0.0.2025-c\\n  Licence: ODbL-1.0\\n\\n'
            'webpki-roots 1.0.9\\n  Licence: CDLA-Permissive-2.0\\n'}[a[3].rsplit('/', 1)[1]])
 elif a[0] == 'exec' and a[2:] == ['/usr/local/bin/pinakesd', 'healthcheck']:
-    if os.environ.get('FAKE_UNHEALTHY'):
+    if os.environ['FAKE'] == 'unhealthy':
         sys.exit(1)
     print('healthy')
 elif a[:2] == ['image', 'inspect'] and a[-1] == '{{json .Config.Healthcheck.Test}}':
@@ -449,12 +470,12 @@ elif a[:2] == ['image', 'inspect'] and a[-1] == '{{json .Config.Healthcheck.Test
 elif a[:2] == ['image', 'inspect'] and a[-1] == '{{json .Config.ExposedPorts}}':
     print(json.dumps({'8090/tcp': {}}, separators=(',', ':')))
 elif a[0] == 'inspect':
-    print(os.environ['FAKE_EXIT'])
+    print('143' if os.environ['FAKE'] == 'unclean exit' else '0')
 """,
                 'curl': """#!/usr/bin/env python3
 import gzip, json, os, sys
 url = sys.argv[-1]
-if os.environ.get('FAKE_DOWN'):
+if os.environ['FAKE'] == 'down':
     sys.exit(7)
 if url.endswith('/v1/info'):
     print(json.dumps({'version': '0.1.0'}))
@@ -463,30 +484,42 @@ elif '/v1/search' in url:
 elif url.endswith('.ndjson.gz'):
     sys.stdout.buffer.write(gzip.compress(json.dumps({'licence': 'ODbL-1.0'}).encode() + b'\\n'))
 """,
-                'psql': '#!/bin/sh\nexit 0\n',
+                'psql': """#!/bin/sh
+case "$*" in *catalogue_state*) ;; *) exit 0 ;; esac
+case "$FAKE" in
+  'import on disk') echo 'failed 0 cards, disk (/var/lib/pinakes/catalogues/osm)' ;;
+  'never imported') ;;
+  'source down') echo 'source 0 cards, download (download.geofabrik.de)' ;;
+  'source slow') echo 'import 0 cards' ;;
+  *) echo 'imported 4000 cards' ;;
+esac
+""",
                 'sleep': '#!/bin/sh\nexit 0\n',
             }
             for name, body in fakes.items():
                 (p / 'bin' / name).write_text(body)
                 (p / 'bin' / name).chmod(0o755)
             name = 'pinakes-smoke-7-1'
-            for exit_code, down, unhealthy, no_notices, ok in [
-                    ('0', '', '', '', True), ('143', '', '', '', False), ('0', '1', '', '', False),
-                    ('0', '', '1', '', False), ('0', '', '', '1', False)]:
+            volumes = [f'{name}-{v}' for v in ['dumps', 'catalogues', 'search-index']]
+            passes = ['', 'source down', 'source slow']
+            for fake in passes + ['unclean exit', 'down', 'unhealthy', 'no notices', 'no index',
+                                  'import on disk', 'never imported', 'error logged']:
                 (p / 'docker.jsonl').write_text('')
                 env = {**os.environ, 'PATH': f'{p / "bin"}{os.pathsep}{os.environ["PATH"]}',
                        'GITHUB_ACTIONS': 'true', 'RUNNER_TEMP': d, 'FAKE_DIR': d, 'GITHUB_RUN_ID': '7',
                        'GITHUB_RUN_ATTEMPT': '1', 'DATABASE_URL': 'postgresql://ci@/postgres',
-                       'FAKE_EXIT': exit_code, 'FAKE_DOWN': down, 'FAKE_UNHEALTHY': unhealthy,
-                       'FAKE_NO_NOTICES': no_notices}
+                       'FAKE': fake}
                 run = subprocess.run(['scripts/ci/container-smoke', 'pinakes:ci'], cwd=ROOT, env=env,
                                      capture_output=True, text=True)
                 calls = [json.loads(line) for line in (p / 'docker.jsonl').read_text().splitlines()]
-                self.assertEqual(run.returncode == 0, ok,
-                                 (exit_code, down, unhealthy, no_notices, run.stdout, run.stderr))
-                # The container and its volume are removed on success and on failure.
-                self.assertEqual(calls[-2:], [['rm', '--force', name], ['volume', 'rm', f'{name}-dumps']])
-                if not down and not unhealthy and not no_notices:
+                self.assertEqual(run.returncode == 0, fake in passes, (fake, run.stdout, run.stderr))
+                # The container and its volumes are removed on success and on failure.
+                self.assertEqual(calls[-2:], [['rm', '--force', name], ['volume', 'rm', *volumes]])
+                started = next(c for c in calls if c[0] == 'run')
+                for v in volumes:
+                    target = f'/var/lib/pinakes/{v.removeprefix(name + "-")}'
+                    self.assertIn(f'type=volume,source={v},target={target}', started)
+                if fake in passes + ['unclean exit']:
                     stop = calls.index(['stop', '--time', '30', name])
                     self.assertEqual(calls[stop + 1], ['inspect', '--format', '{{.State.ExitCode}}', name])
 

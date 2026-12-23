@@ -52,26 +52,28 @@ index_dir = "/var/lib/pinakes/search-index"
 # is empty, every client behind the proxy shares one per-address budget.
 trusted_proxies = []
 
-# Catalogues: the staging profile. One region of OpenStreetMap, the first million items of
-# Wikidata and MusicBrainz, the other catalogues whole. In all (estimates, docs/deployment.md,
+# Catalogues: the staging profile. One region of OpenStreetMap, the million best known items of
+# Wikidata and of MusicBrainz, the other catalogues whole. In all (estimates, docs/deployment.md,
 # "What each instance needs"): PostgreSQL about 70-80 GB of data (provision 1.5 times that), the
-# text index above, about 30-35 GB free under catalogues.dir, 8 vCPU, 64 GB of RAM, and a first
-# import of about 3-3.5 hours. The importers start once the contact address is set.
+# text index above, about 70 GB free under catalogues.dir, 8 vCPU, 64 GB of RAM, and a first
+# import of about 10-12 hours. The importers start once the contact address is set.
 [catalogues]
 enabled = true
-# Downloads and temporary files, one directory per catalogue: a volume of about 30-35 GB, writable
+# Downloads and temporary files, one directory per catalogue: a volume of about 70 GB, writable
 # by UID 10001, no backup needed. The image sets the same path.
 dir = "/var/lib/pinakes/catalogues"
 
 [catalogues.wikidata]
-# The first million items of the dump, read as a stream (nothing downloaded): 2-4 GB of database,
-# 3.4 GB streamed once, 30-45 minutes (estimates). Whole: 35-45 GB, a 104 GB download.
+# The million best known items (those in the most Wikipedia editions): 3-5 GB of database. The dump
+# is in no order of fame, so all of it is read, as a stream (104 GB once, about 5 GB of it kept under
+# catalogues.dir while it is read), in 6-8 hours (estimates). Whole: 35-45 GB, a 104 GB download.
 enabled = true
 limit = 1000000
 
 [catalogues.musicbrainz]
-# At most a million cards: 1.4-1.8 GB of database, up to 4 GB streamed for each dump (twice a
-# week), 16 GB free under catalogues.dir for an update, 10-20 minutes (estimates). Whole: 70-90 GB.
+# The million best known artists, albums and recordings (those on the most releases): 2.1 GB of
+# database, the 26 GB dump streamed twice a week, 40 GB free under catalogues.dir for each, 1-1.5
+# hours (measured). Whole: 70-90 GB of database (estimate).
 enabled = true
 limit = 1000000
 
