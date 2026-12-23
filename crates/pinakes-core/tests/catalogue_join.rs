@@ -1397,33 +1397,72 @@ async fn a_song_from_a_catalogue_groups_by_the_recording_that_stands_for_its_dup
     }
     common::drain_groups(&pool, &cfg.groups).await;
     assert!(common::one_group(&pool, &[&recording, &deezer, &tidal]).await);
-    // A source keys the Deezer link by the card's own recording too: the sources disagree, so it
-    // is no longer taken for the other one. Built again, the card changes nothing of that.
-    let mut found = pinakes_core::also_on::Found::default();
-    found.keys.push(pinakes_core::also_on::Key {
-        key: format!("mb:recording:{OWN}"),
-        via: "musicbrainz".into(),
-    });
-    pinakes_core::also_on::record(
-        &pool,
-        &deezer,
-        "deezer",
-        found,
-        std::time::Duration::from_secs(86400),
-        &Default::default(),
-    )
-    .await
-    .unwrap();
+}
+
+/// A source that keys the link by the card's own recording confirms it, before the card is built
+/// or after: another source's recording is then another song, and the link does not join it. Once
+/// the source names the other recording too, they are one.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_recording_a_source_confirms_does_not_give_way_to_another(pool: PgPool) {
+    const OWN: &str = "mb:recording:b1a9c0e9-d987-4042-ae91-78d6a3267d69";
+    const OTHER: &str = "mb:recording:759d23d2-f48b-4197-a364-d9e00aa27bed";
+    const BEFORE: &str = "https://www.deezer.com/track/4329888262";
+    const AFTER: &str = "https://www.deezer.com/track/576431";
+    let song = Card {
+        source_id: "recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69".into(),
+        uri: "https://musicbrainz.org/recording/b1a9c0e9-d987-4042-ae91-78d6a3267d69".into(),
+        r#type: "MusicRecording".into(),
+        name: "Bohemian Rhapsody".into(),
+        keys: vec![
+            OWN.into(),
+            link_key(BEFORE).unwrap(),
+            link_key(AFTER).unwrap(),
+        ],
+        fame: 0.4,
+        ..Default::default()
+    };
+    import(&pool, Catalogue::Musicbrainz, &[song]).await;
+    let cfg = queue_cfg();
+    let before = tagged(&pool, BEFORE).await;
+    let after = tagged(&pool, AFTER).await;
+    let tidal =
+        common::save_card(&pool, "https://tidal.com/track/534050211", "MusicRecording").await;
+    let record = |id: String, source: &'static str, key: &'static str| {
+        let pool = pool.clone();
+        async move {
+            let mut found = pinakes_core::also_on::Found::default();
+            found.keys.push(pinakes_core::also_on::Key {
+                key: key.into(),
+                via: "musicbrainz".into(),
+            });
+            pinakes_core::also_on::record(
+                &pool,
+                &id,
+                source,
+                found,
+                std::time::Duration::from_secs(86400),
+                &Default::default(),
+            )
+            .await
+            .unwrap();
+        }
+    };
+    record(tidal.clone(), "tidal_isrc", OTHER).await;
+    record(before.clone(), "deezer", OWN).await;
+    join::referenced(&pool, &cfg, &[before.clone(), after.clone()]).await;
+    record(after.clone(), "deezer", OWN).await;
+    for id in [&before, &after] {
+        record(id.clone(), "musicbrainz", OTHER).await;
+    }
     common::regroup_all(&pool, &cfg.groups).await;
-    assert!(!common::one_group(&pool, &[&deezer, &tidal]).await);
-    let mut changed = song.clone();
-    changed.fame = 0.5;
-    changed.labels = vec!["rock".into()];
-    import_at(&pool, Catalogue::Musicbrainz, 2, &[changed]).await;
-    drain(&pool, &cfg).await;
-    common::regroup_all(&pool, &cfg.groups).await;
-    assert!(!common::one_group(&pool, &[&deezer, &tidal]).await);
-    assert!(common::one_group(&pool, &[&recording, &tidal]).await);
+    for id in [&before, &after] {
+        assert!(!common::one_group(&pool, &[id, &tidal]).await);
+    }
+    for id in [&before, &after] {
+        record(id.clone(), "deezer", OTHER).await;
+    }
+    common::drain_groups(&pool, &cfg.groups).await;
+    assert!(common::one_group(&pool, &[&before, &after, &tidal]).await);
 }
 
 /// A DOI's landing pages read while its card was being built from the row as it was before are

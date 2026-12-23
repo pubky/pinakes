@@ -44,7 +44,7 @@ pub(crate) async fn mark(
     since: chrono::DateTime<chrono::Utc>,
 ) -> Result<()> {
     sqlx::query("INSERT INTO catalogue_extras(resource_id,due_at,article) VALUES($1,now(),$2) ON CONFLICT (resource_id) DO UPDATE SET due_at=now(),attempts=0,article=excluded.article
-        WHERE catalogue_extras.article IS DISTINCT FROM excluded.article OR catalogue_extras.read_at IS NULL OR catalogue_extras.read_at<now()-$3*interval '1 second' OR catalogue_extras.read_at>=$4")
+        WHERE catalogue_extras.article IS DISTINCT FROM excluded.article OR catalogue_extras.read_at IS NULL OR catalogue_extras.due_at IS NOT NULL OR catalogue_extras.read_at<now()-$3*interval '1 second' OR catalogue_extras.read_at>=$4")
         .bind(id)
         .bind(article)
         .bind(KEEP.as_secs() as f64)

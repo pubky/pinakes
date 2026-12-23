@@ -64,7 +64,7 @@ search_heavy_wait_ms = 3000
 # Wikidata and of MusicBrainz, the other catalogues whole. In all (estimates, docs/deployment.md,
 # "What each instance needs"): PostgreSQL about 70-80 GB of data (provision 1.5 times that), the
 # text index above, about 70 GB free under catalogues.dir, 8 vCPU, 64 GB of RAM, and a first
-# import of about 10-12 hours. The importers start once the contact address is set.
+# import of about 12-17 hours. The importers start once the contact address is set.
 [catalogues]
 enabled = true
 # Downloads and temporary files, one directory per catalogue: a volume of about 70 GB, writable
@@ -94,7 +94,8 @@ region = "europe/switzerland"
 
 [catalogues.openalex]
 # Works cited more than 50 times (the default): about 15 million cards, 28-32 GB of database,
-# 675 GB read from S3 for each full import (nothing kept on disk), about 2 hours (estimates).
+# 675 GB read from S3 for each full import (nothing kept on disk), 4-7 hours
+# (estimates; 3 million works took 3 hours 25 minutes on a busy machine).
 enabled = true
 min_citations = 50
 

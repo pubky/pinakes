@@ -55,7 +55,7 @@ trusted_proxies = []
 # Catalogues: every catalogue whole, as by default. In all (estimates, docs/deployment.md, "What
 # each instance needs"): about 133 million cards, PostgreSQL about 235-270 GB of data (provision
 # 1.5 times that), the text index above, about 270 GB free under catalogues.dir, 16 vCPU, 256 GB of
-# RAM (192 GB holds the indexes alone), and 15-25 hours of large imports, one at a time. The
+# RAM (192 GB holds the indexes alone), and 20-30 hours of large imports, one at a time. The
 # importers start once the contact address is set.
 [catalogues]
 enabled = true

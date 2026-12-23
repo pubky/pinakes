@@ -976,9 +976,9 @@ async fn write_keys(
     }
     // A key another source vouches for too is the catalogue's from now on: it never expires while
     // the card holds it, and that source's next run neither drops nor takes it back
-    // (`also_on::record` changes only its own rows). `via` still names the hub that vouched, by
-    // which grouping tells a recording a source keys too from one only the card names.
-    sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) SELECT $1,k,$2,$2,'infinity' FROM unnest($3::text[]) k ON CONFLICT(resource_id,key) DO UPDATE SET key=excluded.key,source=excluded.source,seen_at=now(),expires_at=excluded.expires_at WHERE resource_key.source<>excluded.source")
+    // (`also_on::record` changes only its own rows). A live source it takes a recording from stays
+    // named as `via`: grouping tells such a recording from one only the card names.
+    sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) SELECT $1,k,$2,$2,'infinity' FROM unnest($3::text[]) k ON CONFLICT(resource_id,key) DO UPDATE SET key=excluded.key,source=excluded.source,via=CASE WHEN resource_key.key LIKE 'mb:recording:%' AND resource_key.expires_at>now() AND resource_key.source NOT IN (SELECT source FROM also_on_source_off) THEN resource_key.source ELSE excluded.via END,seen_at=now(),expires_at=excluded.expires_at WHERE resource_key.source<>excluded.source")
         .bind(id)
         .bind(KEY_SOURCE)
         .bind(keys)
