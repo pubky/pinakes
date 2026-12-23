@@ -644,7 +644,7 @@ impl Transport for PinnedTransport {
                 .clone()
                 .unwrap_or_else(|| default_accept(url)),
         );
-        // A page read (its caller names no type, and the link is no feed) asks for English: a site
+        // A read that may be a page (its caller names no type, no feed hint) asks for English: a site
         // in several languages else answers in the language of the country the server stands in,
         // so a card's text depended on where Pinakes runs. A site in one language answers in its
         // own.

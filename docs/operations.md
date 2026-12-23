@@ -702,7 +702,7 @@ Every request introduces itself as `pinakes/<version> (+https://pubky.app; <cont
 to an address the services you read can reach: some services refuse requests without one, and the
 links of sources that need it (SEC EDGAR filings) wait until it is set.
 
-A read of a page, not of a feed or of an API that names its type, also asks for English
+A read that may be answered with a page (its reader names no other type) also asks for English
 (`Accept-Language: en`), so a site in several languages gives the same text wherever the instance
 runs, not the language of the server's country. A site in one language answers in its own.
 
