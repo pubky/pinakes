@@ -27,7 +27,7 @@
 //! changes of items after the stored position (a time; after an import, the dump's date), at most
 //! [`UPDATE_WINDOW`] of them per run, then the changed items, 50 per `wbgetentities` request, one
 //! request at a time. An item deleted, merged into another, without a Wikipedia article now, or
-//! become a Wikimedia page leaves the catalogue. A position an update left more than
+//! become a page of the wikis (a template, a category, a help page) leaves the catalogue. A position an update left more than
 //! [`LONGEST_GAP`] ago (the daemon was down) is not caught up change by change: the next weekly
 //! dump is imported instead, once one newer than the imported one is out.
 use super::failure::Failure;
