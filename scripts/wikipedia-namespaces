@@ -1,0 +1,83 @@
+#!/usr/bin/env python3
+"""Write data/wikipedia-namespaces.json: the namespaces of each Wikipedia edition that hold no articles
+(templates, categories, modules, project and help pages, portals, ...), by the names a page title
+starts with there (`catalogue::wikidata::entity`).
+
+Each edition is asked itself (`action=query&meta=siteinfo`), one request at a time: its namespaces but
+for the main one and those it calls content (`content`: Spanish `Anexo`, Lithuanian `Sąrašas`), by
+their local names and aliases. The names every MediaWiki knows whatever its language (`Template`,
+`Category`, ...) are listed once, under `every`. Talk pages are no item's pages: only their names in
+`every` are kept. The list of editions is Wikimedia's own (`action=sitematrix`).
+
+usage: PINAKES__HTTP__CONTACT=<contact> scripts/wikipedia-namespaces [OUT]   (default data/wikipedia-namespaces.json)
+"""
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.request
+
+MATRIX = "https://meta.wikimedia.org/w/api.php?action=sitematrix&format=json&formatversion=2&maxlag=5"
+SITEINFO = "/w/api.php?action=query&meta=siteinfo&siprop=namespaces|namespacealiases&format=json&formatversion=2&maxlag=5"
+# The namespaces of MediaWiki itself: their canonical names work on every wiki.
+OWN = range(-2, 16)
+
+
+def get(url, contact):
+    request = urllib.request.Request(url, headers={"user-agent": f"pinakes wikipedia-namespaces (+https://pubky.app; {contact})"})
+    for attempt in range(6):
+        try:
+            with urllib.request.urlopen(request, timeout=60) as answer:
+                value = json.load(answer)
+            if "error" not in value:
+                return value
+            error = value["error"].get("code")
+        except (urllib.error.URLError, TimeoutError) as e:
+            error = e
+        time.sleep(5 * (attempt + 1))
+    sys.exit(f"{url}: {error}")
+
+
+def folded(name):
+    return " ".join(name.replace("_", " ").split()).lower()
+
+
+def names(info):
+    """An edition's names by namespace number, as it writes them."""
+    found = [(n["id"], n[key]) for n in info["namespaces"].values() for key in ("name", "canonical") if n.get(key)]
+    return found + [(a["id"], a["alias"]) for a in info["namespacealiases"]]
+
+
+def main():
+    out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "data", "wikipedia-namespaces.json")
+    contact = os.environ.get("PINAKES__HTTP__CONTACT", "").strip()
+    if not contact:
+        sys.exit("set PINAKES__HTTP__CONTACT (the operator's contact Wikimedia asks for)")
+    matrix = get(MATRIX, contact)["sitematrix"]
+    editions = {site["dbname"]: site["url"] for key, group in matrix.items() if key not in ("count", "specials")
+                for site in group["site"] if site["code"] == "wiki"}
+    if len(editions) < 300:
+        sys.exit(f"only {len(editions)} editions listed")
+    every, sites = {}, {}
+    for site, url in sorted(editions.items()):
+        info = get(url + SITEINFO, contact)["query"]
+        content = {n["id"] for n in info["namespaces"].values() if n["id"] == 0 or n.get("content")}
+        for n in info["namespaces"].values():
+            if n["id"] in OWN and n["id"] != 0:
+                every[folded(n["canonical"])] = n["canonical"]
+        article = {folded(name) for number, name in names(info) if number in content}
+        sites[site] = {folded(name): name for number, name in sorted(names(info), reverse=True)
+                       if number not in content and (number < 0 or number % 2 == 0) and folded(name) not in article}
+        time.sleep(0.2)
+    # One edition a line, so a refresh's diff reads edition by edition.
+    lines = [f"{json.dumps(site)}: {json.dumps([n for f, n in sorted(own.items()) if f not in every], ensure_ascii=False)}"
+             for site, own in sites.items()]
+    with open(out, "w") as f:
+        f.write('{"source": "Each Wikipedia edition\'s siteinfo",\n')
+        f.write(f'"every": {json.dumps(sorted(every.values()), ensure_ascii=False)},\n"editions": {{\n')
+        f.write(",\n".join(lines) + "\n}}\n")
+    print(f"{len(sites)} editions written to {out}")
+
+
+main()

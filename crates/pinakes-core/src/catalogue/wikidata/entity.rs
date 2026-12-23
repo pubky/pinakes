@@ -1,7 +1,8 @@
 //! One Wikidata entity (a line of the JSON dump, or an entity of a `wbgetentities` answer) as a
 //! catalogue card.
 //!
-//! - **Kept:** items with an article in a Wikipedia edition ([`wikipedia_articles`]) and none of
+//! - **Kept:** items with an article in a Wikipedia edition ([`wikipedia_articles`]: a template, a
+//!   category, a help page or another page outside the edition's articles is none) and none of
 //!   Wikimedia's own classes ([`WIKIMEDIA_PAGES`]: categories, disambiguation pages, templates,
 //!   lists, …) as a direct `P31`.
 //! - **Link:** the English article, else the article of the first edition in
@@ -392,16 +393,78 @@ pub fn wikipedia_lang(site: &str) -> Option<String> {
     })
 }
 
+/// A namespace's name as MediaWiki compares them: `_` is a space, letter case is none.
+fn folded(name: &str) -> String {
+    let words: Vec<&str> = name
+        .split(|c: char| c == '_' || c.is_whitespace())
+        .filter(|w| !w.is_empty())
+        .collect();
+    words.join(" ").to_lowercase()
+}
+/// The namespaces of the Wikipedia editions that hold no articles (templates, categories, modules,
+/// project and help pages, MediaWiki's settings, portals, ...), by the names a title starts with
+/// ([`folded`]). From `data/wikipedia-namespaces.json`, which is what each edition says of itself:
+/// a namespace it calls content (Spanish `Anexo`) is not among them.
+#[derive(serde::Deserialize)]
+struct Namespaces {
+    /// Those every MediaWiki knows, in any language.
+    every: BTreeSet<String>,
+    /// Each edition's own, by its site name.
+    editions: HashMap<String, BTreeSet<String>>,
+}
+fn internal_namespaces() -> &'static Namespaces {
+    static NAMES: std::sync::OnceLock<Namespaces> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut file: Namespaces = serde_json::from_str(include_str!(
+            "../../../../../data/wikipedia-namespaces.json"
+        ))
+        .expect("data/wikipedia-namespaces.json parses");
+        for names in file.editions.values_mut().chain([&mut file.every]) {
+            *names = names.iter().map(|n| folded(n)).collect();
+        }
+        file
+    })
+}
+/// Whether a title is a page outside a Wikipedia edition's articles: MediaWiki reads what stands
+/// before the first `:` as a namespace whenever the edition has one of that name, so no article
+/// can be titled so (`2001: A Space Odyssey` is one: no edition has a namespace `2001`).
+fn internal_page(site: &str, title: &str) -> bool {
+    let Some((namespace, _)) = title.split_once(':') else {
+        return false;
+    };
+    let namespace = folded(namespace);
+    let Namespaces { every, editions } = internal_namespaces();
+    every.contains(&namespace) || editions.get(site).is_some_and(|e| e.contains(&namespace))
+}
+
 /// The item's Wikipedia articles, in the order cards rank editions: English, then
 /// `wikipedia::LANGUAGES`, then by site name.
 pub fn wikipedia_articles(entity: &Value) -> Vec<Article> {
-    let mut articles: Vec<Article> = entity["sitelinks"]
+    wikipedia_pages(entity).0
+}
+/// The item's Wikipedia articles ([`wikipedia_articles`]), and how many pages it has in Wikipedia
+/// editions outside their articles ([`internal_page`]). An item with more of those than articles
+/// is about such a page, so its titles with a `:` count as one too: an edition without that
+/// namespace has the page among its articles, under the same kind of name (Luxembourgish
+/// `Portal:Belsch`).
+fn wikipedia_pages(entity: &Value) -> (Vec<Article>, usize) {
+    let titles: Vec<(&String, &str)> = entity["sitelinks"]
         .as_object()
         .into_iter()
         .flatten()
-        .filter_map(|(site, link)| {
+        .filter(|(site, _)| wikipedia_lang(site).is_some())
+        .filter_map(|(site, link)| Some((site, link["title"].as_str()?)))
+        .collect();
+    let (internal, mut titles): (Vec<_>, Vec<_>) = titles
+        .into_iter()
+        .partition(|(site, title)| internal_page(site, title));
+    if internal.len() > titles.len() {
+        titles.retain(|(_, title)| !title.contains(':'));
+    }
+    let mut articles: Vec<Article> = titles
+        .into_iter()
+        .filter_map(|(site, title)| {
             let lang = wikipedia_lang(site)?;
-            let title = link["title"].as_str()?;
             if title.is_empty() || title.len() > 512 {
                 return None;
             }
@@ -430,7 +493,7 @@ pub fn wikipedia_articles(entity: &Value) -> Vec<Article> {
             .unwrap_or(crate::wikipedia::LANGUAGES.len())
     };
     articles.sort_by(|a, b| (rank(a), &a.site).cmp(&(rank(b), &b.site)));
-    articles
+    (articles, internal.len())
 }
 
 /// The best-rank values of a property, at most `cap`: the values of `hubs::wikidata::best`'s
@@ -506,7 +569,8 @@ pub enum Kind {
     /// An item with no Wikipedia article (or no line worth parsing).
     #[default]
     NoArticle,
-    /// An item that is one of Wikimedia's own pages.
+    /// An item that is one of Wikimedia's own pages: by its class, or with no page in a Wikipedia
+    /// edition but ones outside its articles.
     WikimediaPage,
     /// An item with an article but no card (no name, a link Pinakes can't use).
     Unusable,
@@ -601,9 +665,12 @@ pub fn parse_entity(entity: Value, labels: &Labels) -> Parsed {
             .map(String::into_boxed_str);
         parsed.label = Some((number, label));
     }
-    let articles = wikipedia_articles(&entity);
+    let (articles, internal) = wikipedia_pages(&entity);
     if articles.is_empty() {
-        parsed.kind = Kind::NoArticle;
+        parsed.kind = match internal {
+            0 => Kind::NoArticle,
+            _ => Kind::WikimediaPage,
+        };
         return parsed;
     }
     if classes
@@ -994,11 +1061,11 @@ mod tests {
 
     /// The fixture's entity lines (`tests/fixtures/wikidata`), by Q-id.
     fn fixture() -> std::collections::BTreeMap<String, Vec<u8>> {
-        let packed = std::fs::read(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/fixtures/wikidata/dump-sample.json.bz2"
-        ))
-        .unwrap();
+        lines_of("dump-sample.json.bz2")
+    }
+    fn lines_of(file: &str) -> std::collections::BTreeMap<String, Vec<u8>> {
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/wikidata/");
+        let packed = std::fs::read(format!("{dir}{file}")).unwrap();
         let mut text = Vec::new();
         std::io::Read::read_to_end(&mut bzip2::read::BzDecoder::new(&packed[..]), &mut text)
             .unwrap();
@@ -1055,6 +1122,126 @@ mod tests {
         ] {
             assert_eq!(wikipedia_lang(site).as_deref(), lang, "{site}");
         }
+    }
+
+    /// The pages of Wikipedia that are no articles, by each edition's own namespaces.
+    #[test]
+    fn pages_outside_the_articles_are_told_by_the_edition_s_namespaces() {
+        for (site, title, internal) in [
+            ("enwiki", "Template:Infobox", true),
+            ("enwiki", "template:Infobox", true),
+            ("enwiki", "Wikipedia:Village pump", true),
+            ("enwiki", "Portal:Belgium", true),
+            ("enwiki", "Help:IPA/French", true),
+            ("ruwiki", "Шаблон:Карточка", true),
+            ("ruwiki", "Template:Infobox", true),
+            ("dewiki", "Vorlage:Infobox", true),
+            ("eswiki", "Wikiproyecto:Pokémon", true),
+            ("fiwiki", "Järjestelmäviesti:BabelConfig.json", true),
+            // An edition Pinakes does not know yet: the names every MediaWiki has.
+            ("xyzwiki", "MediaWiki:Common.css", true),
+            ("xyzwiki", "Portal:Belgium", false),
+            // Another language's name is no namespace here.
+            ("enwiki", "Vorlage:Infobox", false),
+            ("enwiki", "2001: A Space Odyssey (film)", false),
+            ("enwiki", "Dune: House Corrino", false),
+            ("enwiki", "Help!", false),
+            ("enwiki", "Template", false),
+            ("enwiki", ":Template", false),
+            // Namespaces of articles, as the edition says.
+            ("eswiki", "Anexo:Primera temporada de Glee", false),
+            ("ltwiki", "Sąrašas:Lietuvos miestai", false),
+        ] {
+            assert_eq!(internal_page(site, title), internal, "{site} {title}");
+        }
+        let Namespaces { every, editions } = internal_namespaces();
+        assert!(every.len() >= 16 && editions.len() >= 300);
+        assert!(!every.contains("") && !editions.values().any(|e| e.contains("")));
+        for site in ["enwiki", "dewiki", "zh_yuewiki", "be_x_oldwiki"] {
+            assert!(!editions[site].is_empty(), "{site}");
+        }
+        for site in editions.keys() {
+            assert!(wikipedia_lang(site).is_some(), "{site}");
+        }
+    }
+
+    /// Real items of Wikipedia's own pages whose classes [`WIKIMEDIA_PAGES`] doesn't list make no
+    /// card, whatever number of editions they are in; real things do, also with a `:` in a title
+    /// or an edition's article in a content namespace.
+    #[test]
+    fn real_pages_of_the_wikis_are_no_cards() {
+        let lines = lines_of("wiki-pages.json.bz2");
+        let labels = Labels::new();
+        let parse = |id: &str| parse_line(&lines[id], &labels);
+        // MediaWiki:BabelConfig.json, Special:Random, a category of a class of its own, and a
+        // portal that Luxembourgish Wikipedia, without portals, has among its articles.
+        for id in ["Q136746190", "Q135224352", "Q47526498", "Q3247091"] {
+            let parsed = parse(id);
+            assert_eq!(parsed.kind, Kind::WikimediaPage, "{id}");
+            assert!(parsed.card.is_none(), "{id}");
+            let entity: Value =
+                serde_json::from_slice(lines[id].strip_suffix(b",").unwrap()).unwrap();
+            assert!(wikipedia_articles(&entity).is_empty(), "{id}");
+        }
+        let fame = |editions: f32| (1.0 + editions).ln() / 301f32.ln();
+        for (id, uri, editions) in [
+            // One article, and project pages about the same day in fourteen other editions.
+            (
+                "Q118372270",
+                "https://en.wikipedia.org/wiki/2027_in_public_domain",
+                1,
+            ),
+            (
+                "Q23986557",
+                "https://en.wikipedia.org/wiki/Wikipedia_%E2%80%93_The_Missing_Manual",
+                11,
+            ),
+            ("Q283363", "https://en.wikipedia.org/wiki/Glee_season_1", 11),
+            (
+                "Q20155744",
+                "https://en.wikipedia.org/wiki/Grey:_Fifty_Shades_of_Grey_as_Told_by_Christian",
+                10,
+            ),
+        ] {
+            let parsed = parse(id);
+            assert_eq!(
+                (parsed.kind, parsed.editions),
+                (Kind::Kept, editions),
+                "{id}"
+            );
+            let card = parsed.card.unwrap();
+            assert_eq!(card.uri, uri, "{id}");
+            assert!((card.fame - fame(editions as f32)).abs() < 1e-5, "{id}");
+        }
+        // An article's own edition decides; the other pages key nothing and count for nothing.
+        let day = parse("Q118372270").card.unwrap();
+        assert_eq!(day.keys.iter().filter(|k| k.starts_with("url:")).count(), 1);
+        let glee = parse("Q283363").card.unwrap();
+        let anexo = "https://es.wikipedia.org/wiki/Anexo:Primera_temporada_de_Glee";
+        assert!(glee
+            .keys
+            .contains(&crate::catalogue::link_key(anexo).unwrap()));
+    }
+
+    /// A page among the articles under a namespace's name counts as one only on an item that is
+    /// mostly outside the articles.
+    #[test]
+    fn a_title_with_a_colon_is_an_article_unless_the_item_is_of_the_wikis() {
+        let articles = |titles: &[(&str, &str)]| {
+            let mut e = serde_json::json!({"sitelinks": {}});
+            for (site, title) in titles {
+                e["sitelinks"][*site] = serde_json::json!({"site": site, "title": title});
+            }
+            let (articles, internal) = wikipedia_pages(&e);
+            (articles.len(), internal)
+        };
+        let de = ("dewiki", "Portal:Belgien");
+        let en = ("enwiki", "Portal:Belgium");
+        let lb = ("lbwiki", "Portal:Belsch");
+        assert_eq!(articles(&[de, en, lb]), (0, 2));
+        assert_eq!(articles(&[de, en, ("lbwiki", "Belsch")]), (1, 2));
+        assert_eq!(articles(&[de, ("enwiki", "Dune: House Corrino")]), (1, 1));
+        assert_eq!(articles(&[lb]), (1, 0));
     }
 
     /// The English article is the link; without one, the biggest edition the item has.

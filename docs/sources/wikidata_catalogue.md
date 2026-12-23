@@ -24,8 +24,19 @@ Maps or Steam page, …) gets its card from the catalogue without a fetch
 ## What it reads
 
 An item becomes a card when it has an article in at least one Wikipedia edition and is not one of
-Wikimedia's own pages: an item whose class (`P31`) is a Wikimedia category, disambiguation page,
-template, list, module, project page, redirect or another of the 20 internal classes gets none.
+Wikimedia's own pages. Two things tell such a page:
+
+- **Its class.** An item whose class (`P31`) is a Wikimedia category, disambiguation page, template,
+  list, module, project page, redirect or another of the 20 internal classes gets no card.
+- **Its titles.** A page in a namespace that holds no articles (`Template:`, `Vorlage:`,
+  `Category:`, `MediaWiki:`, `Help:`, `Portal:`, ...) is no article. Each edition says which
+  namespaces it has, by which names, and which of them hold content (Spanish `Anexo:` does):
+  `data/wikipedia-namespaces.json`, updated with `scripts/wikipedia-namespaces`. A title with a
+  colon that names no namespace of its edition (`Dune: House Corrino`) is an article. An item with
+  such pages only gets no card; one that has articles too counts and links only those. When most of
+  an item's pages are no articles, its other titles with a colon don't count either: they are the
+  same page in an edition without that namespace.
+
 Every edition counts: a site `<code>wiki` that is not one of Wikimedia's other wikis (Commons,
 Wikispecies, Meta, Wikidata, …). Properties, lexemes and items without an article are skipped.
 
@@ -62,7 +73,7 @@ The cards are current as of the dump's date, and the updates read the changes fr
 An entity line larger than 32 MB is skipped and counted (`oversized`), as is a line that is not
 JSON (`bad`); a bzip2 block that doesn't decode fails the run (`bz2_block`), as does a file cut
 short (`bz2_truncated`). The import's summary line in the log (`wikidata dump read`) gives the
-lines read, the cards kept, the items without an article, Wikimedia's pages and the lines skipped.
+lines read, the cards kept, the items without an article, Wikimedia's own pages and the lines skipped.
 
 ## Cards
 
@@ -198,8 +209,9 @@ Of items in equally many editions, the first in the dump are taken.
 
 The dump is in no order of fame: it is eight parts one after the other, each by item number, and
 half of the million best known have numbers over one million. So a limited import reads the whole
-dump all the same, about 104 GB, as a stream on one connection (6-8 hours at the 4-5 MB/s Wikimedia
-gives one). The dump itself is never on disk. While it is read, each card that is among the best
+dump all the same, about 104 GB, as a stream on one connection: 11 hours 24 minutes for a million
+items on a busy machine, with 567 MB of memory at most and 4.8 GB of database (measured). A quiet
+server should be faster (not measured). The dump itself is never on disk. While it is read, each card that is among the best
 known so far goes to `best.tsv` in the catalogue's directory, about three for each one that still is
 at the end (about 5 GB for a million, 1 GB for a hundred thousand); no card is in the database until
 the read has ended. Then the best known are written, each with all its labels, and the file is

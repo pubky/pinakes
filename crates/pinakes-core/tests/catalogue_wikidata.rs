@@ -1045,6 +1045,91 @@ async fn an_update_applies_the_recent_changes(pool: PgPool) {
     }
 }
 
+/// The lines of a fixture of entities, without their trailing commas, by Q-id.
+fn entity_lines(packed: &[u8]) -> Vec<(String, String)> {
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut bzip2::read::BzDecoder::new(packed), &mut text).unwrap();
+    text.lines()
+        .filter(|l| l.starts_with('{'))
+        .map(|l| {
+            let line = l.trim_end_matches(',').to_owned();
+            let entity: Value = serde_json::from_str(&line).unwrap();
+            (entity["id"].as_str().unwrap().to_owned(), line)
+        })
+        .collect()
+}
+/// Wikipedia's own pages (a MediaWiki settings page in every edition, a special page, a category,
+/// a portal: real items, of classes the importer doesn't list) are never cards, though they are in
+/// more editions than any article: a limited and a whole import leave them out, and an update
+/// removes a card whose item is one, and takes none in.
+#[sqlx::test(migrations = "../../migrations")]
+async fn wikipedia_s_own_pages_are_never_cards(pool: PgPool) {
+    const PAGES: [&str; 4] = ["Q136746190", "Q135224352", "Q47526498", "Q3247091"];
+    const REAL: [&str; 4] = ["Q118372270", "Q23986557", "Q283363", "Q20155744"];
+    let m = mock();
+    let pages = entity_lines(include_bytes!("fixtures/wikidata/wiki-pages.json.bz2"));
+    let mut lines = pages.clone();
+    lines.extend(entity_lines(&fixture()));
+    let lines: Vec<&str> = lines.iter().map(|(_, l)| l.as_str()).collect();
+    let mut dump = bzip2::write::BzEncoder::new(Vec::new(), bzip2::Compression::new(1));
+    let text = format!("[\n{}\n]\n", lines.join(",\n"));
+    std::io::Write::write_all(&mut dump, text.as_bytes()).unwrap();
+    let dump = dump.finish().unwrap();
+    *m.sha1.lock().unwrap() = Some(sha1_hex(&dump));
+    *m.dump.lock().unwrap() = dump;
+    let base = serve(m.clone()).await;
+    // Of the three best known none is such a page.
+    let (ctx, _best) = context(&pool, Some(3));
+    import(&pool, &ctx, &base).await.unwrap();
+    let held = rows(&pool).await;
+    assert_eq!(held.len(), 3);
+    assert!(PAGES.iter().all(|q| !held.contains_key(*q)), "{held:?}");
+    store::drop_catalogue(&pool, Catalogue::Wikidata, |_| {})
+        .await
+        .unwrap();
+    let (ctx, _dir) = context(&pool, None);
+    import(&pool, &ctx, &base).await.unwrap();
+    let held = rows(&pool).await;
+    assert!(PAGES.iter().all(|q| !held.contains_key(*q)), "{held:?}");
+    assert!(REAL.iter().all(|q| held.contains_key(*q)), "{held:?}");
+
+    // The lion's item (Q140) holds the settings page's links now, and the settings page and an
+    // article's item (Q283363) are edited.
+    let entity = |id: &str| -> Value {
+        let (_, line) = pages.iter().find(|(q, _)| q == id).unwrap();
+        serde_json::from_str(line).unwrap()
+    };
+    let mut lion = entity("Q136746190");
+    lion["id"] = json!("Q140");
+    let mut glee = entity("Q283363");
+    glee["labels"]["en"]["value"] = json!("Glee, the first season");
+    let at = |mins: i64| {
+        (chrono::Utc::now() - chrono::Duration::minutes(mins))
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    };
+    let changed = [
+        ("Q140", lion),
+        ("Q136746190", entity("Q136746190")),
+        ("Q283363", glee),
+    ];
+    for (id, entity) in changed {
+        m.entities.lock().unwrap().insert(id.into(), entity);
+        m.changes.lock().unwrap().push((id.into(), at(30)));
+    }
+    sqlx::query("UPDATE catalogue_state SET position=jsonb_build_object('time',$1::text) WHERE catalogue='wikidata'")
+        .bind(at(60))
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(held.contains_key("Q140"));
+    once(importer(&base), &ctx, Run::Update).await.unwrap();
+    let after = rows(&pool).await;
+    assert!(!after.contains_key("Q140"));
+    assert!(!after.contains_key("Q136746190"));
+    assert_eq!(after["Q283363"].name, "Glee, the first season");
+    assert_eq!(after.len(), held.len() - 1);
+}
+
 /// With a limit, an update changes the cards it holds but adds new items only below the limit.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_limited_catalogue_does_not_grow_past_its_limit(pool: PgPool) {

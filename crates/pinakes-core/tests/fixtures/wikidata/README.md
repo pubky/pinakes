@@ -26,3 +26,10 @@ television program (Q48557), a web series (Q2705899) and a television season (Q3
 `no-sitelinks.json` is the API's whole answer (`wbgetentities`, `props=info|sitelinks`,
 `formatversion=2`, as the update asks first) for a scholarly article without any sitelink
 (Q26778405), read on 2026-11-26 at 22:20Z (`lastrevid` left out): its `sitelinks` is `{}`.
+
+`wiki-pages.json.bz2` holds 8 items read from the API (`wbgetentities`) on 2026-12-23 at 12:51Z, one
+per line as in the dump, with the dump's fields only. Four are Wikipedia's own pages, of classes the
+importer doesn't list: `MediaWiki:BabelConfig.json` (Q136746190, 935 sitelinks), `Special:Random`
+(Q135224352), a category (Q47526498) and a portal (Q3247091). Four are things: a day with one
+article and 14 project pages (Q118372270), a book named after Wikipedia (Q23986557), a television
+season with a Spanish `Anexo:` article (Q283363) and a book with a colon in its title (Q20155744).
