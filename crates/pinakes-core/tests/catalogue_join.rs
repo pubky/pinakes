@@ -1404,6 +1404,9 @@ async fn a_song_from_a_catalogue_groups_by_the_recording_that_stands_for_its_dup
 /// the source names the other recording too, they are one.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_recording_a_source_confirms_does_not_give_way_to_another(pool: PgPool) {
+    if !pinakes_core::test_support::needs_also_on(&["deezer"]) {
+        return;
+    }
     const OWN: &str = "mb:recording:b1a9c0e9-d987-4042-ae91-78d6a3267d69";
     const OTHER: &str = "mb:recording:759d23d2-f48b-4197-a364-d9e00aa27bed";
     const BEFORE: &str = "https://www.deezer.com/track/4329888262";
