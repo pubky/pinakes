@@ -3,5 +3,10 @@
     "kind": "gbif",
     "uri": "https://www.gbif.org/species/1341976",
     "type": "Taxon"
+  },
+  {
+    "kind": "gbif_taxon",
+    "uri": "https://www.gbif.org/taxon/QMKY",
+    "type": "Taxon"
   }
 ]

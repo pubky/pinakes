@@ -53,5 +53,32 @@
     "sha256": "2d078e8e016d6fb8050523015272a0fab41cc10478d80da34228156b3ea65f58",
     "status": 404,
     "url": "https://api.gbif.org/v1/species/999999999"
+  },
+  "taxon-CFSCR-synonym": {
+    "bytes": 299,
+    "content_type": "application/json",
+    "file": "taxon-CFSCR-synonym.json",
+    "recorded_at": "2026-12-25T13:08:18+00:00",
+    "sha256": "dd5b8e523fa8512112f0eadc1a4f17b5abb13ad0052f1b37cf98e8327af60b06",
+    "status": 200,
+    "url": "https://api.gbif.org/v2/taxon/7ddf754f-d193-4cc9-b351-99906754a03b/CFSCR"
+  },
+  "taxon-QMKY": {
+    "bytes": 380,
+    "content_type": "application/json",
+    "file": "taxon-QMKY.json",
+    "recorded_at": "2026-12-25T13:08:16+00:00",
+    "sha256": "e3b5ffdfe2a61f79d8818c6dafff11ea67e0ecd8378caa784461d4b037424dd1",
+    "status": 200,
+    "url": "https://api.gbif.org/v2/taxon/7ddf754f-d193-4cc9-b351-99906754a03b/QMKY"
+  },
+  "taxon-missing": {
+    "bytes": 111,
+    "content_type": "application/json",
+    "file": "taxon-missing.json",
+    "recorded_at": "2026-12-25T13:08:19+00:00",
+    "sha256": "f837b3f0e5d8003ca6d70ada19065b031bfd0b531db0e0273c82312ca35213bd",
+    "status": 404,
+    "url": "https://api.gbif.org/v2/taxon/7ddf754f-d193-4cc9-b351-99906754a03b/ZZZZZZ"
   }
 }

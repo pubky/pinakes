@@ -1248,18 +1248,27 @@ pub fn wiki_value(uri: &str, v: &Value) -> Result<ResourceMeta> {
         .into_iter()
         .filter_map(|s| s.pointer("/datavalue/value/id").and_then(Value::as_str))
         .collect();
-    let work = instances.iter().find_map(|q| work_class(q)).or_else(|| {
-        ["P577", "P50", "P57", "P86", "P123", "P1113"]
-            .iter()
-            .any(|p| !crate::hubs::wikidata::best(&entity["claims"][p]).is_empty())
-            .then_some("CreativeWork")
-    });
-    if let Some(kind) = work {
+    // A taxon is no work and no event either: when its lineage began or ended is no occurrence.
+    let taxon = is_taxon(entity, &instances);
+    let work = instances
+        .iter()
+        .find_map(|q| work_class(q))
+        .or_else(|| {
+            ["P577", "P50", "P57", "P86", "P123", "P1113"]
+                .iter()
+                .any(|p| !crate::hubs::wikidata::best(&entity["claims"][p]).is_empty())
+                .then_some("CreativeWork")
+        })
+        .filter(|_| !taxon);
+    if taxon {
+        doc.set_type("Taxon");
+        doc.event.not_event = Some("taxon".into());
+    } else if let Some(kind) = work {
         doc.set_type(kind);
         doc.event.not_event = Some("creative_work".into());
     }
     for (p, end) in [("P580", false), ("P585", false), ("P582", true)] {
-        if work.is_some() || (!end && doc.start.is_some()) {
+        if taxon || work.is_some() || (!end && doc.start.is_some()) {
             continue;
         }
         // The first date that reads, of the best-rank ones (a tie keeps its first).
@@ -1285,7 +1294,7 @@ pub fn wiki_value(uri: &str, v: &Value) -> Result<ResourceMeta> {
     }
     if doc.start.is_some() {
         doc.set_type("Event");
-    } else if instances.contains(&"Q5") {
+    } else if !taxon && instances.contains(&"Q5") {
         doc.set_type("Person");
     }
     if let Some(p) = shown(entity, "P625", |v| {
@@ -1297,7 +1306,11 @@ pub fn wiki_value(uri: &str, v: &Value) -> Result<ResourceMeta> {
     }) {
         doc.location = Some(p);
         doc.location_source = Some(crate::model::LocationSource::Page);
-        if doc.start.is_none() && work.is_none() && !doc.type_path.contains(&"Person".into()) {
+        if doc.start.is_none()
+            && work.is_none()
+            && !taxon
+            && !doc.type_path.contains(&"Person".into())
+        {
             doc.set_type("Place");
         }
     }
@@ -1344,6 +1357,23 @@ fn image_file(v: &Value) -> Option<(String, String)> {
     let qid = entity["id"].as_str()?;
     let file = shown(entity, "P18", |v| crate::wikimedia::file_name(v.as_str()?))?;
     Some((qid.to_owned(), file))
+}
+
+/// Whether an item is a taxon (a species, a genus, a family of organisms): by the first of its
+/// classes (`instances`, P31) in the table Wikipedia articles are typed by
+/// (`catalogue::wikidata::entity::item_type`), or, with no class typed there or by
+/// [`work_class`] (a monotypic or a fossil taxon, a strain), by its taxon name (P225). A family
+/// name, a person or a dish named like a species is none.
+fn is_taxon(entity: &Value, instances: &[&str]) -> bool {
+    let classes: Vec<String> = instances.iter().map(|q| (*q).to_owned()).collect();
+    match crate::catalogue::wikidata::entity::item_type(&classes, None, false).as_str() {
+        "Taxon" => true,
+        "Thing" => {
+            !instances.iter().any(|q| work_class(q).is_some())
+                && !crate::hubs::wikidata::best(&entity["claims"]["P225"]).is_empty()
+        }
+        _ => false,
+    }
 }
 
 /// The schema.org type of a Wikidata class a creative work is an instance of (P31).
@@ -1501,6 +1531,51 @@ mod tests {
         let human = item("Q4", "Someone", json!({"P31": id("Q5")}));
         let doc = wiki_value("https://www.wikidata.org/wiki/Q4", &human).unwrap();
         assert_eq!(doc.type_name, "Person");
+    }
+    /// A taxon is a `Taxon`, by its class or, with no class the table knows, its taxon name; its
+    /// dates, its coordinates and a work's property make it no event, place or work.
+    #[test]
+    fn a_taxon_is_a_taxon() {
+        let name = |n: &str| json!([{"rank":"normal","mainsnak":{"snaktype":"value","datavalue":{"value":n}}}]);
+        let type_of = |claims: Value| {
+            let doc = wiki_value("https://www.wikidata.org/wiki/Q1", &item("Q1", "X", claims));
+            doc.unwrap()
+        };
+        // The chanterelle (Q188749): a taxon and an edible mushroom.
+        let two = json!([id("Q16521")[0], id("Q11619941")[0]]);
+        let doc = type_of(json!({"P31": two, "P225": name("Cantharellus cibarius")}));
+        assert_eq!(doc.type_name, "Taxon");
+        assert_eq!(doc.type_path, crate::model::type_path("Taxon"));
+        for claims in [
+            // An extinct taxon with the span it lived in, and one with a place.
+            json!({"P31": id("Q16521"), "P580": time("+1200-01-01T00:00:00Z"), "P582": time("+1662-01-01T00:00:00Z")}),
+            json!({"P31": id("Q16521"), "P625": [{"rank":"normal","mainsnak":{"datavalue":{"value":{"latitude":47.37,"longitude":8.54}}}}]}),
+            // One named with its author, or with a publication date of its name.
+            json!({"P31": id("Q16521"), "P50": id("Q1043"), "P577": time("+1758-01-01T00:00:00Z")}),
+            // A monotypic taxon, a class the table does not know: by its name.
+            json!({"P31": id("Q310890"), "P225": name("Ginkgo")}),
+        ] {
+            let doc = type_of(claims.clone());
+            assert_eq!(doc.type_name, "Taxon", "{claims}");
+            assert!(doc.start.is_none() && doc.end.is_none(), "{claims}");
+            assert_eq!(doc.event.not_event.as_deref(), Some("taxon"), "{claims}");
+        }
+        // A family name, a person, a dish, a film and a city keep their types, whatever they are
+        // named; one with a taxon name beside a class the table types keeps that type.
+        let plain = type_of(json!({"P31": id("Q101352")}));
+        assert_eq!(plain.type_name, type_of(json!({})).type_name);
+        assert_eq!(
+            type_of(json!({"P31": id("Q746549")})).type_name,
+            plain.type_name
+        );
+        for (class, wanted) in [("Q5", "Person"), ("Q11424", "Movie"), ("Q49084", "Book")] {
+            let doc = type_of(json!({"P31": id(class), "P225": name("Homo sapiens")}));
+            assert_eq!(doc.type_name, wanted, "{class}");
+        }
+        let doc = type_of(
+            json!({"P31": id("Q515"), "P625": [{"rank":"normal","mainsnak":{"datavalue":{"value":{"latitude":47.37,"longitude":8.54}}}}]}),
+        );
+        assert_eq!(doc.type_name, "Place");
     }
     /// An item's claims are read by the one best-rank rule (`hubs::wikidata`): a class among
     /// several of P31 types it (Q5, a person, whichever comes first); a claim that links with two

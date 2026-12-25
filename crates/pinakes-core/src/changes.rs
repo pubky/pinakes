@@ -474,7 +474,7 @@ pub async fn save(
     // Both drift guards read the stored row's type path, so a page cannot shed `Event` in the
     // same refresh to slip past either one: a page that lost its start for a fetch (a consent
     // wall, a date that failed to parse) keeps its card. A reading that decided the page is no
-    // event, and says why (`not_event`: it lists several events, it is a creative work), is a
+    // event, and says why (`not_event`: it lists several events, it is a work or a taxon), is a
     // re-interpretation, not a loss: it replaces the card, type and all.
     let stored_event = row
         .try_get::<Option<Vec<String>>, _>("type_path")?

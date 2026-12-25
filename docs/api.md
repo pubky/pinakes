@@ -383,6 +383,13 @@ source then reads the same item without that time limit. When the card bears ano
 has the link read again, and the card takes the item's label (and description, where the page's
 is not the object's).
 
+A Wikidata item that is a taxon (a species, a genus, a family of organisms) is a `Taxon`, never an
+`Event` or a `Place`, whatever dates or coordinates it carries. An item is a taxon when the first
+of its classes (P31) in the Wikidata catalogue's table
+([type](sources/wikidata_catalogue.md#type)) is one. An item none of whose classes says a type,
+such as a monotypic or a fossil taxon, is one when it has a taxon name (P225). The table is part of
+the build, so this holds with every catalogue off.
+
 #### Pubky objects and gone posts
 
 A `pubky://` object of an app Pinakes has a profile for (Loopky, Pubky Rooms, the Pubky
@@ -3246,7 +3253,7 @@ what the first lacks (a start, a description) comes from the next.
 
 **Event lists.** On the event route such a list yields no event, in the page's JSON-LD and in a
 platform's embedded state alike. The decision rides on the card (`event.not_event`:
-`lists_events`, or `creative_work` for a Wikidata item that is a work). A stored event re-read
+`lists_events`, or `creative_work` or `taxon` for a Wikidata item that is one). A stored event re-read
 with it is replaced, type and all. A stored event that merely lost its start for one fetch (a
 consent wall, a date that failed to parse) keeps its card until the next refresh.
 

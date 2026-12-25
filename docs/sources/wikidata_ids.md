@@ -14,7 +14,7 @@ row from an identifier nobody shared.
 | | |
 | --- | --- |
 | Source | `wikidata_ids`, also-on source |
-| Runs on | Links on a host of an identifier property's formatter URL whose path or query gives back a value, and roots whose web page is one (`gbif:species/…`) |
+| Runs on | Links on a host of an identifier property's formatter URL whose path or query gives back a value, and roots whose web page is one (`gbif:species/…`, `gbif:taxon/…`) |
 | Asks | Wikidata: `GET https://www.wikidata.org/w/api.php?action=query&list=search&srsearch=haswbstatement:{P}={value}`, then the items it finds (`wbgetentities`) |
 | Credentials | None |
 | Rate | 200 requests a minute on `www.wikidata.org` |
@@ -37,6 +37,11 @@ and neither is one with more path after the value, for a property whose values h
 a `/` counts only for a property whose format constraint writes one (an X post,
 `x.com/{account}/status/{id}`, is no account). At most three readings of one link are looked up,
 the lowest property number first.
+
+GBIF's taxon pages (`gbif.org/taxon/{key}`) are read through two properties: `P14607`, GBIF's own,
+and `P10585`, the Catalogue of Life ID, because GBIF's keys are Catalogue of Life keys and few
+items have `P14607`. Wikidata names no gbif.org address for `P10585`, so the source adds it to the
+table (`MORE_PAGES`). When the two name different items, the page joins neither, as for any link.
 
 For each reading the source asks Wikidata's search for the items with that statement and reads
 them back. The link takes the item's key only when:

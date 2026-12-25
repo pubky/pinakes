@@ -28,6 +28,11 @@ const READINGS: usize = 3;
 /// several things: none so far (`keep-ids-1203` measurement on stable's links and a production
 /// sample).
 const DENIED: &[&str] = &[];
+/// Pages of a property's values that Wikidata names no formatter URL for, as (property, page):
+/// GBIF's taxon pages, whose keys are Catalogue of Life IDs (`P10585`). GBIF's own property of
+/// them (`P14607`) is on few items. Each is a reading of its own: a link whose two readings name
+/// two items joins neither.
+const MORE_PAGES: &[(&str, &str)] = &[("P10585", "https://www.gbif.org/taxon/$1")];
 
 /// One property's formatter URL, by the bare host it is on.
 #[derive(Clone, Debug)]
@@ -52,10 +57,12 @@ fn table() -> &'static HashMap<String, Vec<Formatter>> {
                 continue;
             }
             let slash = entry["slash"].as_bool().unwrap_or(false);
-            for template in entry["formatters"].as_array().into_iter().flatten() {
-                let Some(template) = template.as_str() else {
-                    continue;
-                };
+            let formatters = entry["formatters"].as_array().into_iter().flatten();
+            let more = MORE_PAGES.iter().filter(|(p, _)| p == pid);
+            for template in formatters
+                .filter_map(|t| t.as_str())
+                .chain(more.map(|(_, page)| *page))
+            {
                 let Some(host) = bare_host(template).filter(|h| !hub_host(h)) else {
                     continue;
                 };
@@ -280,6 +287,17 @@ mod tests {
             readings("gbif:species/5219404"),
             [("P846".to_owned(), "5219404".to_owned())]
         );
+        // A GBIF taxon's key is a Catalogue of Life ID and GBIF's own taxon ID.
+        for uri in ["https://www.gbif.org/taxon/QMKY", "gbif:taxon/QMKY"] {
+            assert_eq!(
+                readings(uri),
+                [
+                    ("P10585".to_owned(), "QMKY".to_owned()),
+                    ("P14607".to_owned(), "QMKY".to_owned())
+                ],
+                "{uri}"
+            );
+        }
         assert!(readings("pubky://x/pub/app/1").is_empty());
         let x = readings("https://x.com/BarackObama");
         assert!(

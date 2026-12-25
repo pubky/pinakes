@@ -38,6 +38,83 @@ async fn a_gbif_species_joins_its_wikidata_item() {
     }
 }
 
+/// GBIF's page of the chanterelle by its Catalogue of Life key: Q188749 carries it as P10585 and
+/// has no P14607, GBIF's own property of these keys. The page and the numbered one take the same
+/// key, so they are members of one group; each is a card of its own.
+#[tokio::test]
+async fn a_gbif_taxon_joins_the_item_of_its_catalogue_of_life_id() {
+    for uri in [
+        "https://www.gbif.org/taxon/QMKY",
+        "gbif:taxon/QMKY",
+        "https://www.gbif.org/species/5249504",
+    ] {
+        let recorded = Recorded::new();
+        let cx = cx(recorded.clone(), Config::default());
+        let s = subject(uri, None, None);
+        assert!(WikidataIds.applies(&s), "{uri}");
+        let found = WikidataIds.lookup(&cx, &s).await.unwrap();
+        assert_eq!(keys(&found), ["wikidata:Q188749"], "{uri}");
+        assert!(
+            found.links.is_empty() && found.facts.is_empty(),
+            "{found:?}"
+        );
+    }
+}
+
+/// Q25375 (Odonata) carries B6LCL as its Catalogue of Life ID, Q80066 (Anisoptera) as its GBIF
+/// taxon ID: the page's two readings name two items, so it joins neither.
+#[tokio::test]
+async fn a_gbif_taxon_whose_two_ids_name_two_items_joins_neither() {
+    let recorded = Recorded::new();
+    let cx = cx(recorded.clone(), Config::default());
+    let s = subject("https://www.gbif.org/taxon/B6LCL", None, None);
+    let found = WikidataIds.lookup(&cx, &s).await.unwrap();
+    assert!(found.keys.is_empty(), "{:?}", found.keys);
+    let seen = recorded.seen().join(" ");
+    for read in [
+        "P10585%3DB6LCL",
+        "P14607%3DB6LCL",
+        "ids=Q25375",
+        "ids=Q80066",
+    ] {
+        assert!(seen.contains(read), "{read}: {seen}");
+    }
+}
+
+/// A Catalogue of Life ID on two items names no one item: the page joins neither.
+#[tokio::test]
+async fn a_gbif_taxon_whose_id_two_items_carry_joins_neither() {
+    let item = |qid: &str| {
+        serde_json::json!({"type": "item", "id": qid, "claims": {"P10585": [{
+            "rank": "normal",
+            "mainsnak": {"snaktype": "value", "property": "P10585",
+                "datavalue": {"type": "string", "value": "QMKY"}}
+        }]}})
+    };
+    let search = serde_json::json!({"query": {"searchinfo": {"totalhits": 2},
+        "search": [{"title": "Q900000001"}, {"title": "Q900000002"}]}});
+    let items = serde_json::json!({"entities": {
+        "Q900000001": item("Q900000001"), "Q900000002": item("Q900000002")}});
+    let api = "https://www.wikidata.org/w/api.php?action";
+    let recorded = Recorded::with_bodies(&[
+        (
+            &format!("{api}=query&list=search&srsearch=haswbstatement%3AP10585%3DQMKY&srlimit=5&format=json"),
+            "application/json",
+            search.to_string(),
+        ),
+        (
+            &format!("{api}=wbgetentities&ids=Q900000001%7CQ900000002&props=claims%7Csitelinks%2Furls&format=json"),
+            "application/json",
+            items.to_string(),
+        ),
+    ]);
+    let cx = cx(recorded.clone(), Config::default());
+    let s = subject("https://www.gbif.org/taxon/QMKY", None, None);
+    let found = WikidataIds.lookup(&cx, &s).await.unwrap();
+    assert!(found.keys.is_empty(), "{:?}", found.keys);
+    assert!(recorded.seen().iter().any(|u| u.contains("Q900000002")));
+}
+
 /// The western honey bee's GBIF key is on two items at their best rank: it names no one item,
 /// so the link takes no key and joins nothing.
 #[tokio::test]
