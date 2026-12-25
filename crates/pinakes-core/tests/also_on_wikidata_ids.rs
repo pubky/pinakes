@@ -10,6 +10,12 @@ use pinakes_core::{
     config::Config,
 };
 
+/// Whether this build reads the link as a page: a `gbif:` root only with the source that builds
+/// its page.
+fn has_page(uri: &str) -> bool {
+    !uri.starts_with("gbif:") || pinakes_core::test_support::has_sources(&["gbif"])
+}
+
 /// A GBIF species page and its root both read as the lion's GBIF taxon key (P846), carried by
 /// Q140 alone: the link's key is `wikidata:Q140`, the key of the lion's Wikipedia articles and
 /// Wikidata item. No link, fact or image of its own: the link stays its own card.
@@ -19,7 +25,10 @@ async fn a_gbif_species_joins_its_wikidata_item() {
         "https://www.gbif.org/species/5219404",
         "https://gbif.org/species/5219404/",
         "gbif:species/5219404",
-    ] {
+    ]
+    .into_iter()
+    .filter(|uri| has_page(uri))
+    {
         let recorded = Recorded::new();
         let cx = cx(recorded.clone(), Config::default());
         let s = subject(uri, None, None);
@@ -47,7 +56,10 @@ async fn a_gbif_taxon_joins_the_item_of_its_catalogue_of_life_id() {
         "https://www.gbif.org/taxon/QMKY",
         "gbif:taxon/QMKY",
         "https://www.gbif.org/species/5249504",
-    ] {
+    ]
+    .into_iter()
+    .filter(|uri| has_page(uri))
+    {
         let recorded = Recorded::new();
         let cx = cx(recorded.clone(), Config::default());
         let s = subject(uri, None, None);
@@ -81,38 +93,51 @@ async fn a_gbif_taxon_whose_two_ids_name_two_items_joins_neither() {
     }
 }
 
-/// A Catalogue of Life ID on two items names no one item: the page joins neither.
+/// A Catalogue of Life ID on two items names no one item: the page joins neither. The same item
+/// alone is joined.
 #[tokio::test]
 async fn a_gbif_taxon_whose_id_two_items_carry_joins_neither() {
-    let item = |qid: &str| {
-        serde_json::json!({"type": "item", "id": qid, "claims": {"P10585": [{
-            "rank": "normal",
-            "mainsnak": {"snaktype": "value", "property": "P10585",
-                "datavalue": {"type": "string", "value": "QMKY"}}
-        }]}})
-    };
-    let search = serde_json::json!({"query": {"searchinfo": {"totalhits": 2},
-        "search": [{"title": "Q900000001"}, {"title": "Q900000002"}]}});
-    let items = serde_json::json!({"entities": {
-        "Q900000001": item("Q900000001"), "Q900000002": item("Q900000002")}});
     let api = "https://www.wikidata.org/w/api.php?action";
-    let recorded = Recorded::with_bodies(&[
-        (
-            &format!("{api}=query&list=search&srsearch=haswbstatement%3AP10585%3DQMKY&srlimit=5&format=json"),
-            "application/json",
-            search.to_string(),
-        ),
-        (
-            &format!("{api}=wbgetentities&ids=Q900000001%7CQ900000002&props=claims%7Csitelinks%2Furls&format=json"),
-            "application/json",
-            items.to_string(),
-        ),
-    ]);
-    let cx = cx(recorded.clone(), Config::default());
-    let s = subject("https://www.gbif.org/taxon/QMKY", None, None);
-    let found = WikidataIds.lookup(&cx, &s).await.unwrap();
-    assert!(found.keys.is_empty(), "{:?}", found.keys);
-    assert!(recorded.seen().iter().any(|u| u.contains("Q900000002")));
+    for (qids, wanted) in [
+        (vec!["Q900000001"], vec!["wikidata:Q900000001"]),
+        (vec!["Q900000001", "Q900000002"], vec![]),
+    ] {
+        let hits: Vec<_> = qids
+            .iter()
+            .map(|q| serde_json::json!({"title": q}))
+            .collect();
+        let items: serde_json::Map<_, _> = qids
+            .iter()
+            .map(|q| {
+                let item = serde_json::json!({"type": "item", "id": q, "claims": {"P10585": [{
+                    "rank": "normal",
+                    "mainsnak": {"snaktype": "value", "property": "P10585", "datatype": "external-id",
+                        "datavalue": {"type": "string", "value": "QMKY"}}
+                }]}});
+                ((*q).to_owned(), item)
+            })
+            .collect();
+        let recorded = Recorded::with_bodies(&[
+            (
+                &format!("{api}=query&list=search&srsearch=haswbstatement%3AP10585%3DQMKY&srlimit=5&format=json"),
+                "application/json",
+                serde_json::json!({"query": {"searchinfo": {"totalhits": hits.len()}, "search": hits}})
+                    .to_string(),
+            ),
+            (
+                &format!(
+                    "{api}=wbgetentities&ids={}&props=claims%7Csitelinks%2Furls&format=json",
+                    qids.join("%7C")
+                ),
+                "application/json",
+                serde_json::json!({ "entities": items }).to_string(),
+            ),
+        ]);
+        let cx = cx(recorded, Config::default());
+        let s = subject("https://www.gbif.org/taxon/QMKY", None, None);
+        let found = WikidataIds.lookup(&cx, &s).await.unwrap();
+        assert_eq!(keys(&found), wanted, "{qids:?}");
+    }
 }
 
 /// The western honey bee's GBIF key is on two items at their best rank: it names no one item,

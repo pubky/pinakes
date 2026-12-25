@@ -282,21 +282,19 @@ mod tests {
             [("P846".to_owned(), "5219404".to_owned())]
         );
         assert!(readings("https://www.gbif.org/").is_empty());
-        // A GBIF species is stored under its root.
-        assert_eq!(
-            readings("gbif:species/5219404"),
-            [("P846".to_owned(), "5219404".to_owned())]
-        );
         // A GBIF taxon's key is a Catalogue of Life ID and GBIF's own taxon ID.
-        for uri in ["https://www.gbif.org/taxon/QMKY", "gbif:taxon/QMKY"] {
+        let taxon = [
+            ("P10585".to_owned(), "QMKY".to_owned()),
+            ("P14607".to_owned(), "QMKY".to_owned()),
+        ];
+        assert_eq!(readings("https://www.gbif.org/taxon/QMKY"), taxon);
+        // GBIF's species and taxa are stored under their roots.
+        if crate::test_support::has_sources(&["gbif"]) {
             assert_eq!(
-                readings(uri),
-                [
-                    ("P10585".to_owned(), "QMKY".to_owned()),
-                    ("P14607".to_owned(), "QMKY".to_owned())
-                ],
-                "{uri}"
+                readings("gbif:species/5219404"),
+                [("P846".to_owned(), "5219404".to_owned())]
             );
+            assert_eq!(readings("gbif:taxon/QMKY"), taxon);
         }
         assert!(readings("pubky://x/pub/app/1").is_empty());
         let x = readings("https://x.com/BarackObama");

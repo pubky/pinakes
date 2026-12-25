@@ -1573,7 +1573,7 @@ mod tests {
             assert_eq!(doc.type_name, wanted, "{class}");
         }
         let doc = type_of(
-            json!({"P31": id("Q515"), "P625": [{"rank":"normal","mainsnak":{"datavalue":{"value":{"latitude":47.37,"longitude":8.54}}}}]}),
+            json!({"P31": id("Q515"), "P225": name("Homo sapiens"), "P625": [{"rank":"normal","mainsnak":{"datavalue":{"value":{"latitude":47.37,"longitude":8.54}}}}]}),
         );
         assert_eq!(doc.type_name, "Place");
     }
