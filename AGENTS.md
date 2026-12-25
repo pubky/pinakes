@@ -3,6 +3,13 @@
 Notes for developers and coding agents. [README.md](README.md) explains what Pinakes is and how
 the pipeline fits together; read it first.
 
+- [docs/PRODUCT.md](docs/PRODUCT.md): who Pinakes is for and the rules a change must respect. Read it
+  before you design one.
+- [docs/SECURITY.md](docs/SECURITY.md): what is protected, what enforces it and which risks are
+  accepted. Read it before you change how Pinakes fetches, stores or answers, and before a review.
+- [.agents/skills/verify/SKILL.md](.agents/skills/verify/SKILL.md): how to prove a change works, by
+  kind of change. Follow it before you call one done.
+
 ## Build and test
 
 All commands run from the repository root. Tests that touch the database need a PostgreSQL

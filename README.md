@@ -210,12 +210,14 @@ End-to-end checks ([e2e/README.md](e2e/README.md)) also need Node 20 or newer:
 | Document | Contents |
 | --- | --- |
 | [How Pinakes works](docs/design.md) | References, routes, identity, refresh, keys and groups, maybe-same, social content, events, places, what is never indexed |
+| [What Pinakes is for](docs/PRODUCT.md) | Who it is for, what it does not do, and the rules a change must respect |
 | [Product decisions](docs/decisions.md) | Each product rule with its reason |
 | [API reference](docs/api.md) | The `/v1` API: cards, search, lookups, groups, also-on links, agents and the admin listener |
 | [Sources](docs/sources/README.md) | One page per source: links, requests, credentials, cards, keys, credit and switch |
 | [Operations](docs/operations.md) | Configuration and limits, database, egress, ingestion, refresh, walls, events, monitoring |
 | [Deployment](docs/deployment.md) | Container, CI, what to host, storage, network and an upgrade checklist |
 | [API keys](docs/api-keys.md) | Every optional credential, where to get it and what works without it |
+| [Security](docs/SECURITY.md) | What is protected, what enforces it, accepted risks, and how to report a vulnerability |
 | [Pubky apps](docs/pubky-apps.md) | Cards for other Pubky apps' objects, and how to add an app |
 | [ops/README.md](ops/README.md) | Metrics, alerts and the Grafana dashboard |
 | [data/README.md](data/README.md) | Pinned data sets and their licences |
