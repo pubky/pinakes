@@ -10,6 +10,12 @@ use pinakes_core::{
     config::Config,
 };
 
+/// Whether this build reads the link as a page: a `gbif:` root only with the source that builds
+/// its page.
+fn has_page(uri: &str) -> bool {
+    !uri.starts_with("gbif:") || pinakes_core::test_support::has_sources(&["gbif"])
+}
+
 /// A GBIF species page and its root both read as the lion's GBIF taxon key (P846), carried by
 /// Q140 alone: the link's key is `wikidata:Q140`, the key of the lion's Wikipedia articles and
 /// Wikidata item. No link, fact or image of its own: the link stays its own card.
@@ -19,7 +25,10 @@ async fn a_gbif_species_joins_its_wikidata_item() {
         "https://www.gbif.org/species/5219404",
         "https://gbif.org/species/5219404/",
         "gbif:species/5219404",
-    ] {
+    ]
+    .into_iter()
+    .filter(|uri| has_page(uri))
+    {
         let recorded = Recorded::new();
         let cx = cx(recorded.clone(), Config::default());
         let s = subject(uri, None, None);
@@ -35,6 +44,99 @@ async fn a_gbif_species_joins_its_wikidata_item() {
             .seen()
             .iter()
             .any(|u| u.contains("haswbstatement%3AP846%3D5219404")));
+    }
+}
+
+/// GBIF's page of the chanterelle by its Catalogue of Life key: Q188749 carries it as P10585 and
+/// has no P14607, GBIF's own property of these keys. The page and the numbered one take the same
+/// key, so they are members of one group; each is a card of its own.
+#[tokio::test]
+async fn a_gbif_taxon_joins_the_item_of_its_catalogue_of_life_id() {
+    for uri in [
+        "https://www.gbif.org/taxon/QMKY",
+        "gbif:taxon/QMKY",
+        "https://www.gbif.org/species/5249504",
+    ]
+    .into_iter()
+    .filter(|uri| has_page(uri))
+    {
+        let recorded = Recorded::new();
+        let cx = cx(recorded.clone(), Config::default());
+        let s = subject(uri, None, None);
+        assert!(WikidataIds.applies(&s), "{uri}");
+        let found = WikidataIds.lookup(&cx, &s).await.unwrap();
+        assert_eq!(keys(&found), ["wikidata:Q188749"], "{uri}");
+        assert!(
+            found.links.is_empty() && found.facts.is_empty(),
+            "{found:?}"
+        );
+    }
+}
+
+/// Q25375 (Odonata) carries B6LCL as its Catalogue of Life ID, Q80066 (Anisoptera) as its GBIF
+/// taxon ID: the page's two readings name two items, so it joins neither.
+#[tokio::test]
+async fn a_gbif_taxon_whose_two_ids_name_two_items_joins_neither() {
+    let recorded = Recorded::new();
+    let cx = cx(recorded.clone(), Config::default());
+    let s = subject("https://www.gbif.org/taxon/B6LCL", None, None);
+    let found = WikidataIds.lookup(&cx, &s).await.unwrap();
+    assert!(found.keys.is_empty(), "{:?}", found.keys);
+    let seen = recorded.seen().join(" ");
+    for read in [
+        "P10585%3DB6LCL",
+        "P14607%3DB6LCL",
+        "ids=Q25375",
+        "ids=Q80066",
+    ] {
+        assert!(seen.contains(read), "{read}: {seen}");
+    }
+}
+
+/// A Catalogue of Life ID on two items names no one item: the page joins neither. The same item
+/// alone is joined.
+#[tokio::test]
+async fn a_gbif_taxon_whose_id_two_items_carry_joins_neither() {
+    let api = "https://www.wikidata.org/w/api.php?action";
+    for (qids, wanted) in [
+        (vec!["Q900000001"], vec!["wikidata:Q900000001"]),
+        (vec!["Q900000001", "Q900000002"], vec![]),
+    ] {
+        let hits: Vec<_> = qids
+            .iter()
+            .map(|q| serde_json::json!({"title": q}))
+            .collect();
+        let items: serde_json::Map<_, _> = qids
+            .iter()
+            .map(|q| {
+                let item = serde_json::json!({"type": "item", "id": q, "claims": {"P10585": [{
+                    "rank": "normal",
+                    "mainsnak": {"snaktype": "value", "property": "P10585", "datatype": "external-id",
+                        "datavalue": {"type": "string", "value": "QMKY"}}
+                }]}});
+                ((*q).to_owned(), item)
+            })
+            .collect();
+        let recorded = Recorded::with_bodies(&[
+            (
+                &format!("{api}=query&list=search&srsearch=haswbstatement%3AP10585%3DQMKY&srlimit=5&format=json"),
+                "application/json",
+                serde_json::json!({"query": {"searchinfo": {"totalhits": hits.len()}, "search": hits}})
+                    .to_string(),
+            ),
+            (
+                &format!(
+                    "{api}=wbgetentities&ids={}&props=claims%7Csitelinks%2Furls&format=json",
+                    qids.join("%7C")
+                ),
+                "application/json",
+                serde_json::json!({ "entities": items }).to_string(),
+            ),
+        ]);
+        let cx = cx(recorded, Config::default());
+        let s = subject("https://www.gbif.org/taxon/QMKY", None, None);
+        let found = WikidataIds.lookup(&cx, &s).await.unwrap();
+        assert_eq!(keys(&found), wanted, "{qids:?}");
     }
 }
 

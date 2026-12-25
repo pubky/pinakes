@@ -1,8 +1,12 @@
-//! Species and occurrences from the GBIF API, read by the key in the link.
+//! Taxa and occurrences from the GBIF API, read by the key in the link.
 //!
 //! Every gbif.org link of one object, with or without a language prefix or a tab, and its API
-//! URL are aliases of one identifier: `gbif:species/{key}` or `gbif:occurrence/{key}`. An
-//! occurrence published from iNaturalist names that observation (`inat_observation`).
+//! URL are aliases of one identifier: `gbif:taxon/{key}`, `gbif:species/{key}` or
+//! `gbif:occurrence/{key}`. A `/taxon/{key}` page is a taxon of the Catalogue of Life, by its
+//! key there; a `/species/{key}` page is a numbered record of the GBIF Backbone Taxonomy (or of
+//! another checklist). The two taxonomies split and join species differently, so neither page is
+//! an alias of the other. An occurrence published from iNaturalist names that observation
+//! (`inat_observation`).
 //!
 //! The licence is per record: an occurrence card credits its own licence and rights holder.
 use super::kit::{
@@ -16,12 +20,19 @@ use serde_json::Value;
 
 pub const SITE: &str = "GBIF";
 const API: &str = "https://api.gbif.org/v1";
-/// The GBIF Backbone Taxonomy, whose species keys most links use.
+/// The API's taxa, by checklist and key.
+const TAXON_API: &str = "https://api.gbif.org/v2/taxon";
+/// The Catalogue of Life, whose keys `/taxon/{key}` pages use.
+const CATALOGUE_OF_LIFE: &str = "7ddf754f-d193-4cc9-b351-99906754a03b";
+/// The GBIF Backbone Taxonomy, whose species keys most `/species/{key}` links use.
 const BACKBONE: &str = "d7dddbf4-2cf0-4f39-9b2a-bb099caae36c";
 
 /// The object a link names, by its GBIF key.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Object {
+    /// A taxon of the Catalogue of Life, by its key there ([`taxon_key`]).
+    Taxon(String),
+    /// A numbered record of the GBIF Backbone Taxonomy or of another checklist.
     Species(u64),
     Occurrence(u64),
 }
@@ -32,10 +43,21 @@ pub fn key(value: &str) -> Option<u64> {
     number(value, 19)
 }
 
+/// A Catalogue of Life key: one to ten upper-case letters and digits, as written (GBIF knows
+/// `QMKY`, not `qmky`; `/taxon/search` is its search).
+fn taxon_key(value: &str) -> Option<String> {
+    ((1..=10).contains(&value.len())
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit()))
+    .then(|| value.to_owned())
+}
+
 use super::biodiversity::gbif_language as language;
 
-/// What a gbif.org or GBIF API link names. The species tabs (`metrics`, `verbatim`,
-/// `literature`, `treatments`) and the occurrence's `verbatim` tab name the same object.
+/// What a gbif.org or GBIF API link names. The taxon tabs (`metrics`, `verbatim`,
+/// `treatments`), the species tabs (those and `literature`) and the occurrence's `verbatim` tab
+/// name the same object.
 pub fn from_uri(uri: &str) -> Option<Object> {
     let (host, segments) = host_and_segments(uri)?;
     let s: Vec<&str> = segments.iter().map(String::as_str).collect();
@@ -48,11 +70,13 @@ pub fn from_uri(uri: &str) -> Option<Object> {
             ["v1", kind @ ("species" | "occurrence"), id] => {
                 return object(kind, id);
             }
+            ["v2", "taxon", CATALOGUE_OF_LIFE, id] => return object("taxon", id),
             _ => return None,
         },
         _ => return None,
     };
     match s {
+        ["taxon", id] | ["taxon", id, "metrics" | "verbatim" | "treatments"] => object("taxon", id),
         ["species", id] | ["species", id, "metrics" | "verbatim" | "literature" | "treatments"] => {
             object("species", id)
         }
@@ -62,45 +86,48 @@ pub fn from_uri(uri: &str) -> Option<Object> {
 }
 
 fn object(kind: &str, id: &str) -> Option<Object> {
-    let id = key(id)?;
     Some(match kind {
-        "species" => Object::Species(id),
-        _ => Object::Occurrence(id),
+        "taxon" => Object::Taxon(taxon_key(id)?),
+        "species" => Object::Species(key(id)?),
+        _ => Object::Occurrence(key(id)?),
     })
 }
 
 /// The identifier every link form of the object is an alias of.
-pub fn identifier(object: Object) -> String {
+pub fn identifier(object: &Object) -> String {
     match object {
+        Object::Taxon(k) => format!("gbif:taxon/{k}"),
         Object::Species(k) => format!("gbif:species/{k}"),
         Object::Occurrence(k) => format!("gbif:occurrence/{k}"),
     }
 }
 
 /// The object's page on gbif.org.
-pub fn page(object: Object) -> String {
+pub fn page(object: &Object) -> String {
     match object {
+        Object::Taxon(k) => format!("https://www.gbif.org/taxon/{k}"),
         Object::Species(k) => format!("https://www.gbif.org/species/{k}"),
         Object::Occurrence(k) => format!("https://www.gbif.org/occurrence/{k}"),
     }
 }
 
 /// The object's API record.
-pub fn request(object: Object) -> Option<Request> {
+pub fn request(object: &Object) -> Option<Request> {
     Request::get(&match object {
+        Object::Taxon(k) => format!("{TAXON_API}/{CATALOGUE_OF_LIFE}/{k}"),
         Object::Species(k) => format!("{API}/species/{k}"),
         Object::Occurrence(k) => format!("{API}/occurrence/{k}"),
     })
 }
 
-/// The object of a root (`gbif:species/{key}`, `gbif:occurrence/{key}`).
+/// The object of a root (`gbif:taxon/{key}`, `gbif:species/{key}`, `gbif:occurrence/{key}`).
 pub fn from_root(uri: &str) -> Option<Object> {
     let (kind, id) = uri.strip_prefix("gbif:")?.split_once('/')?;
     let object = match kind {
-        "species" | "occurrence" => object(kind, id)?,
+        "taxon" | "species" | "occurrence" => object(kind, id)?,
         _ => return None,
     };
-    (identifier(object) == uri).then_some(object)
+    (identifier(&object) == uri).then_some(object)
 }
 
 /// The object of a root or a gbif.org link.
@@ -108,11 +135,12 @@ pub fn target(uri: &str) -> Option<Object> {
     from_root(uri).or_else(|| from_uri(uri))
 }
 
-/// The species or occurrence card, or `None` when GBIF has no such record.
-pub fn parse(status: u16, raw: &[u8], object: Object) -> Result<Option<Card>> {
+/// The taxon or occurrence card, or `None` when GBIF has no such record.
+pub fn parse(status: u16, raw: &[u8], object: &Object) -> Result<Option<Card>> {
     match object {
-        Object::Species(k) => parse_species(status, raw, k),
-        Object::Occurrence(k) => parse_occurrence(status, raw, k),
+        Object::Taxon(k) => parse_taxon(status, raw, k),
+        Object::Species(k) => parse_species(status, raw, *k),
+        Object::Occurrence(k) => parse_occurrence(status, raw, *k),
     }
 }
 
@@ -124,15 +152,44 @@ fn checked(v: &Value, key: u64, what: &str) -> Result<()> {
     Ok(())
 }
 
-/// A species (or any other taxon) of a GBIF checklist. A synonym is its own record and names
-/// its accepted taxon.
+/// A taxon (a species, a genus, a family, ...) of the Catalogue of Life. A synonym is its own
+/// record and names its accepted taxon's key.
+pub fn parse_taxon(status: u16, raw: &[u8], key: &str) -> Result<Option<Card>> {
+    let Some(v) = json(status, raw, &[404])? else {
+        return Ok(None);
+    };
+    ensure!(
+        v["taxonID"] == key && v["datasetKey"] == CATALOGUE_OF_LIFE,
+        "GBIF answered for another taxon"
+    );
+    let object = Object::Taxon(key.to_owned());
+    let mut card = Card::new("Taxon", identifier(&object), page(&object));
+    let canonical = text(&v["scientificName"]).context("no name")?;
+    let authorship = text(&v["scientificNameAuthorship"]);
+    card.name = Some(match &authorship {
+        Some(a) => format!("{canonical} {a}"),
+        None => canonical.clone(),
+    });
+    card.detail("canonical_name", Some(canonical));
+    card.detail("authorship", authorship);
+    card.detail("rank", text(&v["taxonRank"]));
+    card.detail("taxonomic_status", text(&v["taxonomicStatus"]));
+    card.detail("accepted_key", text(&v["acceptedNameUsageID"]));
+    card.detail("parent_key", text(&v["parentNameUsageID"]));
+    card.detail("dataset_key", text(&v["datasetKey"]));
+    card.attribution = Some("Catalogue of Life (CC BY 4.0), via GBIF.org".into());
+    Ok(Some(card))
+}
+
+/// A species (or any other taxon) of a GBIF checklist, by its number. A synonym is its own
+/// record and names its accepted taxon.
 pub fn parse_species(status: u16, raw: &[u8], key: u64) -> Result<Option<Card>> {
     let Some(v) = json(status, raw, &[404])? else {
         return Ok(None);
     };
     checked(&v, key, "taxon")?;
     let object = Object::Species(key);
-    let mut card = Card::new("Taxon", identifier(object), page(object));
+    let mut card = Card::new("Taxon", identifier(&object), page(&object));
     let canonical = text(&v["canonicalName"]);
     let authorship = text(&v["authorship"]);
     card.name = text(&v["scientificName"]).or_else(|| match (&canonical, &authorship) {
@@ -232,7 +289,7 @@ pub fn parse_occurrence(status: u16, raw: &[u8], key: u64) -> Result<Option<Card
     };
     checked(&v, key, "occurrence")?;
     let object = Object::Occurrence(key);
-    let mut card = Card::new("Observation", identifier(object), page(object));
+    let mut card = Card::new("Observation", identifier(&object), page(&object));
     card.name = text(&v["scientificName"]);
     card.point = occurrence_point(&v);
     // An occurrence can still change (re-identified, withdrawn): its time is a fact.
@@ -279,7 +336,7 @@ pub fn parse_occurrence(status: u16, raw: &[u8], key: u64) -> Result<Option<Card
     Ok(Some(card))
 }
 
-/// The source: GBIF species and occurrences, one request per card.
+/// The source: GBIF taxa and occurrences, one request per card.
 pub struct Gbif;
 
 #[async_trait]
@@ -293,31 +350,49 @@ impl Source for Gbif {
     fn e2e(&self) -> Option<super::E2e> {
         use super::{E2e, E2eAnswer, E2eSample};
         Some(E2e {
-            samples: &[E2eSample {
-                kind: "gbif",
-                uri: "https://www.gbif.org/species/1341976",
-                card_type: "Taxon",
-                group_with: None,
-            }],
-            answers: &[E2eAnswer {
-                host: "api.gbif.org",
-                path: "/v1/species/1341976",
-                query: &[],
-                header: None,
-                content_type: "application/json",
-                file: "species-1341976.json",
-            }],
+            samples: &[
+                E2eSample {
+                    kind: "gbif",
+                    uri: "https://www.gbif.org/species/1341976",
+                    card_type: "Taxon",
+                    group_with: None,
+                },
+                E2eSample {
+                    kind: "gbif_taxon",
+                    uri: "https://www.gbif.org/taxon/QMKY",
+                    card_type: "Taxon",
+                    group_with: None,
+                },
+            ],
+            answers: &[
+                E2eAnswer {
+                    host: "api.gbif.org",
+                    path: "/v1/species/1341976",
+                    query: &[],
+                    header: None,
+                    content_type: "application/json",
+                    file: "species-1341976.json",
+                },
+                E2eAnswer {
+                    host: "api.gbif.org",
+                    path: "/v2/taxon/7ddf754f-d193-4cc9-b351-99906754a03b/QMKY",
+                    query: &[],
+                    header: None,
+                    content_type: "application/json",
+                    file: "taxon-QMKY.json",
+                },
+            ],
         })
     }
     fn reads(&self, uri: &str) -> bool {
         target(uri).is_some()
     }
     fn alias_root(&self, uri: &str) -> Option<String> {
-        let root = identifier(target(uri)?);
+        let root = identifier(&target(uri)?);
         (root != uri).then_some(root)
     }
     fn root_page(&self, root: &str) -> Option<String> {
-        from_root(root).map(page)
+        from_root(root).as_ref().map(page)
     }
     fn invalid(&self, uri: &str) -> bool {
         uri.starts_with("gbif:") && from_root(uri).is_none()
@@ -325,7 +400,7 @@ impl Source for Gbif {
     fn facts(&self) -> &'static [&'static str] {
         &[
             "page_url",
-            // Species
+            // Taxa
             "canonical_name",
             "authorship",
             "rank",
@@ -367,6 +442,10 @@ impl Source for Gbif {
     fn examples(&self) -> &'static [Example] {
         &[
             Example {
+                uri: "https://www.gbif.org/taxon/QMKY",
+                card_type: "Taxon",
+            },
+            Example {
                 uri: "https://www.gbif.org/species/1341976",
                 card_type: "Taxon",
             },
@@ -380,8 +459,8 @@ impl Source for Gbif {
         let Some(object) = target(uri) else {
             return Ok(cx.missing(uri, self));
         };
-        let f = super::kit::fetch(cx, &request(object).context("no request")?).await?;
-        Ok(match parse(f.status, &f.body, object)? {
+        let f = super::kit::fetch(cx, &request(&object).context("no request")?).await?;
+        Ok(match parse(f.status, &f.body, &object)? {
             Some(card) => card.into_doc(cx.card(uri, self), SITE),
             None => cx.missing(uri, self),
         })
@@ -397,7 +476,7 @@ mod tests {
         fixture::read("gbif", name)
     }
     fn id(uri: &str) -> Option<String> {
-        from_uri(uri).map(identifier)
+        from_uri(uri).as_ref().map(identifier)
     }
 
     #[test]
@@ -428,14 +507,38 @@ mod tests {
                 "{uri}"
             );
         }
-        let o = from_uri("https://www.gbif.org/es/species/1341976/metrics").unwrap();
-        assert_eq!(page(o), "https://www.gbif.org/species/1341976");
+        for uri in [
+            "https://www.gbif.org/taxon/QMKY",
+            "https://gbif.org/taxon/QMKY/",
+            "http://www.gbif.org/taxon/QMKY",
+            "https://www.gbif.org/de/taxon/QMKY",
+            "https://www.gbif.org/zh-tw/taxon/QMKY?q=x#top",
+            "https://www.gbif.org/taxon/QMKY/metrics",
+            "https://www.gbif.org/taxon/QMKY/verbatim",
+            "https://www.gbif.org/taxon/QMKY/treatments",
+            "https://api.gbif.org/v2/taxon/7ddf754f-d193-4cc9-b351-99906754a03b/QMKY",
+        ] {
+            assert_eq!(id(uri).as_deref(), Some("gbif:taxon/QMKY"), "{uri}");
+        }
+        // A key of digits alone is a Catalogue of Life key as well, never the numbered record.
         assert_eq!(
-            request(o).unwrap().url.as_str(),
+            id("https://www.gbif.org/taxon/934").as_deref(),
+            Some("gbif:taxon/934")
+        );
+        let o = from_uri("https://www.gbif.org/fr/taxon/QMKY").unwrap();
+        assert_eq!(page(&o), "https://www.gbif.org/taxon/QMKY");
+        assert_eq!(
+            request(&o).unwrap().url.as_str(),
+            "https://api.gbif.org/v2/taxon/7ddf754f-d193-4cc9-b351-99906754a03b/QMKY"
+        );
+        let o = from_uri("https://www.gbif.org/es/species/1341976/metrics").unwrap();
+        assert_eq!(page(&o), "https://www.gbif.org/species/1341976");
+        assert_eq!(
+            request(&o).unwrap().url.as_str(),
             "https://api.gbif.org/v1/species/1341976"
         );
         assert_eq!(
-            request(Object::Occurrence(5938027305))
+            request(&Object::Occurrence(5938027305))
                 .unwrap()
                 .url
                 .as_str(),
@@ -446,6 +549,14 @@ mod tests {
     #[test]
     fn invalid_links() {
         for uri in [
+            "https://www.gbif.org/taxon/qmky",
+            "https://www.gbif.org/taxon/search?q=apis",
+            "https://www.gbif.org/taxon/QMKY-1",
+            "https://www.gbif.org/taxon/ABCDEFGHJKL",
+            "https://www.gbif.org/taxon/QMKY/children",
+            "https://www.gbif.org/taxon",
+            // Another checklist's taxon.
+            "https://api.gbif.org/v2/taxon/d7dddbf4-2cf0-4f39-9b2a-bb099caae36c/QMKY",
             "https://www.gbif.org/species/0",
             "https://www.gbif.org/species/-1",
             "https://www.gbif.org/species/abc",
@@ -461,6 +572,53 @@ mod tests {
         ] {
             assert_eq!(from_uri(uri), None, "{uri}");
         }
+    }
+
+    #[test]
+    fn taxon() {
+        let card = parse_taxon(200, &read("taxon-QMKY.json"), "QMKY")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (
+                card.type_name,
+                card.id.as_str(),
+                card.url.as_str(),
+                card.name.as_deref()
+            ),
+            (
+                "Taxon",
+                "gbif:taxon/QMKY",
+                "https://www.gbif.org/taxon/QMKY",
+                Some("Cantharellus cibarius Fr.")
+            )
+        );
+        assert_eq!(card.details["canonical_name"], "Cantharellus cibarius");
+        assert_eq!(card.details["authorship"], "Fr.");
+        assert_eq!(card.details["rank"], "SPECIES");
+        assert_eq!(card.details["taxonomic_status"], "ACCEPTED");
+        assert_eq!(card.details["parent_key"], "7NRT6");
+        assert!(!card.details.contains_key("accepted_key"));
+        assert!(card.keys.is_empty(), "the numbered record is no key of it");
+        assert_eq!(
+            card.attribution.as_deref(),
+            Some("Catalogue of Life (CC BY 4.0), via GBIF.org")
+        );
+
+        let synonym = parse_taxon(200, &read("taxon-CFSCR-synonym.json"), "CFSCR")
+            .unwrap()
+            .unwrap();
+        assert_eq!(synonym.name.as_deref(), Some("Felis leo Linnaeus, 1758"));
+        assert_eq!(synonym.details["taxonomic_status"], "SYNONYM");
+        assert_eq!(synonym.details["accepted_key"], "4CGXP");
+
+        assert_eq!(
+            parse_taxon(404, &read("taxon-missing.json"), "ZZZZZZ").unwrap(),
+            None
+        );
+        assert!(parse_taxon(200, &read("taxon-QMKY.json"), "QMKX").is_err());
+        assert!(parse_taxon(429, b"", "QMKY").is_err());
+        assert!(parse_taxon(503, b"", "QMKY").is_err());
     }
 
     #[test]
@@ -631,11 +789,15 @@ mod tests {
     #[test]
     fn roots_and_aliases() {
         let g = Gbif;
-        for uri in ["gbif:species/1341976", "gbif:occurrence/5938027305"] {
+        for uri in [
+            "gbif:taxon/QMKY",
+            "gbif:species/1341976",
+            "gbif:occurrence/5938027305",
+        ] {
             assert!(g.reads(uri), "{uri}");
             assert_eq!(g.alias_root(uri), None, "{uri}");
             assert!(!g.invalid(uri), "{uri}");
-            assert_eq!(target(uri).map(identifier).as_deref(), Some(uri));
+            assert_eq!(target(uri).as_ref().map(identifier).as_deref(), Some(uri));
         }
         assert_eq!(
             g.alias_root("https://www.gbif.org/es/species/1341976/metrics")
@@ -648,6 +810,8 @@ mod tests {
             Some("gbif:occurrence/5938027305")
         );
         for uri in [
+            "gbif:taxon/qmky",
+            "gbif:taxon/",
             "gbif:species/01341976",
             "gbif:species/0",
             "gbif:species/abc",
@@ -667,6 +831,8 @@ mod tests {
     #[test]
     fn documents() {
         let cards = [
+            parse_taxon(200, &read("taxon-QMKY.json"), "QMKY"),
+            parse_taxon(200, &read("taxon-CFSCR-synonym.json"), "CFSCR"),
             parse_species(200, &read("species-1341976.json"), 1341976),
             parse_species(200, &read("species-10951632-synonym.json"), 10951632),
             parse_occurrence(200, &read("occurrence-5938027305.json"), 5938027305),

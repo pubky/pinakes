@@ -128,7 +128,7 @@ they record, and what a lookup costs.
 | --- | --- | --- |
 | [`clinicaltrials`](clinicaltrials.md) | ClinicalTrials.gov clinical studies by NCT number | None |
 | [`figshare`](figshare.md) | Figshare articles (datasets, figures, papers) by article ID | None |
-| [`gbif`](gbif.md) | GBIF species and occurrence records by key | None |
+| [`gbif`](gbif.md) | GBIF taxon, species and occurrence records by key | None |
 | [`inaturalist`](inaturalist.md) | iNaturalist observations and taxa by ID | None |
 | [`pdb`](pdb.md) | Protein Data Bank structures by PDB ID | None |
 | [`pubchem`](pubchem.md) | PubChem compounds by compound ID | None |

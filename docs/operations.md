@@ -1511,9 +1511,9 @@ is used; its silence never confirms absence.
   answering 200, a date that failed to parse). The row keeps its card, records `last_error=drift` and is
   read again an hour later.
 - The exception is a reading that decides the page is no event and says so on the card
-  (`event.not_event`): `lists_events`, a page listing several events, or `creative_work`, a Wikidata item
-  that is a work. It replaces the stored event, dates and all. A later reading that finds an event stores
-  it ([Lists](api.md#lists)).
+  (`event.not_event`): `lists_events`, a page listing several events, or `creative_work` or `taxon`, a
+  Wikidata item that is one. It replaces the stored event, dates and all. A later reading that finds an
+  event stores it ([Lists](api.md#lists)).
 - HTTP 451 and cursor 401, 403 and 404 follow two-observation disappearance, and so do direct Wikidata 404
   and 410. A missing entity never removes a live Wikipedia article.
 
