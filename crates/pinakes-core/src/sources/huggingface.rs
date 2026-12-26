@@ -17,7 +17,10 @@
 //! organisation's profile page; the link alone can't tell which, so the source does not read
 //! these links (they get ordinary web cards).
 use super::{
-    kit::{fetch, host_and_segments, int, json, plain, text, texts, time, Card, Key, Request},
+    kit::{
+        fetch, host_and_segments, int, json, plain, text, texts, time, web_address, Card, Key,
+        Request,
+    },
     Context, Example, Source,
 };
 use crate::model::ResourceMeta;
@@ -328,7 +331,7 @@ pub fn parse(status: u16, raw: &[u8], repo: &Repo) -> Result<Option<Card>> {
     card.detail("license", licence(&v, &tags));
     card.detail("gated", v["gated"].clone());
     card.detail("sdk", text(&v["sdk"]));
-    card.detail("app_url", text(&v["host"]));
+    card.detail("app_url", web_address(&v["host"]));
     card.detail(
         "last_modified",
         time(&v["lastModified"]).map(|t| t.to_rfc3339()),

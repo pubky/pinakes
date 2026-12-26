@@ -3,6 +3,7 @@
 //! one to another service (an archive, an oEmbed provider, a hub); a link someone posted is still
 //! read from its own site. The provider patterns are those `scripts/verify-no-capability-urls`
 //! keeps out of the repository; `tests/fixtures/capability_urls.json` holds the probes both check.
+use std::cell::Cell;
 use url::Url;
 
 /// Query keys that carry a credential, compared after percent-decoding as [`credential_key`]
@@ -23,6 +24,8 @@ pub const CREDENTIAL_KEYS: &[&str] = &[
     "password",
     "authorization",
     "jwt",
+    "authorization_code",
+    "oauth_code",
     "connect.sid",
     "x-amz-signature",
     "x-amz-credential",
@@ -108,6 +111,20 @@ pub fn credential_pair(key: &str, value: &str) -> bool {
                 || (chars.len() >= 16 && inner_capital)))
 }
 
+/// [`credential_pair`] over the pairs of one query or one fragment, asked for each in turn: also
+/// true from the pair on that completes an OAuth sign-in's answer, a `code` and a `state` that
+/// both have a value. A `code` alone is a country's, a product's or a voucher's.
+fn credential_pairs() -> impl Fn(&str, &str) -> bool {
+    let (code, state) = (Cell::new(false), Cell::new(false));
+    move |key, value| {
+        if !value.is_empty() {
+            code.set(code.get() || folded(key).eq(*b"code"));
+            state.set(state.get() || folded(key).eq(*b"state"));
+        }
+        credential_pair(key, value) || (code.get() && state.get())
+    }
+}
+
 /// A key's ASCII letters and digits, lowercased: what [`credential_key`] compares.
 fn fold(key: &str) -> String {
     folded(key).map(char::from).collect()
@@ -127,16 +144,17 @@ pub fn is_capability(uri: &str) -> bool {
 
 /// Whether `url` carries a credential: a password in its user info, or in a web or calendar link
 /// any user info (a name alone may be a token, as in `https://TOKEN@host/`), a calendar provider's secret
-/// share path, or a credential key ([`credential_key`]) in its query (its parameters separated
+/// share path, or a credential key ([`credential_key`]) or an OAuth answer (`code` with `state`)
+/// in its query (its parameters separated
 /// by `&` or `;`, as in `?x=1;token=…`), or with a value in its form-encoded
 /// fragment or in any part of it after a `?`, `#` or `;` (an OAuth callback's `#access_token=…`,
 /// a hash router's `#/reset?token=…` or `#/reset;token=…`, an OAuth answer after a route,
 /// `#/cb#access_token=…`; a key may start with an old hash router's `/` or `!/`, as in
 /// `#/access_token=…`; a plain anchor such as `#key` is a place in the page).
 ///
-/// A `webcal:` or `webcals:` link is read as it is fetched, an https URL
-/// ([`webcal_as_https`]): its host decoded and mapped as an https URL's (`%2E`, an ideographic full
-/// stop, IDNA), so no spelling of a provider's host passes as another host.
+/// A `webcal:` or `webcals:` link, also one written without its `//`, is read as it is fetched, an
+/// https URL (`webcal_web_url`): its host decoded and mapped as an https URL's (`%2E`, an
+/// ideographic full stop, IDNA), so no spelling of a provider's host passes as another host.
 pub fn is_capability_url(url: &Url) -> bool {
     if url.password().is_some() {
         return true;
@@ -147,7 +165,7 @@ pub fn is_capability_url(url: &Url) -> bool {
     if !url.username().is_empty() {
         return true;
     }
-    if let Some(fetched) = webcal_as_https(url.as_str()).and_then(|u| Url::parse(&u).ok()) {
+    if let Some(fetched) = webcal_web_url(url) {
         return is_capability_url(&fetched);
     }
     // Decoded, with its full stops as dots: an opaque host (a `webcal:` link that is no URL
@@ -163,14 +181,25 @@ pub fn is_capability_url(url: &Url) -> bool {
         .to_ascii_lowercase();
     secret_share(&host, &path)
         || url.query().is_some_and(|query| {
+            let credential = credential_pairs();
             query.split(';').any(|form| {
                 url::form_urlencoded::parse(form.as_bytes())
-                    .any(|(key, value)| credential_pair(&key, &value))
+                    .any(|(key, value)| credential(&key, &value))
             })
         })
         || url
             .fragment()
-            .is_some_and(|fragment| fragment_credential(fragment, &credential_pair))
+            .is_some_and(|fragment| fragment_credential(fragment, &credential_pairs()))
+}
+
+/// The https URL a `webcal:` or `webcals:` link names, its `//` written or not
+/// (`webcal:cal.example/feed.ics`); `None` for any other link, or when it names no host.
+fn webcal_web_url(url: &Url) -> Option<Url> {
+    if !matches!(url.scheme(), "webcal" | "webcals") {
+        return None;
+    }
+    let rest = &url.as_str()[url.scheme().len() + 1..];
+    Url::parse(&format!("https://{}", rest.trim_start_matches('/'))).ok()
 }
 
 /// The https URL a `webcal://` or `webcals://` link is fetched as, the scheme replaced and the
@@ -231,7 +260,7 @@ pub fn strip<T: serde::de::DeserializeOwned>(value: &mut serde_json::Value, own:
                 && url.password().is_none()
                 && !url
                     .fragment()
-                    .is_some_and(|fragment| fragment_credential(fragment, &credential_pair))
+                    .is_some_and(|fragment| fragment_credential(fragment, &credential_pairs()))
         })
     };
     let foreign = |s: &str| {
@@ -305,7 +334,7 @@ pub fn strip_document(doc: &mut crate::model::ResourceMeta, own: &str) -> anyhow
 }
 
 /// Whether `s`, a string as a document or a row stores it, is a link that carries a credential:
-/// read as written, a scheme-relative one (`//host/p`) on `https:`, and a `webcal:` one written
+/// read as written, a scheme-relative one (`//host/p`) on `https:`, a `webcal:` one with or
 /// without its `//`. What a URL parser drops (control characters and spaces around it, a tab or
 /// newline anywhere, in the scheme too) is dropped first.
 pub fn names_credential(s: &str) -> bool {
@@ -317,16 +346,11 @@ pub fn names_credential(s: &str) -> bool {
     let s = s.as_str();
     let url = match s.strip_prefix("//") {
         Some(rest) => Url::parse(&format!("https://{rest}")),
-        None => Url::parse(s).and_then(|url| match url.scheme() {
-            "webcal" | "webcals" if !url.has_host() => Url::parse(&format!(
-                "{}://{}",
-                url.scheme(),
-                &s[url.scheme().len() + 1..]
-            )),
-            _ => Ok(url),
-        }),
+        None => Url::parse(s),
     };
-    url.is_ok_and(|url| url.has_host() && is_capability_url(&url))
+    url.is_ok_and(|url| {
+        (url.has_host() || matches!(url.scheme(), "webcal" | "webcals")) && is_capability_url(&url)
+    })
 }
 
 /// The most link starts [`contains_credential`] reads in one string; a string with more is taken
@@ -706,6 +730,70 @@ mod tests {
         }
         let mut value = serde_json::json!({"url": own, "website": "//cdn.example/x?size=2"});
         assert!(!strip::<serde_json::Value>(&mut value, own));
+    }
+    /// A `webcal:` or `webcals:` link without its `//` is read as the one with it: its user info,
+    /// its query and a provider's secret share path count, and a public feed is none.
+    #[test]
+    fn a_calendar_link_without_slashes_is_read_as_one_with_them() {
+        let probes: serde_json::Value =
+            serde_json::from_str(include_str!("../tests/fixtures/capability_urls.json")).unwrap();
+        let mut read = 0;
+        for (list, credential) in [("providers", true), ("public", false)] {
+            for probe in probes[list].as_array().unwrap() {
+                let Some((_, rest)) = probe.as_str().unwrap().split_once("://") else {
+                    continue;
+                };
+                for link in [format!("webcal:{rest}"), format!("webcals:{rest}")] {
+                    let shown = link.replace("SECRET", "…");
+                    assert_eq!(is_capability(&link), credential, "{shown}");
+                    assert_eq!(names_credential(&link), credential, "{shown}");
+                    read += 1;
+                }
+            }
+        }
+        assert!(read > 40, "{read}");
+        for flagged in [
+            "webcal:user:pass@cal.example/feed.ics",
+            "webcals:TOKEN@cal.example/feed.ics",
+            "webcal:/cal.example/feed.ics?token=x",
+            "webcal:cal.example/feed.ics?token=x",
+        ] {
+            assert!(is_capability(flagged), "{flagged}");
+        }
+        for plain in [
+            "webcal:cal.example/feed.ics",
+            "webcals:cal.example/feed.ics?lang=en",
+            "webcal:",
+        ] {
+            assert!(!is_capability(plain), "{plain}");
+        }
+    }
+    /// An OAuth sign-in's one-time code counts under its own names, and as `code` beside a `state`
+    /// in the same query or fragment; `code` or `state` alone, or one of them empty, does not.
+    #[test]
+    fn an_oauth_answer_s_code_is_a_credential() {
+        for flagged in [
+            "https://app.example/cb?authorization_code=x",
+            "https://app.example/cb?oauth_code=x",
+            "https://app.example/cb?code=x&state=y",
+            "https://app.example/cb?State=y&scope=read&Code=x",
+            "https://app.example/cb?code=x;state=y",
+            "https://app.example/cb#code=x&state=y",
+            "https://app.example/#/cb?state=y&code=x",
+        ] {
+            assert!(is_capability(flagged), "{flagged}");
+            assert!(names_credential(flagged), "{flagged}");
+        }
+        for plain in [
+            "https://shop.example/sale?code=SPRING",
+            "https://example.org/map?state=NY",
+            "https://example.org/map?code=&state=NY",
+            "https://example.org/map?country_code=US&state=NY",
+            "https://example.org/map?zip_code=10001&state=NY",
+            "https://example.org/map?state=NY#code=x",
+        ] {
+            assert!(!is_capability(plain), "{plain}");
+        }
     }
     /// A tab or newline a URL parser drops (inside the scheme, too) does not hide a link.
     #[test]

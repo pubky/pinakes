@@ -55,6 +55,33 @@ struct State {
     /// so an expired or evicted packet still bars an older one.
     newest: HashMap<String, Timestamp>,
 }
+impl State {
+    /// Cache `packet` (or that there is none) for `ttl` seconds, in the place of the entry that
+    /// ends soonest when the cache is full.
+    fn store(&mut self, z32: String, packet: Option<SignedPacket>, ttl: u32) {
+        let cache = &mut self.cache;
+        if cache.len() >= CACHE_ENTRIES && !cache.contains_key(&z32) {
+            let now = Instant::now();
+            cache.retain(|_, c| c.expires > now);
+            if cache.len() >= CACHE_ENTRIES {
+                if let Some(soonest) = cache
+                    .iter()
+                    .min_by_key(|(_, c)| c.expires)
+                    .map(|(k, _)| k.clone())
+                {
+                    cache.remove(&soonest);
+                }
+            }
+        }
+        cache.insert(
+            z32,
+            Cached {
+                expires: Instant::now() + Duration::from_secs(u64::from(ttl)),
+                packet,
+            },
+        );
+    }
+}
 pub struct Relays {
     relays: Vec<Url>,
     /// How long one relay has to answer (`limits.pkarr_relay_timeout_ms`), so that a relay that
@@ -234,7 +261,7 @@ impl Relays {
             && unreached.is_empty()
             && wait.is_none()
         {
-            self.store(z32, None, MIN_TTL);
+            self.state.lock().unwrap().store(z32, None, MIN_TTL);
             return Ok(None);
         }
         if failures.is_empty() && !missing && !outages.is_empty() {
@@ -276,11 +303,12 @@ impl Relays {
     }
 
     /// Cache a verified packet for its TTL unless it is older than the newest seen for its key;
-    /// then the newer packet, if the cache still holds it, stays in use.
+    /// then the newer packet, if the cache still holds it, stays in use. The check and both writes
+    /// are under one lock, so of two lookups of a key at once the newer packet stays.
     fn keep(&self, z32: String, packet: SignedPacket) -> Option<SignedPacket> {
-        let newest = self.state.lock().unwrap().newest.get(&z32).copied();
+        let mut state = self.state.lock().unwrap();
+        let newest = state.newest.get(&z32).copied();
         if newest.is_some_and(|t| packet.timestamp() < t) {
-            let mut state = self.state.lock().unwrap();
             let cached = state.cache.get_mut(&z32)?;
             let held = cached
                 .packet
@@ -289,50 +317,21 @@ impl Relays {
             cached.expires = Instant::now() + Duration::from_secs(u64::from(MIN_TTL));
             return Some(held);
         }
-        {
-            let mut state = self.state.lock().unwrap();
-            if !state.newest.contains_key(&z32) && state.newest.len() >= CACHE_ENTRIES {
-                // Forget the oldest timestamps of keys no longer cached first.
-                let victim = state
-                    .newest
-                    .iter()
-                    .min_by_key(|(k, t)| (state.cache.contains_key(*k), **t))
-                    .map(|(k, _)| k.clone());
-                if let Some(victim) = victim {
-                    state.newest.remove(&victim);
-                }
+        if newest.is_none() && state.newest.len() >= CACHE_ENTRIES {
+            // Forget the oldest timestamps of keys no longer cached first.
+            let victim = state
+                .newest
+                .iter()
+                .min_by_key(|(k, t)| (state.cache.contains_key(*k), **t))
+                .map(|(k, _)| k.clone());
+            if let Some(victim) = victim {
+                state.newest.remove(&victim);
             }
-            state.newest.insert(z32.clone(), packet.timestamp());
         }
-        self.store(z32, Some(packet.clone()), packet.ttl(MIN_TTL, MAX_TTL));
+        state.newest.insert(z32.clone(), packet.timestamp());
+        state.store(z32, Some(packet.clone()), packet.ttl(MIN_TTL, MAX_TTL));
         Some(packet)
     }
-
-    fn store(&self, z32: String, packet: Option<SignedPacket>, ttl: u32) {
-        let mut state = self.state.lock().unwrap();
-        let cache = &mut state.cache;
-        if cache.len() >= CACHE_ENTRIES && !cache.contains_key(&z32) {
-            let now = Instant::now();
-            cache.retain(|_, c| c.expires > now);
-            if cache.len() >= CACHE_ENTRIES {
-                if let Some(soonest) = cache
-                    .iter()
-                    .min_by_key(|(_, c)| c.expires)
-                    .map(|(k, _)| k.clone())
-                {
-                    cache.remove(&soonest);
-                }
-            }
-        }
-        cache.insert(
-            z32,
-            Cached {
-                expires: Instant::now() + Duration::from_secs(u64::from(ttl)),
-                packet,
-            },
-        );
-    }
-
     /// Test hook: every cached packet expires now (`purge`: is forgotten), the newest timestamps
     /// stay.
     #[cfg(test)]
@@ -413,4 +412,68 @@ fn targets(packet: &SignedPacket, name: &str) -> Vec<Target> {
             })
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::resolver::egress::{Dns, Fetched, Transport};
+    use pkarr::{dns::rdata::TXT, Keypair};
+    use std::{net::SocketAddr, sync::Arc};
+
+    /// A network nothing here asks.
+    struct NoNetwork;
+    #[async_trait::async_trait]
+    impl Dns for NoNetwork {
+        async fn lookup(&self, _: &str, _: u16) -> Result<Vec<SocketAddr>> {
+            unreachable!()
+        }
+    }
+    #[async_trait::async_trait]
+    impl Transport for NoNetwork {
+        async fn get(&self, _: &Url, _: &[SocketAddr]) -> Result<Fetched> {
+            unreachable!()
+        }
+    }
+
+    /// Two lookups of one key at once, one of which got only an older packet: whichever ends
+    /// last, the newer packet and its timestamp are what is kept.
+    #[test]
+    fn of_two_lookups_at_once_the_newer_packet_stays() {
+        let owner = Keypair::random();
+        let signed = |text: &str| {
+            SignedPacket::builder()
+                .txt(
+                    "_x".try_into().unwrap(),
+                    TXT::new().with_string(text).unwrap(),
+                    3600,
+                )
+                .sign(&owner)
+                .unwrap()
+        };
+        let old = signed("old");
+        let new = signed("new");
+        assert!(old.timestamp() < new.timestamp());
+        let z32 = owner.public_key().to_z32();
+        let network = Arc::new(NoNetwork);
+        let egress = Egress::with_backends(Default::default(), network.clone(), network);
+        let relays = Relays::new(&[], Duration::ZERO, egress).unwrap();
+        for round in 0..5000 {
+            *relays.state.lock().unwrap() = State::default();
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                for packet in [&old, &new] {
+                    let (relays, start, z32) = (&relays, &start, &z32);
+                    scope.spawn(move || {
+                        start.wait();
+                        relays.keep(z32.clone(), packet.clone());
+                    });
+                }
+            });
+            let state = relays.state.lock().unwrap();
+            assert_eq!(state.newest[&z32], new.timestamp(), "round {round}");
+            let kept = state.cache[&z32].packet.as_ref().unwrap();
+            assert_eq!(kept.timestamp(), new.timestamp(), "round {round}");
+        }
+    }
 }

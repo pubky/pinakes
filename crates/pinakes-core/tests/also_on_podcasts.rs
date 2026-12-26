@@ -245,7 +245,7 @@ async fn an_episode_page_that_names_its_feed() {
 /// `copy_guid` (which Podcast Index says it owns when `owns`).
 fn copy_site(copy_guid: &str, owns: bool) -> Arc<Recorded> {
     let feed = format!(
-        r#"<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Copy</title><podcast:guid>{copy_guid}</podcast:guid><item><title>Conti</title><link>https://copy.example/ep/</link><guid>prx_7057_141e0c43-f935-41de-be94-708448052c4d</guid><enclosure url="https://copy.example/a.mp3" type="audio/mpeg" length="1"/></item></channel></rss>"#
+        r#"<?xml version="1.0"?><rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0"><channel><title>Copy</title><podcast:guid>{copy_guid}</podcast:guid><item><title>Conti</title><link>https://copy.example/ep/</link><guid>prx_7057_141e0c43-f935-41de-be94-708448052c4d</guid><enclosure url="https://cdn.example.org/a.mp3" type="audio/mpeg" length="1"/></item></channel></rss>"#
     );
     let index = format!(
         r#"{{"status":"true","feed":{{"id":888888,"podcastGuid":"{copy_guid}","url":"https://copy.example/feed.xml","originalUrl":"https://copy.example/feed.xml","itunesId":1296350485}}}}"#
@@ -305,7 +305,7 @@ async fn a_copy_that_claims_a_shows_apple_id_joins_nothing_of_it() {
     assert_eq!(
         heard(&found),
         [
-            ("stream_url", "https://copy.example/a.mp3"),
+            ("stream_url", "https://cdn.example.org/a.mp3"),
             ("stream_type", "audio/mpeg")
         ]
     );

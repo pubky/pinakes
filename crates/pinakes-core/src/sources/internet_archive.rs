@@ -214,7 +214,10 @@ pub fn parse(status: u16, raw: &[u8], id: &str) -> Result<Option<Card>> {
     card.detail("collections", values(&m["collection"]));
     card.detail("subjects", values(&m["subject"]));
     card.detail("mediatype", mediatype);
-    card.detail("license_url", license);
+    card.detail(
+        "license_url",
+        license.filter(|u| super::web_url(u).is_some()),
+    );
     card.detail("rights", rights);
     card.detail("public_date", text(&m["publicdate"]));
     card.detail("ark", single(&m["identifier-ark"]));

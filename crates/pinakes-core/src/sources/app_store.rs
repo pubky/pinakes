@@ -12,7 +12,7 @@
 //! storefront sells is missing. The app's `bundleId` is Apple's alone: it is a fact, never the
 //! Android package.
 use super::{
-    kit::{fetch, float, int, json, text, time, web_url, Card, Request},
+    kit::{fetch, float, int, json, text, time, web_address, web_url, Card, Request},
     Example, Source,
 };
 use crate::model::ResourceMeta;
@@ -150,16 +150,13 @@ pub fn parse(status: u16, raw: &[u8], id: &str) -> Result<Option<Card>> {
     let mut card = Card::new(type_name, page(id), page(id));
     card.name = text(&app["trackName"]);
     card.description = text(&app["description"]);
-    card.image = text(&app["artworkUrl512"]).or_else(|| text(&app["artworkUrl100"]));
+    card.image = web_address(&app["artworkUrl512"]).or_else(|| web_address(&app["artworkUrl100"]));
     card.detail(
         "developer",
         text(&app["sellerName"]).or_else(|| text(&app["artistName"])),
     );
     card.detail("category", text(&app["primaryGenreName"]));
-    card.detail(
-        "website",
-        text(&app["sellerUrl"]).filter(|u| web_url(u).is_some()),
-    );
+    card.detail("website", web_address(&app["sellerUrl"]));
     card.detail("bundle_id", text(&app["bundleId"]));
     card.detail("version", text(&app["version"]));
     card.detail("price", text(&app["formattedPrice"]));
@@ -594,5 +591,23 @@ mod tests {
         assert!(parse(200, b"<html>", "874139669").is_err());
         assert!(parse(200, b"{}", "874139669").is_err());
         assert!(parse(500, b"", "874139669").is_err());
+    }
+
+    /// The icon and the developer's website are web addresses: any other value is left out.
+    #[test]
+    fn the_icon_and_the_website_are_web_addresses() {
+        let mut v: serde_json::Value =
+            serde_json::from_slice(&read("lookup-874139669.json")).unwrap();
+        let app = &mut v["results"][0];
+        app["artworkUrl512"] = "data:image/png;base64,iVBORw0KGgo=".into();
+        app["artworkUrl100"] = "https://images.example.org/icon.png".into();
+        app["sellerUrl"] = "javascript:void(0)".into();
+        let raw = serde_json::to_vec(&v).unwrap();
+        let card = parse(200, &raw, "874139669").unwrap().unwrap();
+        assert_eq!(
+            card.image.as_deref(),
+            Some("https://images.example.org/icon.png")
+        );
+        assert_eq!(card.details.get("website"), None);
     }
 }

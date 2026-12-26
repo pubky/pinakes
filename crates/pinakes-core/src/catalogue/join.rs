@@ -747,7 +747,7 @@ async fn join_in(
         } else {
             None
         };
-        let released = row.catalogue_card.is_some() && release(pool, id, when).await?;
+        let released = row.catalogue_card.is_some() && release(pool, id, when, None).await?;
         set_keys(pool, id, &row.keys, &found.related).await?;
         return Ok(if released {
             Outcome::Released
@@ -790,7 +790,7 @@ async fn build(
         // A card that makes no valid card: the link is fetched (a row built from an earlier
         // version of it goes back to the queue).
         crate::telemetry::catalogue_join(&card.catalogue, "invalid");
-        release(pool, id, None).await?;
+        release(pool, id, None, None).await?;
         set_keys(pool, id, &[], &[]).await.ok();
         return Ok(Outcome::Invalid);
     };
@@ -896,37 +896,47 @@ async fn build(
 }
 /// Give a catalogue-backed resource back to the fetch queue: due now, or with `within` (seconds)
 /// at a time within that span its ID picks (the start's sweep's spread over a day), its
-/// catalogue's labels and mark taken off its card, which stays until the fetch replaces it.
-/// Whether it was backed.
-async fn release(pool: &PgPool, id: &str, within: Option<i64>) -> Result<bool> {
+/// catalogue's labels and mark taken off its card with a change line, as a rewrite does; the card
+/// stays until the fetch replaces it. All of it in one transaction, so the mark goes with the
+/// backing or neither does, and no other join builds the row in between. With `off` (the start's
+/// sweep) only when its card is one of those catalogues', and its catalogue keys go too. Whether
+/// it was given back.
+async fn release(
+    pool: &PgPool,
+    id: &str,
+    within: Option<i64>,
+    off: Option<&[String]>,
+) -> Result<bool> {
     let mut tx = pool.begin().await?;
+    crate::store::lock_writers(&mut tx, crate::store::WriteOrder::Shared).await?;
     let catalogue: Option<Option<String>> = sqlx::query_scalar(
-        "WITH old AS (SELECT id,doc#>>'{catalogue,catalogue}' AS catalogue FROM resource WHERE id=$1 AND catalogue_card IS NOT NULL FOR NO KEY UPDATE),
+        "WITH old AS (SELECT o.id,o.doc#>>'{catalogue,catalogue}' AS catalogue FROM resource o WHERE o.id=$1 AND o.catalogue_card IS NOT NULL
+            AND ($3::text[] IS NULL OR EXISTS(SELECT 1 FROM catalogue_card c WHERE c.id=o.catalogue_card AND c.catalogue=ANY($3))) FOR NO KEY UPDATE OF o),
          due AS (SELECT CASE WHEN $2::bigint IS NULL THEN now() ELSE now()+(('x'||substr($1,1,8))::bit(32)::bigint%$2::bigint)*interval '1 second' END AS at)
          UPDATE resource r SET catalogue_card=NULL,final=false,dead_letter=false,attempts=0,timeout_streak=0,refresh_at=due.at,next_attempt_at=due.at,priority_at=NULL,generation=r.generation+1
          FROM old,due WHERE r.id=old.id RETURNING old.catalogue",
     )
     .bind(id)
     .bind(within)
+    .bind(off)
     .fetch_optional(&mut *tx)
     .await?;
+    if catalogue.is_none() && off.is_some() {
+        return Ok(false);
+    }
     sqlx::query("DELETE FROM catalogue_extras WHERE resource_id=$1")
         .bind(id)
         .execute(&mut *tx)
         .await?;
-    tx.commit().await?;
     let Some(catalogue) = catalogue else {
+        tx.commit().await?;
         return Ok(false);
     };
-    unmark(pool, id).await?;
-    crate::telemetry::catalogue_join(catalogue.as_deref().unwrap_or("none"), "released");
-    Ok(true)
-}
-/// Take a released row's catalogue mark and labels off its stored card, with a change line, as a
-/// rewrite does; the card stays until the fetch replaces it.
-async fn unmark(pool: &PgPool, id: &str) -> Result<()> {
-    crate::changes::rewrite(
-        pool,
+    if off.is_some() {
+        write_keys(&mut tx, id, &[]).await?;
+    }
+    crate::changes::rewrite_within(
+        &mut tx,
         id,
         || async { anyhow::Ok(()) },
         |doc, ()| {
@@ -937,7 +947,9 @@ async fn unmark(pool: &PgPool, id: &str) -> Result<()> {
         },
     )
     .await?;
-    Ok(())
+    tx.commit().await?;
+    crate::telemetry::catalogue_join(catalogue.as_deref().unwrap_or("none"), "released");
+    Ok(true)
 }
 /// Replace `id`'s catalogue keys `stored` with `keys`; nothing is written when they are the same.
 async fn set_keys(pool: &PgPool, id: &str, stored: &[String], keys: &[String]) -> Result<()> {
@@ -1102,7 +1114,7 @@ pub async fn drain(pool: &PgPool, cfg: &QueueConfig, limit: i64) -> Result<usize
     }
     Ok(due.len())
 }
-/// The rows the start's sweep writes per transaction.
+/// The rows the start's sweep reads per page.
 const SWEEP_ROWS: i64 = 1000;
 /// A page of the start's sweep: the catalogue keys of `[$1, $2)` (in byte order) after
 /// `($3, $4)`, by key and resource, at most `$5`. `resource_key_catalogue_idx` holds that order,
@@ -1166,10 +1178,6 @@ pub async fn sweep(pool: &PgPool, catalogues: &[&str], osm: bool) -> Result<u64>
     // rows of the catalogues still on it passed.
     let mut after: (i64, String) = (i64::MIN, String::new());
     loop {
-        let mut tx = pool.begin().await?;
-        // The page is picked in the index's order, then its rows are locked in ID order, the
-        // order every multi-row lock of resources takes (`also_on::prune`, the triggers' marks),
-        // so the sweep never waits for one of them while holding a row it waits for.
         let page: Vec<(String, i64)> = sqlx::query_as(
             "SELECT r.id,r.catalogue_card FROM resource r JOIN catalogue_card c ON c.id=r.catalogue_card \
              WHERE r.catalogue_card IS NOT NULL AND (r.catalogue_card,r.id)>($3,$4) AND c.catalogue=ANY($1) ORDER BY r.catalogue_card,r.id LIMIT $2",
@@ -1178,43 +1186,16 @@ pub async fn sweep(pool: &PgPool, catalogues: &[&str], osm: bool) -> Result<u64>
         .bind(SWEEP_ROWS)
         .bind(after.0)
         .bind(&after.1)
-        .fetch_all(&mut *tx)
+        .fetch_all(pool)
         .await?;
-        let picked: Vec<&str> = page.iter().map(|(id, _)| id.as_str()).collect();
-        sqlx::query("SELECT 1 FROM resource WHERE id=ANY($1) ORDER BY id FOR NO KEY UPDATE")
-            .bind(&picked)
-            .execute(&mut *tx)
-            .await?;
-        // Under the locks, those still backed by a card of a catalogue that is off.
-        let ids: Vec<(String, Option<String>)> = sqlx::query_as(&format!(
-            "UPDATE resource r SET catalogue_card=NULL,final=false,dead_letter=false,attempts=0,timeout_streak=0,priority_at=NULL,generation=r.generation+1,
-               refresh_at={SPREAD},next_attempt_at={SPREAD}
-             FROM catalogue_card c WHERE r.id=ANY($2) AND c.id=r.catalogue_card AND c.catalogue=ANY($1) RETURNING r.id,r.doc#>>'{{catalogue,catalogue}}'",
-        ))
-        .bind(&off)
-        .bind(&picked)
-        .fetch_all(&mut *tx)
-        .await?;
+        // A row a transaction, so the sweep never waits for one while holding another. One that
+        // fails ends the sweep with its row still backed: the next start's finds it again.
+        for (id, _) in &page {
+            released += u64::from(release(pool, id, Some(DAY), Some(&off)).await?);
+        }
         if let Some((id, card)) = page.last() {
             after = (*card, id.clone());
         }
-        let gone: Vec<&String> = ids.iter().map(|(id, _)| id).collect();
-        sqlx::query("DELETE FROM catalogue_extras WHERE resource_id=ANY($1)")
-            .bind(&gone)
-            .execute(&mut *tx)
-            .await?;
-        sqlx::query("DELETE FROM resource_key WHERE resource_id=ANY($1) AND source='catalogue'")
-            .bind(&gone)
-            .execute(&mut *tx)
-            .await?;
-        let gone: Vec<&str> = gone.iter().map(|g| g.as_str()).collect();
-        also_on_again(&mut tx, &gone).await?;
-        tx.commit().await?;
-        for (id, catalogue) in &ids {
-            unmark(pool, id).await?;
-            crate::telemetry::catalogue_join(catalogue.as_deref().unwrap_or("none"), "released");
-        }
-        released += ids.len() as u64;
         if (page.len() as i64) < SWEEP_ROWS {
             break;
         }

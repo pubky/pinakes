@@ -6,7 +6,8 @@
 //! in lower case; ids with a wrong check are rejected. The data is CC0.
 use super::{
     kit::{
-        decimal, fetch, float, host_and_segments, int, json, text, texts, Card, Key, Point, Request,
+        decimal, fetch, float, host_and_segments, int, json, text, texts, web_address, Card, Key,
+        Point, Request,
     },
     Example, Source,
 };
@@ -145,14 +146,14 @@ fn names(v: &Value, kind: &str) -> Vec<String> {
         .collect()
 }
 
-/// The values of the links of one type.
+/// The web addresses of the links of one type.
 fn links(v: &Value, kind: &str) -> Vec<String> {
     v["links"]
         .as_array()
         .into_iter()
         .flatten()
         .filter(|l| l["type"].as_str() == Some(kind))
-        .filter_map(|l| text(&l["value"]))
+        .filter_map(|l| web_address(&l["value"]))
         .collect()
 }
 
@@ -546,5 +547,23 @@ mod tests {
         // Nine bytes whose seventh byte is inside `é`.
         assert_eq!(ror_id("0abcdeé1"), None);
         assert!(!Ror.reads("https://ror.org/0abcdeé1"));
+    }
+
+    /// The website is the first of the record's website links that is a web address.
+    #[test]
+    fn the_website_is_a_web_address() {
+        let website = |links: Value| {
+            let mut v: Value = serde_json::from_slice(&read("org-042nb2s44.json")).unwrap();
+            v["links"] = links;
+            let raw = serde_json::to_vec(&v).unwrap();
+            let card = parse(200, &raw, "042nb2s44").unwrap().unwrap();
+            card.details.get("website").cloned()
+        };
+        let other = json!({"type": "website", "value": "javascript:void(0)"});
+        assert_eq!(website(json!([other])), None);
+        assert_eq!(
+            website(json!([other, {"type": "website", "value": "http://www.example.org/"}])),
+            Some(json!("http://www.example.org/"))
+        );
     }
 }

@@ -2424,10 +2424,16 @@ mod tests {
     }
 
     /// Work in a job besides parsing sees the job end: `job_over` is false outside a job and in a
-    /// live one, true once its caller is gone or its deadline passed, and a feed's prefix stops
-    /// there.
+    /// live one, true once its caller is gone or its deadline passed, and a feed's prefix and the
+    /// read of its title stop there.
     #[test]
-    fn a_feed_prefix_stops_when_its_job_is_over() {
+    fn a_feed_s_reads_stop_when_their_job_is_over() {
+        let titled = "<rss><channel><title>T</title></channel></rss>";
+        let title = || crate::resolver::web::feed("text/xml", titled);
+        let live = in_job(Job::new(PARSE_BUDGET, Arc::default()), title);
+        assert_eq!(live, Some((Some("T".into()), None)));
+        let gone = Job::new(PARSE_BUDGET, Arc::new(AtomicBool::new(true)));
+        assert_eq!(in_job(gone, title), None);
         let feed = "<rss><channel><item><title>1</title></item><item><title>2";
         assert!(!job_over());
         let live = in_job(Job::new(PARSE_BUDGET, Arc::default()), || {

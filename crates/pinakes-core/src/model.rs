@@ -125,7 +125,7 @@ impl Related {
 }
 impl Stream {
     /// The stream, when `url` is public, direct audio a client may play: `https` or `http` on a
-    /// named host (no IP address, `localhost` or single label), no credentials, no parameter that
+    /// named public host ([`public_host`]), no credentials, no parameter that
     /// signs it or makes it expire ([`signed`]), at most 2,048 bytes; `media_type` an `audio/` or
     /// `video/` type of at most 127 bytes (RFC 6838's limit for a subtype; the parameters are
     /// dropped); a length of at most a week (0 is unknown). Every source's stream is built here.
@@ -164,28 +164,22 @@ impl Stream {
     }
 }
 /// Whether `url` is an `http` or `https` link on a named public host, with no user info: a
-/// domain name with a dot, not `localhost` or a name under it. An IP address, `localhost` or a
-/// name with no dot is private to whoever reads the link (their own machine or network), so a
-/// stream or a card's image is never one. A public name that resolves to such an address
-/// (wildcard DNS) is not caught here: that needs the name resolved.
+/// public domain name (`embed::public_name`). An IP address, `localhost` or a name of a local
+/// network is private to whoever reads the link (their own machine or network), so a stream or a
+/// card's image is never one. Any other public name that resolves to such an address (wildcard
+/// DNS) is not caught here: that needs the name resolved.
 pub fn public_host(url: &url::Url) -> bool {
     matches!(url.scheme(), "https" | "http")
         && url.username().is_empty()
         && url.password().is_none()
-        && match url.host() {
-            Some(url::Host::Domain(host)) => {
-                let host = host.trim_end_matches('.');
-                host.contains('.') && host != "localhost" && !host.ends_with(".localhost")
-            }
-            _ => false,
-        }
+        && matches!(url.host(), Some(url::Host::Domain(host)) if crate::embed::public_name(host))
 }
-/// Whether `s` is a web link (`http` or `https`) that is not on a named public host
-/// ([`public_host`]): an image clients would load from someone's own machine or network. A link
-/// of another scheme (`pubky://`) is no web link here.
-pub fn private_web_link(s: &str) -> bool {
+/// Whether `s` is an image's address a card may name: a web link on a named public host
+/// ([`public_host`]) or a Pubky file (`pubky://…`). A path, other text and a link of any other
+/// scheme are none.
+pub fn public_image(s: &str) -> bool {
     url::Url::parse(s)
-        .is_ok_and(|url| matches!(url.scheme(), "http" | "https") && !public_host(&url))
+        .is_ok_and(|url| public_host(&url) || (url.scheme() == "pubky" && url.has_host()))
 }
 /// The images a service shows on each of its pages that has none of its own, by host and path: its
 /// "no cover" icon or its logo, which says nothing of the page's subject.
@@ -806,12 +800,10 @@ impl ResourceMeta {
         }
         // A site's name is short where it is set; here it only loses a NUL.
         truncate(&mut self.site, 512);
-        // Clients load an image from where it is named: a web link's host is a named public one.
+        // Clients load an image from where it is named: a named public host, or a Pubky file.
         if self.image.as_ref().is_some_and(|s| {
             // A link that is itself the image keeps it, also one that redirects to it.
-            s.len() > 2048
-                || private_web_link(s)
-                || (stand_in(s) && self.type_name != "ImageObject")
+            s.len() > 2048 || !public_image(s) || (stand_in(s) && self.type_name != "ImageObject")
         }) {
             self.image = None;
         }
@@ -1754,9 +1746,9 @@ mod tests {
         assert_eq!(type_path("BitcoinBlock"), ["Thing", "BitcoinBlock"]);
         assert_eq!(type_path("LightningChannel"), ["Thing", "LightningChannel"]);
     }
-    /// A card's image that is a web link is on a named public host, as a stream's link is: an
-    /// IP address, `localhost`, a name with no dot or a link with user info is private to
-    /// whoever reads the card, and goes.
+    /// A card's image and stream are on a named public host: an IP address, `localhost`, a name
+    /// of a local network or a link with user info is private to whoever reads the card, and
+    /// goes.
     #[test]
     fn a_card_image_is_on_a_named_public_host() {
         for private in [
@@ -1766,15 +1758,64 @@ mod tests {
             "http://localhost/a.jpg",
             "https://printer.localhost/a.jpg",
             "http://intranet/a.jpg",
-            "https://user@cdn.example/a.jpg",
+            "https://user@cdn.example.org/a.jpg",
+            "https://printer.local/a.jpg",
+            "https://nas.lan/a.jpg",
+            "http://files.internal/a.jpg",
+            "https://router.home.arpa/a.jpg",
+            "https://router.corp/a.jpg",
+            "https://PRINTER.local./a.jpg",
+            "http://127.0.0.1.nip.io/a.jpg",
+            "https://localtest.me/a.jpg",
         ] {
             let mut doc = ResourceMeta::new("https://example.org/p", "web", 100);
             doc.image = Some(private.into());
             assert_eq!(doc.bounded(&[]).unwrap().image, None, "{private}");
+            let stream = Stream::public(private, "audio/mpeg", None, false);
+            assert_eq!(stream, None, "{private}");
         }
-        // A named public host, and a link that is no web link (a Pubky file), stay.
+        // Public names, a storage host that is itself a public suffix and an
+        // internationalized one among them.
         for public in [
             "https://cdn.example.org/a.jpg",
+            "http://cdn.example.org:8080/a.jpg",
+            "https://s3.amazonaws.com/bucket/a.jpg",
+            "https://bucket.s3.amazonaws.com/a.jpg",
+            "https://example.github.io/a.jpg",
+            "https://\u{43f}\u{440}\u{438}\u{43c}\u{435}\u{440}.\u{440}\u{444}/a.jpg",
+            "https://xn--e1afmkfd.xn--p1ai/a.jpg",
+        ] {
+            let mut doc = ResourceMeta::new("https://example.org/p", "web", 100);
+            doc.image = Some(public.into());
+            assert_eq!(doc.bounded(&[]).unwrap().image.as_deref(), Some(public));
+            assert!(
+                Stream::public(public, "audio/mpeg", None, false).is_some(),
+                "{public}"
+            );
+        }
+    }
+    /// A card's image is a web link or a Pubky file: a link of another scheme, a path or other
+    /// text a service gives goes, on a card and on an episode's row alike.
+    #[test]
+    fn a_card_image_is_a_web_link_or_a_pubky_file() {
+        for other in [
+            "javascript:void(0)",
+            "data:image/png;base64,iVBORw0KGgo=",
+            "file:///srv/a.jpg",
+            "ftp://cdn.example.org/a.jpg",
+            "blob:https://cdn.example.org/1",
+            "//cdn.example.org/a.jpg",
+            "/a.jpg",
+            "a.jpg",
+            "pubky:a.png",
+        ] {
+            let mut doc = ResourceMeta::new("https://example.org/p", "web", 100);
+            doc.image = Some(other.into());
+            assert_eq!(doc.bounded(&[]).unwrap().image, None, "{other}");
+        }
+        for public in [
+            "https://cdn.example.org/a.jpg",
+            "http://cdn.example.org/a.jpg",
             "pubky://ybndrfg8ejkmcpqxot1uwisza345h769ybndrfg8ejkmcpqxot1uwi/pub/app/a.png",
         ] {
             let mut doc = ResourceMeta::new("https://example.org/p", "web", 100);

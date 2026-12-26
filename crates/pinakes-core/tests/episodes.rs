@@ -24,11 +24,11 @@ fn episode(n: u32, stream: bool) -> Episode {
         uri: format!("https://show.example/episode/{n}"),
         aliases: Vec::new(),
         name: Some(format!("Episode {n}")),
-        image: Some(format!("https://show.example/art/{n}.jpg")),
+        image: Some(format!("https://img.example.org/art/{n}.jpg")),
         published: chrono::DateTime::from_timestamp(1_760_000_000 + i64::from(n) * 86_400, 0),
         guid: format!("ep-{n}"),
         stream: stream.then(|| Stream {
-            url: format!("https://cdn.example/{n}.mp3"),
+            url: format!("https://cdn.example.org/{n}.mp3"),
             media_type: "audio/mpeg".into(),
             duration_s: Some(3_000 + n),
             preview: false,
@@ -60,8 +60,8 @@ async fn rows(pool: &PgPool, id: &str) -> i64 {
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_shows_episodes_store_no_credential(pool: PgPool) {
     let mut leaky = episode(2, true);
-    leaky.image = Some("https://img.example/2.png?token=SECRET".into());
-    leaky.stream.as_mut().unwrap().url = "https://cdn.example/2.mp3?key=SECRET".into();
+    leaky.image = Some("https://img.example.org/2.png?token=SECRET".into());
+    leaky.stream.as_mut().unwrap().url = "https://cdn.example.org/2.mp3?key=SECRET".into();
     let mut page = episode(1, true);
     page.uri = "https://feeds.example.org/ep-1?auth=SECRET".into();
     let id = show(
@@ -97,7 +97,7 @@ async fn a_shows_latest_episodes_are_listed_newest_first_and_name_the_ones_pinak
     assert_eq!(items[0]["name"], "Episode 3");
     assert_eq!(items[0]["uri"], "https://show.example/episode/3");
     assert_eq!(items[0]["guid"], "ep-3");
-    assert_eq!(items[0]["image"], "https://show.example/art/3.jpg");
+    assert_eq!(items[0]["image"], "https://img.example.org/art/3.jpg");
     assert!(
         items[0]["published"]
             .as_str()
@@ -108,7 +108,7 @@ async fn a_shows_latest_episodes_are_listed_newest_first_and_name_the_ones_pinak
     );
     assert_eq!(
         items[0]["stream"],
-        serde_json::json!({"url":"https://cdn.example/3.mp3","type":"audio/mpeg","duration_s":3003,"preview":false})
+        serde_json::json!({"url":"https://cdn.example.org/3.mp3","type":"audio/mpeg","duration_s":3003,"preview":false})
     );
     assert_eq!(
         items[1]["stream"],
@@ -240,8 +240,8 @@ fn feed(items: &str) -> String {
 #[sqlx::test(migrations = "../../migrations")]
 async fn the_route_shows_nothing_of_a_rejected_enclosure(pool: PgPool) {
     let body = feed(concat!(
-        r#"<item><title>Hidden</title><enclosure url="https://cdn.example/ep.mp3?token=SECRET" type="audio/mpeg"/></item>"#,
-        r#"<item><title>Open</title><guid>ep-2</guid><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg"/></item>"#,
+        r#"<item><title>Hidden</title><enclosure url="https://cdn.example.org/ep.mp3?token=SECRET" type="audio/mpeg"/></item>"#,
+        r#"<item><title>Open</title><guid>ep-2</guid><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#,
     ));
     let episodes = pinakes_core::episodes::from_feed(&fetched(body)).unwrap();
     assert_eq!(episodes.len(), 2);
@@ -279,7 +279,7 @@ async fn the_route_shows_nothing_of_a_rejected_enclosure(pool: PgPool) {
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_oversized_media_type_is_no_stream_and_the_show_saves(pool: PgPool) {
     let body = feed(&format!(
-        r#"<item><title>Long</title><guid>ep-1</guid><enclosure url="https://cdn.example/1.mp3" type="audio/{}"/></item><item><title>Short</title><guid>ep-2</guid><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg"/></item>"#,
+        r#"<item><title>Long</title><guid>ep-1</guid><enclosure url="https://cdn.example.org/1.mp3" type="audio/{}"/></item><item><title>Short</title><guid>ep-2</guid><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#,
         "x".repeat(5000)
     ));
     let episodes = pinakes_core::episodes::from_feed(&fetched(body)).unwrap();
@@ -299,10 +299,10 @@ async fn an_oversized_media_type_is_no_stream_and_the_show_saves(pool: PgPool) {
 /// JSON escapes to twice that) is stored as none; the episode is listed and the show saves.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_stream_too_long_for_the_table_is_none_and_the_show_saves(pool: PgPool) {
-    let long = format!("https://cdn.example/a?{}", "\\".repeat(2020));
+    let long = format!("https://cdn.example.org/a?{}", "\\".repeat(2020));
     assert_eq!(long.len(), 2042);
     let body = feed(&format!(
-        r#"<item><title>Long</title><guid>ep-1</guid><enclosure url="{long}" type="audio/mpeg"/></item><item><title>Short</title><guid>ep-2</guid><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg"/></item>"#
+        r#"<item><title>Long</title><guid>ep-1</guid><enclosure url="{long}" type="audio/mpeg"/></item><item><title>Short</title><guid>ep-2</guid><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#
     ));
     let episodes = pinakes_core::episodes::from_feed(&fetched(body)).unwrap();
     assert_eq!(episodes.len(), 2);
@@ -328,7 +328,7 @@ async fn a_stream_too_long_for_the_table_is_none_and_the_show_saves(pool: PgPool
     assert_eq!(page["items"][0]["stream"], Value::Null);
     assert_eq!(
         page["items"][1]["stream"]["url"],
-        "https://cdn.example/2.mp3"
+        "https://cdn.example.org/2.mp3"
     );
 }
 
@@ -560,17 +560,17 @@ async fn a_shows_card_carries_its_latest_episodes_with_audio(pool: PgPool) {
     assert_eq!(list[0]["published"], "2026-11-05T08:00:00Z");
     assert_eq!(
         list[0]["stream"],
-        serde_json::json!({"url":"https://cdn.example/5.mp4","type":"video/mp4","duration_s":720,"preview":false})
+        serde_json::json!({"url":"https://cdn.example.org/5.mp4","type":"video/mp4","duration_s":720,"preview":false})
     );
     assert_eq!(
         list[1]["stream"],
-        serde_json::json!({"url":"https://cdn.example/4.mp3","type":"audio/mpeg","duration_s":null,"preview":false}),
+        serde_json::json!({"url":"https://cdn.example.org/4.mp3","type":"audio/mpeg","duration_s":null,"preview":false}),
         "no itunes:duration: a null length"
     );
     assert_eq!(list[2]["stream"]["duration_s"], 3723);
     assert_eq!(
         list[3]["stream"],
-        serde_json::json!({"url":"https://cdn.example/2.m4a","type":"audio/x-m4a","duration_s":3557,"preview":false})
+        serde_json::json!({"url":"https://cdn.example.org/2.m4a","type":"audio/x-m4a","duration_s":3557,"preview":false})
     );
     assert!(list.iter().all(|e| e.get("id").is_none()), "{card}");
     // The route's entries with a stream, in its order.
@@ -681,7 +681,7 @@ async fn a_show_card_without_episodes_carries_its_groups(pool: PgPool) {
     let (status, read) = request(&app, &format!("/v1/groups/{group}")).await;
     assert_eq!(status, 200, "{read}");
     let text = read.to_string();
-    assert!(text.contains("https://cdn.example/5.mp4"), "{text}");
+    assert!(text.contains("https://cdn.example.org/5.mp4"), "{text}");
     // A member with a list of its own, none of it playable, lists its own on the route and
     // carries nothing on its card: the card shows the route's list, never another member's.
     let silent = show(
@@ -973,9 +973,9 @@ fn blog_feed() -> String {
     format!(
         r#"<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Blog Show</title>{}</channel></rss>"#,
         concat!(
-            r#"<item><title>#2 – Second</title><guid isPermaLink="false">https://blog.example/?p=2</guid><link>https://blog.example/second/?utm_source=rss&amp;utm_medium=rss&amp;utm_campaign=second</link><pubDate>Tue, 10 Nov 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>#1 – First</title><guid isPermaLink="false">https://blog.example/?p=1</guid><link>https://blog.example/first/?utm_source=rss</link><pubDate>Mon, 09 Nov 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example/1.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>#0 – Elsewhere</title><guid isPermaLink="false">ep-0</guid><link>https://elsewhere.example/zero/</link><pubDate>Sun, 08 Nov 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example/0.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>#2 – Second</title><guid isPermaLink="false">https://blog.example/?p=2</guid><link>https://blog.example/second/?utm_source=rss&amp;utm_medium=rss&amp;utm_campaign=second</link><pubDate>Tue, 10 Nov 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>#1 – First</title><guid isPermaLink="false">https://blog.example/?p=1</guid><link>https://blog.example/first/?utm_source=rss</link><pubDate>Mon, 09 Nov 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example.org/1.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>#0 – Elsewhere</title><guid isPermaLink="false">ep-0</guid><link>https://elsewhere.example/zero/</link><pubDate>Sun, 08 Nov 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example.org/0.mp3" type="audio/mpeg"/></item>"#,
         )
     )
 }
@@ -1079,7 +1079,7 @@ async fn an_episodes_post_on_its_feeds_site_answers_as_the_episode(pool: PgPool)
     let (_, card) = request(&app, &format!("/v1/resources/{second}")).await;
     assert_eq!(card["type"], "PodcastEpisode", "{card}");
     assert_eq!(card["name"], "#2 – Second");
-    assert_eq!(card["stream"]["url"], "https://cdn.example/2.mp3");
+    assert_eq!(card["stream"]["url"], "https://cdn.example.org/2.mp3");
     assert_eq!(
         card["related"],
         serde_json::json!([{"rel": "show", "uri": BLOG_FEED, "name": "Blog Show"}])
@@ -1466,7 +1466,7 @@ async fn no_podcast_index_page_joins_an_episode(pool: PgPool) {
     let page = "https://podcastindex.org/podcast/920666?episode=1234";
     assert!(pinakes_core::podcast_index_api::index_page(page).is_some());
     let body = format!(
-        r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Podcasting 2.0</title><item><title>Episode 1</title><guid isPermaLink="false">pc20-1</guid><link>{page}</link><pubDate>Tue, 10 Nov 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example/pc20-1.mp3" type="audio/mpeg"/></item></channel></rss>"#
+        r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Podcasting 2.0</title><item><title>Episode 1</title><guid isPermaLink="false">pc20-1</guid><link>{page}</link><pubDate>Tue, 10 Nov 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example.org/pc20-1.mp3" type="audio/mpeg"/></item></channel></rss>"#
     );
     let episodes = pinakes_core::episodes::from_feed(&fetched_at(feed_uri, body.clone())).unwrap();
     show(&pool, feed_uri, Some(episodes)).await;
@@ -1497,7 +1497,7 @@ async fn an_episode_page_joins_only_its_own_feeds_item(pool: PgPool) {
     let page = "https://blog.example/own-episode/";
     let own = "https://blog.example/own.xml";
     let body = format!(
-        r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Blog Show</title><item><title>Own</title><guid>own-1</guid><link>{page}</link><enclosure url="https://cdn.example/own.mp3" type="audio/mpeg"/></item></channel></rss>"#
+        r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Blog Show</title><item><title>Own</title><guid>own-1</guid><link>{page}</link><enclosure url="https://cdn.example.org/own.mp3" type="audio/mpeg"/></item></channel></rss>"#
     );
     let episodes = pinakes_core::episodes::from_feed(&fetched_at(own, body.clone())).unwrap();
     show(&pool, own, Some(episodes)).await;
@@ -2206,7 +2206,7 @@ fn dated_feed(order: impl Iterator<Item = u32>, listed: impl Fn(u32) -> bool) ->
                 );
             }
             format!(
-                r#"<item><title>Episode {n}</title><guid>ep-{n}</guid><link>{}</link><pubDate>{}</pubDate><enclosure url="https://cdn.example/{n}.mp3" type="audio/mpeg"/></item>"#,
+                r#"<item><title>Episode {n}</title><guid>ep-{n}</guid><link>{}</link><pubDate>{}</pubDate><enclosure url="https://cdn.example.org/{n}.mp3" type="audio/mpeg"/></item>"#,
                 e.uri,
                 e.published.unwrap().to_rfc2822()
             )

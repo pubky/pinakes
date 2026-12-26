@@ -757,8 +757,8 @@ pub(crate) async fn clear(tx: &mut Transaction<'_, Postgres>, id: &str) -> Resul
 const STREAM_TEXT_CAP: usize = 4096 - 64;
 /// An episode's row as the table takes it, so no one episode fails the show's save: a stream
 /// whose JSON exceeds the table's bound (a URL of 2,048 bytes that JSON escapes to twice that)
-/// is stored as none; a name is cut to 512 bytes, an image outside the bounds or a web link not
-/// on a named public host (`model::private_web_link`) or a service's stand-in dropped, and a date outside the bounds;
+/// is stored as none; a name is cut to 512 bytes, an image outside the bounds, one no card may
+/// name (`model::public_image`) or a service's stand-in dropped, and a date outside the bounds;
 /// an episode whose GUID or URI exceeds 2,048 bytes is not stored at all.
 fn storable(e: &Episode) -> Option<(Episode, Option<String>)> {
     if e.guid.len() > 2048 || e.uri.len() > 2048 {
@@ -771,9 +771,9 @@ fn storable(e: &Episode) -> Option<(Episode, Option<String>)> {
         .filter(|s| s.len() <= STREAM_TEXT_CAP);
     let mut row = e.clone();
     row.name = row.name.map(|n| bounded(n, 512));
-    row.image = row.image.filter(|i| {
-        i.len() <= 2048 && !crate::model::private_web_link(i) && !crate::model::stand_in(i)
-    });
+    row.image = row
+        .image
+        .filter(|i| i.len() <= 2048 && crate::model::public_image(i) && !crate::model::stand_in(i));
     row.published = row.published.and_then(crate::event::time::bounded);
     row.stream = row.stream.filter(|_| stream.is_some());
     Some((row, stream))
@@ -1426,25 +1426,25 @@ mod tests {
     #[test]
     fn an_episodes_image_is_no_service_s_stand_in() {
         let body = feed(concat!(
-            r#"<item><title>A</title><guid>ep-1</guid><pubDate>Wed, 21 Oct 2026 10:00:00 +0000</pubDate><itunes:image href="https://podcastindex.org/android-chrome-256x256.png"/><enclosure url="https://cdn.example/1.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>B</title><guid>ep-2</guid><pubDate>Tue, 20 Oct 2026 10:00:00 +0000</pubDate><itunes:image href="https://cdn.example/2.jpg"/><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>A</title><guid>ep-1</guid><pubDate>Wed, 21 Oct 2026 10:00:00 +0000</pubDate><itunes:image href="https://podcastindex.org/android-chrome-256x256.png"/><enclosure url="https://cdn.example.org/1.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>B</title><guid>ep-2</guid><pubDate>Tue, 20 Oct 2026 10:00:00 +0000</pubDate><itunes:image href="https://cdn.example.org/2.jpg"/><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#,
         ));
         let images: Vec<Option<String>> = from_feed(&fetched(&body, false))
             .unwrap()
             .iter()
             .map(|e| storable(e).unwrap().0.image)
             .collect();
-        assert_eq!(images, [None, Some("https://cdn.example/2.jpg".into())]);
+        assert_eq!(images, [None, Some("https://cdn.example.org/2.jpg".into())]);
     }
     /// Items of one identity are one episode, the first in the feed: two without a GUID that
     /// share a link, two with one GUID. Their identities stay: the link, the GUID.
     #[test]
     fn items_of_one_identity_are_listed_once_as_the_first() {
         let body = feed(concat!(
-            r#"<item><title>Part 1</title><link>https://show.example/ep</link><pubDate>Tue, 20 Oct 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example/1.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>Part 2</title><link>https://show.example/ep</link><pubDate>Wed, 21 Oct 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>Once</title><guid>ep-9</guid><pubDate>Mon, 19 Oct 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example/9.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>Again</title><guid>ep-9</guid><pubDate>Thu, 22 Oct 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example/9b.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Part 1</title><link>https://show.example/ep</link><pubDate>Tue, 20 Oct 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example.org/1.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Part 2</title><link>https://show.example/ep</link><pubDate>Wed, 21 Oct 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Once</title><guid>ep-9</guid><pubDate>Mon, 19 Oct 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example.org/9.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Again</title><guid>ep-9</guid><pubDate>Thu, 22 Oct 2026 10:00:00 +0000</pubDate><enclosure url="https://cdn.example.org/9b.mp3" type="audio/mpeg"/></item>"#,
         ));
         let episodes = from_feed(&fetched(&body, false)).unwrap();
         let listed: Vec<(&str, Option<&str>)> = episodes
@@ -1465,8 +1465,8 @@ mod tests {
     #[test]
     fn a_feed_that_carries_a_credential_lists_only_episodes_with_their_own_page() {
         let body = feed(concat!(
-            r#"<item><title>Paged</title><guid>ep-1</guid><link>https://show.example/1</link><enclosure url="https://cdn.example/1.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>Keyed</title><guid>ep-2</guid><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Paged</title><guid>ep-1</guid><link>https://show.example/1</link><enclosure url="https://cdn.example.org/1.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Keyed</title><guid>ep-2</guid><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#,
         ));
         let mut f = fetched(&body, false);
         f.url = "https://feeds.example.org/show.xml?auth=SECRET"
@@ -1482,8 +1482,8 @@ mod tests {
     #[test]
     fn an_item_link_that_lands_on_a_credential_feed_is_dropped() {
         let body = feed(concat!(
-            r#"<item><title>Anchored</title><guid>ep-2</guid><link>#ep2</link><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>Pictured</title><guid>ep-3</guid><link>https://show.example/3</link><itunes:image href=""/><enclosure url="https://cdn.example/3.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Anchored</title><guid>ep-2</guid><link>#ep2</link><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Pictured</title><guid>ep-3</guid><link>https://show.example/3</link><itunes:image href=""/><enclosure url="https://cdn.example.org/3.mp3" type="audio/mpeg"/></item>"#,
         ));
         let mut f = fetched(&body, false);
         f.url = "https://feeds.example.org/show.xml?auth=SECRET"
@@ -1543,12 +1543,12 @@ mod tests {
     fn a_feeds_items_are_its_latest_episodes_newest_first_with_their_public_streams() {
         let body = feed(concat!(
             // Out of order: the second item is the newest.
-            r#"<item><title>Two</title><guid isPermaLink="false">ep-2</guid><link>https://show.example/2</link><pubDate>Tue, 20 Oct 2026 10:00:00 +0000</pubDate><itunes:duration>59:17</itunes:duration><itunes:image href="/art/2.jpg"/><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg" length="100"/></item>"#,
-            r#"<item><title>Three</title><guid>ep-3</guid><link>https://show.example/3</link><pubDate>Wed, 21 Oct 2026 10:00:00 +0000</pubDate><itunes:duration>1:02:03</itunes:duration><enclosure url="https://cdn.example/3.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Two</title><guid isPermaLink="false">ep-2</guid><link>https://show.example/2</link><pubDate>Tue, 20 Oct 2026 10:00:00 +0000</pubDate><itunes:duration>59:17</itunes:duration><itunes:image href="/art/2.jpg"/><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg" length="100"/></item>"#,
+            r#"<item><title>Three</title><guid>ep-3</guid><link>https://show.example/3</link><pubDate>Wed, 21 Oct 2026 10:00:00 +0000</pubDate><itunes:duration>1:02:03</itunes:duration><enclosure url="https://cdn.example.org/3.mp3" type="audio/mpeg"/></item>"#,
             // A signed enclosure is listed without a stream.
-            r#"<item><title>One</title><guid>ep-1</guid><link>https://show.example/1</link><pubDate>Mon, 19 Oct 2026 10:00:00 +0000</pubDate><itunes:duration>3557</itunes:duration><enclosure url="https://cdn.example/1.mp3?Expires=1&amp;Signature=abc" type="audio/mpeg"/></item>"#,
+            r#"<item><title>One</title><guid>ep-1</guid><link>https://show.example/1</link><pubDate>Mon, 19 Oct 2026 10:00:00 +0000</pubDate><itunes:duration>3557</itunes:duration><enclosure url="https://cdn.example.org/1.mp3?Expires=1&amp;Signature=abc" type="audio/mpeg"/></item>"#,
             // No GUID and no link: a digest of the enclosure names it, and its feed item is its URI.
-            r#"<item><title>Zero</title><enclosure url="https://cdn.example/0.m4a#t=1" type="audio/mp4"/></item>"#,
+            r#"<item><title>Zero</title><enclosure url="https://cdn.example.org/0.m4a#t=1" type="audio/mp4"/></item>"#,
             // Not an episode: nothing names it.
             r#"<item><title>Note</title><description>text</description></item>"#,
         ));
@@ -1566,7 +1566,7 @@ mod tests {
         assert_eq!(
             three.stream,
             Some(Stream {
-                url: "https://cdn.example/3.mp3".into(),
+                url: "https://cdn.example.org/3.mp3".into(),
                 media_type: "audio/mpeg".into(),
                 duration_s: Some(3723),
                 preview: false
@@ -1586,7 +1586,7 @@ mod tests {
         let zero = &episodes[3];
         let digest = format!("sha256:{:x}", {
             use sha2::Digest as _;
-            sha2::Sha256::digest(b"https://cdn.example/0.m4a")
+            sha2::Sha256::digest(b"https://cdn.example.org/0.m4a")
         });
         assert_eq!(zero.guid, digest, "the fragment is not part of the name");
         assert_eq!(
@@ -1605,7 +1605,7 @@ mod tests {
         );
         // An enclosure without a type is no stream, as the episode's own card has none.
         let untyped = feed(
-            r#"<item><title>Untyped</title><guid>u</guid><enclosure url="https://cdn.example/u.mp3"/></item>"#,
+            r#"<item><title>Untyped</title><guid>u</guid><enclosure url="https://cdn.example.org/u.mp3"/></item>"#,
         );
         let listed = from_feed(&fetched(&untyped, false)).unwrap();
         assert_eq!(listed.len(), 1);
@@ -1621,7 +1621,7 @@ mod tests {
     #[test]
     fn a_rejected_enclosure_names_its_item_by_a_digest_only() {
         let body = feed(
-            r#"<item><title>Hidden</title><enclosure url="https://cdn.example/ep.mp3?token=SECRET" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Hidden</title><enclosure url="https://cdn.example.org/ep.mp3?token=SECRET" type="audio/mpeg"/></item>"#,
         );
         let episodes = from_feed(&fetched(&body, false)).unwrap();
         assert_eq!(episodes.len(), 1);
@@ -1630,7 +1630,7 @@ mod tests {
         assert!(e.guid.starts_with("sha256:"), "{e:?}");
         let listed = serde_json::to_string(&episodes).unwrap();
         assert!(!listed.contains("SECRET"), "{listed}");
-        assert!(!listed.contains("cdn.example"), "{listed}");
+        assert!(!listed.contains("cdn.example.org"), "{listed}");
     }
 
     /// Every URI the list gives resolves to its item's `PodcastEpisode` card, named by the same
@@ -1639,11 +1639,11 @@ mod tests {
     #[test]
     fn every_listed_uri_resolves_to_its_episode() {
         let body = feed(concat!(
-            r#"<item><title>Named</title><guid> ep-1 </guid><link>https://show.example/1</link><enclosure url="https://cdn.example/1.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>Paged</title><link>/2</link><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>Filed</title><enclosure url="https://cdn.example/3.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>Hidden</title><enclosure url="https://cdn.example/4.mp3?token=SECRET" type="audio/mpeg"/></item>"#,
-            r#"<item><title>Keyed</title><guid>ep-5</guid><enclosure url="https://cdn.example/5.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Named</title><guid> ep-1 </guid><link>https://show.example/1</link><enclosure url="https://cdn.example.org/1.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Paged</title><link>/2</link><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Filed</title><enclosure url="https://cdn.example.org/3.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Hidden</title><enclosure url="https://cdn.example.org/4.mp3?token=SECRET" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Keyed</title><guid>ep-5</guid><enclosure url="https://cdn.example.org/5.mp3" type="audio/mpeg"/></item>"#,
         ));
         let f = fetched(&body, false);
         let episodes = from_feed(&f).unwrap();
@@ -1694,7 +1694,7 @@ mod tests {
     #[test]
     fn the_latest_thousand_of_the_first_two_thousand_are_kept() {
         let items: String = (1..=2300)
-            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><pubDate>{}</pubDate><enclosure url="https://cdn.example/{n}.mp3" type="audio/mpeg"/></item>"#, chrono::DateTime::<Utc>::from_timestamp(1_700_000_000 + n * 86_400, 0).unwrap().to_rfc2822()))
+            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><pubDate>{}</pubDate><enclosure url="https://cdn.example.org/{n}.mp3" type="audio/mpeg"/></item>"#, chrono::DateTime::<Utc>::from_timestamp(1_700_000_000 + n * 86_400, 0).unwrap().to_rfc2822()))
             .collect();
         let listed = from_feed_listed(&fetched(&feed(&items), false)).unwrap();
         assert!(listed.older, "items past the ones looked at");
@@ -1709,7 +1709,7 @@ mod tests {
         // The same items newest first: the first 2000 are its newest, and the read stands.
         let items: String = (1..=2300)
             .rev()
-            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><pubDate>{}</pubDate><enclosure url="https://cdn.example/{n}.mp3" type="audio/mpeg"/></item>"#, chrono::DateTime::<Utc>::from_timestamp(1_700_000_000 + n * 86_400, 0).unwrap().to_rfc2822()))
+            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><pubDate>{}</pubDate><enclosure url="https://cdn.example.org/{n}.mp3" type="audio/mpeg"/></item>"#, chrono::DateTime::<Utc>::from_timestamp(1_700_000_000 + n * 86_400, 0).unwrap().to_rfc2822()))
             .collect();
         let listed = from_feed_listed(&fetched(&feed(&items), false)).unwrap();
         assert!(listed.older && !listed.oldest_first);
@@ -1720,7 +1720,7 @@ mod tests {
         assert_eq!(listed.episodes[0].name.as_deref(), Some("E2300"));
         // A shorter feed is kept whole, to its oldest item.
         let items: String = (1..=183)
-            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><pubDate>{}</pubDate><enclosure url="https://cdn.example/{n}.mp3" type="audio/mpeg"/></item>"#, chrono::DateTime::<Utc>::from_timestamp(1_700_000_000 + n * 86_400, 0).unwrap().to_rfc2822()))
+            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><pubDate>{}</pubDate><enclosure url="https://cdn.example.org/{n}.mp3" type="audio/mpeg"/></item>"#, chrono::DateTime::<Utc>::from_timestamp(1_700_000_000 + n * 86_400, 0).unwrap().to_rfc2822()))
             .collect();
         let listed = from_feed_listed(&fetched(&feed(&items), false)).unwrap();
         assert!(!listed.older);
@@ -1729,7 +1729,7 @@ mod tests {
         assert_eq!(listed.episodes[182].name.as_deref(), Some("E1"));
         // Exactly as many as are kept: nothing older.
         let items: String = (1..=1000)
-            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><enclosure url="https://cdn.example/{n}.mp3" type="audio/mpeg"/></item>"#))
+            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><enclosure url="https://cdn.example.org/{n}.mp3" type="audio/mpeg"/></item>"#))
             .collect();
         let listed = from_feed_listed(&fetched(&feed(&items), false)).unwrap();
         assert_eq!((listed.episodes.len(), listed.older), (1000, false));
@@ -1740,7 +1740,7 @@ mod tests {
         assert!(listed.older);
         assert!(!listed.cut, "a newest-first read stopped at its cap");
         let items: String = (1..=1000)
-            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><pubDate>{}</pubDate><enclosure url="https://cdn.example/{n}.mp3" type="audio/mpeg"/></item>"#, chrono::DateTime::<Utc>::from_timestamp(1_700_000_000 + n * 86_400, 0).unwrap().to_rfc2822()))
+            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><pubDate>{}</pubDate><enclosure url="https://cdn.example.org/{n}.mp3" type="audio/mpeg"/></item>"#, chrono::DateTime::<Utc>::from_timestamp(1_700_000_000 + n * 86_400, 0).unwrap().to_rfc2822()))
             .collect();
         let listed = from_feed_listed(&fetched(&feed(&items), true)).unwrap();
         assert!(listed.older && listed.oldest_first);
@@ -1752,7 +1752,7 @@ mod tests {
         );
         // A whole read of more episodes than are kept, all looked at, is no cut.
         let items: String = (1..=1500)
-            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><enclosure url="https://cdn.example/{n}.mp3" type="audio/mpeg"/></item>"#))
+            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><enclosure url="https://cdn.example.org/{n}.mp3" type="audio/mpeg"/></item>"#))
             .collect();
         let listed = from_feed_listed(&fetched(&feed(&items), false)).unwrap();
         assert_eq!(
@@ -1768,7 +1768,7 @@ mod tests {
         use crate::resolver::egress::BODY_CAP;
         let items: String = (1..=400)
             .rev()
-            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><description>{}</description><enclosure url="https://cdn.example/{n}.mp3" type="audio/mpeg"/></item>"#, "x".repeat(6000)))
+            .map(|n| format!(r#"<item><title>E{n}</title><guid>e{n}</guid><description>{}</description><enclosure url="https://cdn.example.org/{n}.mp3" type="audio/mpeg"/></item>"#, "x".repeat(6000)))
             .collect();
         let body = feed(&items).replacen("<title>E1</title>", "<title>E1 &nbsp;</title>", 1);
         assert!(body.len() > 2 * BODY_CAP);
@@ -1798,8 +1798,8 @@ mod tests {
     #[test]
     fn an_items_page_carries_no_tracking_parameters() {
         let body = feed(concat!(
-            r#"<item><title>One</title><guid>https://show.example/?p=1</guid><link>https://show.example/one/?utm_source=rss&amp;utm_medium=rss&amp;utm_campaign=one</link><enclosure url="https://cdn.example/1.mp3" type="audio/mpeg"/></item>"#,
-            r#"<item><title>Two</title><link>https://show.example/two?id=2&amp;fbclid=x</link><enclosure url="https://cdn.example/2.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>One</title><guid>https://show.example/?p=1</guid><link>https://show.example/one/?utm_source=rss&amp;utm_medium=rss&amp;utm_campaign=one</link><enclosure url="https://cdn.example.org/1.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>Two</title><link>https://show.example/two?id=2&amp;fbclid=x</link><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#,
         ));
         let f = fetched(&body, false);
         let xml = roxmltree::Document::parse(&body).unwrap();
@@ -1823,7 +1823,7 @@ mod tests {
     #[test]
     fn an_atom_link_before_an_items_link_is_not_its_page() {
         let body = feed(
-            r#"<item><title>One</title><atom:link xmlns:atom="http://www.w3.org/2005/Atom" rel="alternate" href="https://other.example/one"/><link>https://show.example/one</link><enclosure url="https://cdn.example/1.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>One</title><atom:link xmlns:atom="http://www.w3.org/2005/Atom" rel="alternate" href="https://other.example/one"/><link>https://show.example/one</link><enclosure url="https://cdn.example.org/1.mp3" type="audio/mpeg"/></item>"#,
         );
         let f = fetched(&body, false);
         let xml = roxmltree::Document::parse(&body).unwrap();
@@ -1854,7 +1854,7 @@ mod tests {
     #[test]
     fn an_episode_names_its_show_and_its_page() {
         let body = feed(
-            r#"<item><title>One</title><guid>ep-1</guid><link>https://show.example/1/?utm_source=rss</link><enclosure url="https://cdn.example/1.mp3" type="audio/mpeg"/></item>"#,
+            r#"<item><title>One</title><guid>ep-1</guid><link>https://show.example/1/?utm_source=rss</link><enclosure url="https://cdn.example.org/1.mp3" type="audio/mpeg"/></item>"#,
         );
         let mut f = fetched(&body, false);
         f.url = "https://feeds.example.org/show.xml?guid=ep-1"
@@ -1897,7 +1897,7 @@ mod tests {
         assert!(!card.episode_item);
         // A show's name is cut to the entry's bound.
         let long = format!(
-            r#"<?xml version="1.0"?><rss version="2.0"><channel><title>{}</title><item><title>One</title><guid>ep-1</guid><enclosure url="https://cdn.example/1.mp3" type="audio/mpeg"/></item></channel></rss>"#,
+            r#"<?xml version="1.0"?><rss version="2.0"><channel><title>{}</title><item><title>One</title><guid>ep-1</guid><enclosure url="https://cdn.example.org/1.mp3" type="audio/mpeg"/></item></channel></rss>"#,
             "é".repeat(100)
         );
         let mut f = fetched(&long, false);
@@ -1917,15 +1917,15 @@ mod tests {
         let body = format!(
             r#"<?xml version="1.0"?><rss version="2.0"><channel><title>Show</title><link>https://show.example/podcast/?utm_source=x</link>{}</channel></rss>"#,
             concat!(
-                r#"<item><title>A</title><guid>a</guid><link>https://show.example/a/</link><enclosure url="https://cdn.example/a.mp3" type="audio/mpeg"/></item>"#,
-                r#"<item><title>B</title><guid>b</guid><link>https://show.example/shared/</link><enclosure url="https://cdn.example/b.mp3" type="audio/mpeg"/></item>"#,
-                r#"<item><title>C</title><guid>c</guid><link>https://show.example/shared/?utm_medium=rss</link><enclosure url="https://cdn.example/c.mp3" type="audio/mpeg"/></item>"#,
-                r#"<item><title>D</title><guid>d</guid><link>https://show.example/podcast/</link><enclosure url="https://cdn.example/d.mp3" type="audio/mpeg"/></item>"#,
-                r#"<item><title>E</title><guid>e</guid><link>https://show.example/</link><enclosure url="https://cdn.example/e.mp3" type="audio/mpeg"/></item>"#,
-                r#"<item><title>F</title><guid>f</guid><link>https://feeds.example.org/show.xml</link><enclosure url="https://cdn.example/f.mp3" type="audio/mpeg"/></item>"#,
-                r#"<item><title>G</title><guid>g</guid><link>https://show.example/?p=7</link><enclosure url="https://cdn.example/g.mp3" type="audio/mpeg"/></item>"#,
-                r#"<item><title>H</title><guid>h</guid><link>https://feeds.example.org/show.xml?guid=a</link><enclosure url="https://cdn.example/h.mp3" type="audio/mpeg"/></item>"#,
-                r#"<item><title>I</title><guid>i</guid><link>https://show.example/other.xml?guid=1</link><enclosure url="https://cdn.example/i.mp3" type="audio/mpeg"/></item>"#,
+                r#"<item><title>A</title><guid>a</guid><link>https://show.example/a/</link><enclosure url="https://cdn.example.org/a.mp3" type="audio/mpeg"/></item>"#,
+                r#"<item><title>B</title><guid>b</guid><link>https://show.example/shared/</link><enclosure url="https://cdn.example.org/b.mp3" type="audio/mpeg"/></item>"#,
+                r#"<item><title>C</title><guid>c</guid><link>https://show.example/shared/?utm_medium=rss</link><enclosure url="https://cdn.example.org/c.mp3" type="audio/mpeg"/></item>"#,
+                r#"<item><title>D</title><guid>d</guid><link>https://show.example/podcast/</link><enclosure url="https://cdn.example.org/d.mp3" type="audio/mpeg"/></item>"#,
+                r#"<item><title>E</title><guid>e</guid><link>https://show.example/</link><enclosure url="https://cdn.example.org/e.mp3" type="audio/mpeg"/></item>"#,
+                r#"<item><title>F</title><guid>f</guid><link>https://feeds.example.org/show.xml</link><enclosure url="https://cdn.example.org/f.mp3" type="audio/mpeg"/></item>"#,
+                r#"<item><title>G</title><guid>g</guid><link>https://show.example/?p=7</link><enclosure url="https://cdn.example.org/g.mp3" type="audio/mpeg"/></item>"#,
+                r#"<item><title>H</title><guid>h</guid><link>https://feeds.example.org/show.xml?guid=a</link><enclosure url="https://cdn.example.org/h.mp3" type="audio/mpeg"/></item>"#,
+                r#"<item><title>I</title><guid>i</guid><link>https://show.example/other.xml?guid=1</link><enclosure url="https://cdn.example.org/i.mp3" type="audio/mpeg"/></item>"#,
             )
         );
         let feed: Url = "https://feeds.example.org/show.xml".parse().unwrap();
@@ -1980,32 +1980,32 @@ mod tests {
     #[test]
     fn a_stream_is_public_direct_audio() {
         let ok = |u: &str| Stream::public(u, "audio/mpeg", Some(10), false).is_some();
-        assert!(ok("https://cdn.example/a.mp3"));
-        assert!(ok("http://cdn.example/a.mp3"));
+        assert!(ok("https://cdn.example.org/a.mp3"));
+        assert!(ok("http://cdn.example.org/a.mp3"));
         assert!(ok(
-            "https://dts.podtrac.com/redirect.mp3/cdn.example/a.mp3?ref=x"
+            "https://dts.podtrac.com/redirect.mp3/cdn.example.org/a.mp3?ref=x"
         ));
-        assert!(!ok("https://cdn.example/a.mp3?Expires=1"));
-        assert!(!ok("https://cdn.example/a.mp3?X-Amz-Signature=1"));
-        assert!(!ok("https://cdn.example/a.mp3?x-goog-expires=1"));
-        assert!(!ok("https://cdn.example/a.mp3?hdnea=exp=1~hmac=2"));
-        assert!(!ok("https://cdn.example/a.mp3?token=abc"));
-        assert!(!ok("https://cdn.example/a.mp3?Policy=p&Key-Pair-Id=k"));
-        assert!(!ok("https://user:pw@cdn.example/a.mp3"));
+        assert!(!ok("https://cdn.example.org/a.mp3?Expires=1"));
+        assert!(!ok("https://cdn.example.org/a.mp3?X-Amz-Signature=1"));
+        assert!(!ok("https://cdn.example.org/a.mp3?x-goog-expires=1"));
+        assert!(!ok("https://cdn.example.org/a.mp3?hdnea=exp=1~hmac=2"));
+        assert!(!ok("https://cdn.example.org/a.mp3?token=abc"));
+        assert!(!ok("https://cdn.example.org/a.mp3?Policy=p&Key-Pair-Id=k"));
+        assert!(!ok("https://user:pw@cdn.example.org/a.mp3"));
         assert!(!ok("https://10.0.0.1/a.mp3"));
         assert!(!ok("https://[::1]/a.mp3"));
         assert!(!ok("https://localhost/a.mp3"));
         assert!(!ok("https://cdn/a.mp3"));
-        assert!(!ok("ftp://cdn.example/a.mp3"));
+        assert!(!ok("ftp://cdn.example.org/a.mp3"));
         assert!(!ok(&format!(
-            "https://cdn.example/{}.mp3",
+            "https://cdn.example.org/{}.mp3",
             "x".repeat(2048)
         )));
-        assert!(Stream::public("https://cdn.example/a", "text/html", None, false).is_none());
-        assert!(Stream::public("https://cdn.example/a", "audio/", None, false).is_none());
+        assert!(Stream::public("https://cdn.example.org/a", "text/html", None, false).is_none());
+        assert!(Stream::public("https://cdn.example.org/a", "audio/", None, false).is_none());
         assert_eq!(
             Stream::public(
-                "https://cdn.example/a",
+                "https://cdn.example.org/a",
                 " Video/MP4; codecs=avc1",
                 None,
                 true
@@ -2015,7 +2015,7 @@ mod tests {
             "video/mp4"
         );
         assert!(Stream::public(
-            "https://cdn.example/a.mp3",
+            "https://cdn.example.org/a.mp3",
             "audio/mpeg",
             Some(8 * 86_400),
             false

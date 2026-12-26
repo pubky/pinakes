@@ -10,8 +10,8 @@
 //! randomised, so its card has no point.
 use super::kit::html_text;
 use super::kit::{
-    float, host_and_segments, image_licence, image_url, int, json, text, time, Card, ImageLicence,
-    Point, Request,
+    float, host_and_segments, image_licence, image_url, int, json, text, time, web_address, Card,
+    ImageLicence, Point, Request,
 };
 use super::{Example, Source};
 use crate::model::ResourceMeta;
@@ -243,7 +243,7 @@ pub fn parse_taxon(status: u16, raw: &[u8], id: u64) -> Result<Option<Card>> {
     card.detail("extinct", v["extinct"].as_bool());
     card.detail(
         "wikipedia_url",
-        text(&v["wikipedia_url"]).map(|u| u.replace(' ', "_")),
+        web_address(&v["wikipedia_url"]).map(|u| u.replace(' ', "_")),
     );
     let ancestors: Vec<String> = v["ancestors"]
         .as_array()
@@ -733,5 +733,23 @@ mod tests {
         );
         assert_eq!(doc.attributes["gbif_occurrence"], "5938027305");
         assert_eq!(doc.site, "iNaturalist");
+    }
+
+    /// A taxon's Wikipedia link is a web address, `http` as iNaturalist writes it: any other value
+    /// is left out.
+    #[test]
+    fn the_wikipedia_link_is_a_web_address() {
+        let link = |value: &str| {
+            let mut v: Value = serde_json::from_slice(&read("taxon-47219.json.gz")).unwrap();
+            v["results"][0]["wikipedia_url"] = value.into();
+            let raw = serde_json::to_vec(&v).unwrap();
+            let card = parse_taxon(200, &raw, 47219).unwrap().unwrap();
+            card.details.get("wikipedia_url").cloned()
+        };
+        assert_eq!(link("javascript:void(0)"), None);
+        assert_eq!(
+            link("http://en.wikipedia.org/wiki/Western honey bee"),
+            Some("http://en.wikipedia.org/wiki/Western_honey_bee".into())
+        );
     }
 }
