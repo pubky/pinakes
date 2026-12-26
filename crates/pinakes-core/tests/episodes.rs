@@ -299,7 +299,7 @@ async fn an_oversized_media_type_is_no_stream_and_the_show_saves(pool: PgPool) {
 /// JSON escapes to twice that) is stored as none; the episode is listed and the show saves.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_stream_too_long_for_the_table_is_none_and_the_show_saves(pool: PgPool) {
-    let long = format!("https://cdn.example.org/a?{}", "\\".repeat(2020));
+    let long = format!("https://cdn.example.org/a?{}", "\\".repeat(2016));
     assert_eq!(long.len(), 2042);
     let body = feed(&format!(
         r#"<item><title>Long</title><guid>ep-1</guid><enclosure url="{long}" type="audio/mpeg"/></item><item><title>Short</title><guid>ep-2</guid><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#
