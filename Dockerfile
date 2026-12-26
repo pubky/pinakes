@@ -21,7 +21,7 @@ RUN cargo build --locked --release -p pinakesd \
     && scripts/third-party-notices notices/THIRD-PARTY-NOTICES \
     && cp LICENSE data/LICENSE.* data/oembed-LICENSE notices/
 
-FROM debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e AS runtime
+FROM debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c AS runtime
 LABEL org.opencontainers.image.source="https://github.com/pubky/pinakes"
 # Security updates: Dependabot moves the base digest, and the packages installed here come
 # from the distribution when the image is rebuilt.
