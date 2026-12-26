@@ -8,7 +8,7 @@
 //! errors or cards. A pair Podcast Index refuses (401, or a 403 whose `description` names the
 //! key) is switched off for an hour (`Refusals`): pages get web cards meanwhile, as without one.
 use super::{
-    kit::{html_text, int, text, Card},
+    kit::{html_text, int, text, web_address, Card},
     Example, Source,
 };
 use crate::{
@@ -83,11 +83,11 @@ pub fn parse_show(status: u16, raw: &[u8], feed: u64) -> Result<Option<Card>> {
     let mut card = Card::new("PodcastSeries", page.clone(), page);
     card.name = text(&f["title"]);
     card.description = text(&f["description"]).and_then(|d| html_text(&d));
-    card.image = text(&f["artwork"]).or_else(|| text(&f["image"]));
+    card.image = web_address(&f["artwork"]).or_else(|| web_address(&f["image"]));
     card.detail("author", text(&f["author"]));
-    card.detail("website", text(&f["link"]));
+    card.detail("website", web_address(&f["link"]));
     card.detail("language", text(&f["language"]));
-    card.detail("feed_url", text(&f["url"]));
+    card.detail("feed_url", web_address(&f["url"]));
     Ok(Some(card))
 }
 
@@ -112,11 +112,11 @@ pub fn parse_episode(status: u16, raw: &[u8], feed: u64, episode: u64) -> Result
     let mut card = Card::new("PodcastEpisode", page.clone(), page);
     card.name = text(&e["title"]);
     card.description = text(&e["description"]).and_then(|d| html_text(&d));
-    card.image = text(&e["image"]).or_else(|| text(&e["feedImage"]));
+    card.image = web_address(&e["image"]).or_else(|| web_address(&e["feedImage"]));
     card.stream = pi_stream(e);
     card.detail("published", date(&e["datePublished"]));
     card.detail("duration", int(&e["duration"]).filter(|d| *d > 0));
-    card.detail("website", text(&e["link"]));
+    card.detail("website", web_address(&e["link"]));
     card.detail("show", show_page(feed));
     // Its show's card: the show's page, as `POST /v1/resolve` reads it, by the show's title as
     // the record names it (`feedTitle`), as a feed's item names its show.
@@ -634,5 +634,39 @@ mod tests {
         assert_eq!(doc.type_name, "PodcastEpisode");
         assert_eq!(doc.episodes, None);
         assert_eq!(recorded.asked().len(), 1);
+    }
+
+    /// The image, the website and the feed are web addresses, `http` ones too: a value that is
+    /// none is left out, and the show's or the episode's other image is taken.
+    #[test]
+    fn images_and_links_are_web_addresses() {
+        let mut v: Value = serde_json::from_slice(&read("feed-577105.json")).unwrap();
+        let feed = &mut v["feed"];
+        feed["artwork"] = "javascript:void(0)".into();
+        feed["image"] = "http://images.example.org/show.jpg".into();
+        feed["link"] = "data:text/html,a".into();
+        feed["url"] = "file:///srv/feed.xml".into();
+        let raw = serde_json::to_vec(&v).unwrap();
+        let card = parse_show(200, &raw, 577105).unwrap().unwrap();
+        assert_eq!(
+            card.image.as_deref(),
+            Some("http://images.example.org/show.jpg")
+        );
+        assert_eq!(card.details.get("website"), None);
+        assert_eq!(card.details.get("feed_url"), None);
+        let mut v: Value = serde_json::from_slice(&read("episode-61684996715.json")).unwrap();
+        let episode = &mut v["episode"];
+        episode["image"] = "data:image/png;base64,iVBORw0KGgo=".into();
+        episode["feedImage"] = "https://images.example.org/show.jpg".into();
+        episode["link"] = "javascript:void(0)".into();
+        let raw = serde_json::to_vec(&v).unwrap();
+        let card = parse_episode(200, &raw, 255500, 61684996715)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            card.image.as_deref(),
+            Some("https://images.example.org/show.jpg")
+        );
+        assert_eq!(card.details.get("website"), None);
     }
 }

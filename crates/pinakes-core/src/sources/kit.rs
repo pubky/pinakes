@@ -32,6 +32,12 @@ pub fn web_url(value: &str) -> Option<Url> {
     (url.port().is_none() && url.username().is_empty() && url.password().is_none()).then_some(url)
 }
 
+/// The web address a service gives for a fact or an image, as given: an `http` or `https` URL with
+/// a host. Any other value is none.
+pub fn web_address(value: &serde_json::Value) -> Option<String> {
+    super::text(value).filter(|url| super::web_url(url).is_some())
+}
+
 /// The address of an image a card may hold (`Card::image`), as the URL parser writes it: an
 /// `https` URL that `web_url` takes. Any other value a service gives for an image (an `http` or
 /// `data:` URL, a path, other text) is no image.
@@ -918,6 +924,30 @@ mod tests {
             "https://user:secret@images.example.org/a.jpg",
         ] {
             assert_eq!(image_url(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn web_addresses() {
+        use serde_json::json;
+        for good in [
+            "https://example.org/a?b=1",
+            "http://example.org",
+            "http://example.org:8000/feed.xml",
+        ] {
+            assert_eq!(web_address(&json!(good)).as_deref(), Some(good));
+        }
+        for bad in [
+            json!("javascript:void(0)"),
+            json!("data:text/html,a"),
+            json!("file:///srv/a"),
+            json!("example.org"),
+            json!("/a"),
+            json!(""),
+            json!(null),
+            json!(7),
+        ] {
+            assert_eq!(web_address(&bad), None, "{bad}");
         }
     }
 

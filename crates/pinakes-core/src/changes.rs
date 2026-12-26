@@ -299,9 +299,21 @@ pub(crate) async fn rewrite<T, F: std::future::Future<Output = Result<T>>>(
 ) -> Result<bool> {
     let mut tx = pool.begin().await?;
     crate::store::lock_writers(&mut tx, crate::store::WriteOrder::Shared).await?;
+    let rewritten = rewrite_within(&mut tx, id, read, change).await?;
+    tx.commit().await?;
+    Ok(rewritten)
+}
+/// [`rewrite`] inside a transaction of the caller's, which took the write order
+/// (`store::lock_writers`) first and locks no row after this: the change line comes last.
+pub(crate) async fn rewrite_within<T, F: std::future::Future<Output = Result<T>>>(
+    tx: &mut Transaction<'_, Postgres>,
+    id: &str,
+    read: impl FnOnce() -> F,
+    change: impl FnOnce(&mut ResourceMeta, T) -> bool,
+) -> Result<bool> {
     let row = sqlx::query("SELECT coalesce(r.resolver,r.doc->>'source','') AS source,r.doc FROM resource r WHERE r.id=$1 AND r.osm_id IS NULL AND r.doc IS NOT NULL FOR NO KEY UPDATE OF r")
         .bind(id)
-        .fetch_optional(&mut *tx)
+        .fetch_optional(&mut **tx)
         .await?;
     let Some(row) = row else { return Ok(false) };
     let source: String = row.try_get("source")?;
@@ -323,12 +335,11 @@ pub(crate) async fn rewrite<T, F: std::future::Future<Output = Result<T>>>(
         .bind(&doc.name)
         .bind(&doc.type_name)
         .bind(&doc.type_path)
-        .execute(&mut *tx)
+        .execute(&mut **tx)
         .await?;
     if let Some(diff) = diff(Some(&before), Some(&after)) {
-        append(&mut tx, id, &source, Some(before), Some(after), diff, None).await?;
+        append(tx, id, &source, Some(before), Some(after), diff, None).await?;
     }
-    tx.commit().await?;
     Ok(true)
 }
 /// Clear a resource's card for good: its document becomes an empty one with status `error`,

@@ -208,11 +208,34 @@ const LOOPBACK_DNS: &[&str] = &[
     "traefik.me",
     "local.gd",
 ];
-/// `value` as a frame's address: `https`, no user or password, no port, a host name with a dot
-/// that is no IP address, `localhost` or a private suffix (`.local`, `.localdomain`, `.internal`,
-/// `.lan`, `.home.arpa`) or a name on a well-known service that resolves names to private
-/// addresses (`LOOPBACK_DNS`: `nip.io`, `localtest.me`, …) and is under a public suffix (the
-/// Public Suffix List: not `router.corp`),
+/// Whether `host` is a public domain name: a name with a dot that is no IP address, `localhost` or
+/// under a private suffix (`.local`, `.localdomain`, `.internal`, `.lan`, `.home.arpa`), nor a name
+/// on a well-known service that resolves names to private addresses (`LOOPBACK_DNS`: `nip.io`,
+/// `localtest.me`, …), and ends in a public suffix (the Public Suffix List: not `router.corp`). A
+/// storage host may itself be such a suffix (`s3.amazonaws.com`).
+pub(crate) fn public_name(host: &str) -> bool {
+    let host = host.trim_end_matches('.').to_ascii_lowercase();
+    host.contains('.')
+        && ![
+            ".localhost",
+            ".local",
+            ".localdomain",
+            ".internal",
+            ".lan",
+            ".home.arpa",
+        ]
+        .iter()
+        .any(|s| host.ends_with(s))
+        && !LOOPBACK_DNS
+            .iter()
+            .any(|d| host == *d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.')))
+        && host.parse::<std::net::IpAddr>().is_err()
+        // A name under no public suffix (`router.corp`, `printer.home`) is a network's own.
+        && psl::suffix(host.as_bytes()).is_some_and(|s| s.is_known())
+}
+
+/// `value` as a frame's address: `https`, no user or password, no port, a public host name
+/// (`public_name`) under a public suffix,
 /// no credential anywhere in it, a link in its query included
 /// (`capability::names_capability`), at most 2,048 bytes. `javascript:`,
 /// `data:` and every other scheme are refused.
@@ -230,25 +253,7 @@ pub fn safe_src(value: &str) -> Option<String> {
         return None;
     };
     let host = host.trim_end_matches('.').to_ascii_lowercase();
-    if !host.contains('.')
-        || host == "localhost"
-        || [
-            ".localhost",
-            ".local",
-            ".localdomain",
-            ".internal",
-            ".lan",
-            ".home.arpa",
-        ]
-        .iter()
-        .any(|s| host.ends_with(s))
-        || LOOPBACK_DNS
-            .iter()
-            .any(|d| host == *d || host.strip_suffix(d).is_some_and(|h| h.ends_with('.')))
-        || host.parse::<std::net::IpAddr>().is_ok()
-        // A name under no public suffix (`router.corp`, `printer.home`) is a network's own.
-        || !psl::domain(host.as_bytes()).is_some_and(|d| d.suffix().is_known())
-    {
+    if !public_name(&host) || psl::domain(host.as_bytes()).is_none() {
         return None;
     }
     let src = String::from(url);

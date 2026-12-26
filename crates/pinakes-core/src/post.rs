@@ -159,16 +159,9 @@ impl Counts {
 }
 
 /// A public `http(s)` link on a named host, at most [`URL_CAP`] bytes, as every image a card
-/// names is (`model::private_web_link`).
+/// names is (`model::public_host`).
 fn public_link(s: &str) -> bool {
-    s.len() <= URL_CAP
-        && url::Url::parse(s).is_ok_and(|u| {
-            matches!(u.scheme(), "https" | "http")
-                && u.host_str().is_some()
-                && u.username().is_empty()
-                && u.password().is_none()
-        })
-        && !crate::model::private_web_link(s)
+    s.len() <= URL_CAP && url::Url::parse(s).is_ok_and(|u| crate::model::public_host(&u))
 }
 fn link(value: Option<String>) -> Option<String> {
     value.filter(|v| public_link(v))

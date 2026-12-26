@@ -1330,12 +1330,13 @@ const SPREAD_BATCH: i64 = 1000;
 /// The sponsors of the job for `$1`: the authors of its references and its aliases', and of the
 /// references of the pages it is derived from, or the deriving adapter where nobody references
 /// the page. The view is read by arrays of ids: a probe by value reaches its indexes, a join to
-/// it would read every reference.
+/// it would read every reference. At most 10,000 references of the link are read, and as many of
+/// its pages': a link with more is sponsored by the authors of those.
 const SPONSORS: &str = "WITH inputs AS (SELECT $1::text AS id UNION SELECT alias_id FROM resource_alias WHERE root_id=$1),
     parents AS (SELECT d.parent_id,d.adapter FROM inputs i JOIN resource_derivation d ON d.child_id=i.id),
-    parent_refs AS (SELECT f.resource_id,f.author FROM effective_reference f WHERE f.resource_id=ANY(ARRAY(SELECT parent_id FROM parents)))
+    parent_refs AS (SELECT f.resource_id,f.author FROM effective_reference f WHERE f.resource_id=ANY(ARRAY(SELECT parent_id FROM parents)) LIMIT 10000)
     SELECT DISTINCT author FROM (
-        SELECT f.author FROM effective_reference f WHERE f.resource_id=ANY(ARRAY(SELECT id FROM inputs))
+        (SELECT f.author FROM effective_reference f WHERE f.resource_id=ANY(ARRAY(SELECT id FROM inputs)) LIMIT 10000)
         UNION ALL SELECT author FROM parent_refs
         UNION ALL SELECT 'adapter:'||p.adapter FROM parents p WHERE NOT EXISTS(SELECT 1 FROM parent_refs f WHERE f.resource_id=p.parent_id)
     ) sponsors ORDER BY author";
@@ -2344,6 +2345,38 @@ mod tests {
             }
             walk(&plan[0]["Plan"], &mut rows, &mut seq);
             assert!(!seq && rows <= 100.0, "r{n} {mode}: {rows} rows\n{plan}");
+        }
+    }
+
+    /// A link with 12,000 authors, on its own or on the page it is derived from, is sponsored by
+    /// as many as one read of 10,000 references finds: the read does not grow with the link.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn the_sponsors_read_a_bounded_number_of_references(pool: PgPool) {
+        let mut seed = pool.acquire().await.unwrap();
+        for statement in [
+            "SET session_replication_role = replica",
+            "INSERT INTO resource(id,uri) SELECT md5(n),'https://example.org/'||n FROM unnest(ARRAY['page','entry']) n",
+            "INSERT INTO resource_derivation(parent_id,child_id,adapter) VALUES(md5('page'),md5('entry'),'ical')",
+            "INSERT INTO reference(resource_id,kind,author,object_path,created_at) \
+               SELECT md5('page'),'embed',lpad(n::text,52,'y'),'/pub/app/'||n,'2026-01-01' FROM generate_series(1,12000) n",
+            "RESET session_replication_role",
+            "ANALYZE",
+        ] {
+            sqlx::query(statement).execute(&mut *seed).await.unwrap();
+        }
+        drop(seed);
+        for link in ["page", "entry"] {
+            let id: String = sqlx::query_scalar("SELECT md5($1)")
+                .bind(link)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            let authors: Vec<String> = sqlx::query_scalar(SPONSORS)
+                .bind(&id)
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            assert_eq!(authors.len(), 10_000, "{link}");
         }
     }
 

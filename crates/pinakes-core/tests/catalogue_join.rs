@@ -2992,6 +2992,74 @@ async fn a_catalogue_off_shows_nothing_until_its_sweep_and_each_removal_is_a_cha
     assert_eq!(rule.next(100 * 86400, true), 100 * 86400);
 }
 
+/// A link is given back whole or not at all: while the change line of its card can't be written,
+/// the sweep and a join check each leave it backed with its labels, and the next one gives it
+/// back.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_link_is_given_back_together_with_its_mark(pool: PgPool) {
+    let cfg = queue_cfg();
+    let block = |on: bool| {
+        let pool = pool.clone();
+        async move {
+            sqlx::raw_sql(if on {
+                "CREATE FUNCTION test_no_line() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'no change line'; END $$;
+                 CREATE TRIGGER test_no_line BEFORE INSERT ON resource_change FOR EACH ROW EXECUTE FUNCTION test_no_line()"
+            } else {
+                "DROP TRIGGER test_no_line ON resource_change; DROP FUNCTION test_no_line()"
+            })
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+    };
+    let mark = |id: String| {
+        let pool = pool.clone();
+        async move {
+            let marked: bool = sqlx::query_scalar(
+                "SELECT doc->'catalogue' IS NOT NULL AND doc->'labels' IS NOT NULL FROM resource WHERE id=$1",
+            )
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            (backed(&pool, &id).await.catalogue_card.is_some(), marked)
+        }
+    };
+    import(&pool, Catalogue::Wikidata, &[adams()]).await;
+    let article = tagged(&pool, ARTICLE).await;
+    join::referenced(&pool, &cfg, std::slice::from_ref(&article)).await;
+    assert_eq!(mark(article.clone()).await, (true, true));
+    let keys = catalogue_keys(&pool, &article).await;
+    assert!(!keys.is_empty());
+
+    // The catalogue switched off: the start's sweep.
+    block(true).await;
+    assert!(join::sweep(&pool, &[], false).await.is_err());
+    assert_eq!(mark(article.clone()).await, (true, true));
+    assert_eq!(catalogue_keys(&pool, &article).await, keys);
+    block(false).await;
+    assert_eq!(join::sweep(&pool, &[], false).await.unwrap(), 1);
+    assert_eq!(mark(article.clone()).await, (false, false));
+    assert!(catalogue_keys(&pool, &article).await.is_empty());
+
+    // On again, then the card removed upstream: the join check.
+    join::referenced(&pool, &cfg, std::slice::from_ref(&article)).await;
+    assert_eq!(mark(article.clone()).await, (true, true));
+    store::remove(&pool, Catalogue::Wikidata, &["Q42".to_owned()], None)
+        .await
+        .unwrap();
+    block(true).await;
+    let _ = join::drain(&pool, &cfg, 100).await;
+    assert_eq!(mark(article.clone()).await, (true, true));
+    block(false).await;
+    sqlx::query("UPDATE catalogue_join_due SET due_at=now()")
+        .execute(&pool)
+        .await
+        .unwrap();
+    drain(&pool, &cfg).await;
+    assert_eq!(mark(article.clone()).await, (false, false));
+}
+
 /// A card typed as an event (an event, a festival, a sports event) backs no link, even one shared
 /// for the first time (no card of its own yet, so no type of its own): the link is fetched, with
 /// its event schedule. Another catalogue's card of the same thing that is no event still backs it.

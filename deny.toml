@@ -16,10 +16,11 @@ ignore = [
     # time) reaches only the Flathub AppStream reader (catalogue/software.rs), a file from
     # Flathub's own server: the page readers read attributes unchecked, and the OSM change reader
     # stops at 64. RUSTSEC-2026-0195 (NsReader keeps every namespace declaration of a tag) reaches
-    # the feed reader (resolver/web.rs), bounded by the 1 MiB body cap. The releases without them
+    # the feed reader (resolver/web.rs), which reads at most 1 MiB of a body and stops when its
+    # parse job is over. The releases without them
     # read text and entity references as separate events, a change to all five XML readers.
     { id = "RUSTSEC-2026-0194", reason = "reaches only Flathub's AppStream file; later releases change text reading" },
-    { id = "RUSTSEC-2026-0195", reason = "bounded by the 1 MiB body cap; later releases change text reading" },
+    { id = "RUSTSEC-2026-0195", reason = "the feed reader reads at most 1 MiB, within its parse job's time; later releases change text reading" },
     # chrono and chrono-tz have no maintainer; no release replaces them, and sqlx's chrono types
     # and the time-zone code use them throughout. Not a known vulnerability.
     { id = "RUSTSEC-2026-0543", reason = "chrono unmaintained, no replacement release; not a vulnerability" },

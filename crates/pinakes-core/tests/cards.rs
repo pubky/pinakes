@@ -34,9 +34,9 @@ impl Transport for TransportMock {
             .unwrap()
             .push((u.to_string(), options.accept.clone()));
         let (ct,body)=match u.host_str().unwrap() {
-            "openlibrary.org" => ("application/json",json!({"ISBN:9780140328721":{"title":"Matilda","authors":[{"name":"Roald Dahl"}],"cover":{"medium":"https://images.example/book.jpg"}}}).to_string()),
+            "openlibrary.org" => ("application/json",json!({"ISBN:9780140328721":{"title":"Matilda","authors":[{"name":"Roald Dahl"}],"cover":{"medium":"https://images.example.org/book.jpg"}}}).to_string()),
             "doi.org" => {assert_eq!(options.accept.as_deref(),Some("application/vnd.citationstyles.csl+json"));("application/json",json!({"type":"article-journal","title":"A paper","author":[{"given":"A","family":"Writer"}]}).to_string())},
-            "www.youtube.com" => ("application/json",json!({"type":"video","title":"Video","thumbnail_url":"https://images.example/video.jpg","html":"<script>never store this</script>"}).to_string()),
+            "www.youtube.com" => ("application/json",json!({"type":"video","title":"Video","thumbnail_url":"https://images.example.org/video.jpg","html":"<script>never store this</script>"}).to_string()),
             "ap.example" => {
                 if u.path()=="/page" {("text/html","<title>Fallback</title><link rel='alternate' type='application/activity+json' href='/actor'>".into())}
                 else {assert_eq!(options.accept.as_deref(),Some("application/activity+json"));("application/activity+json",json!({"id":"https://ap.example/actor","type":"Person","preferredUsername":"alice","summary":"<p>About Alice</p>","icon":{"url":"/avatar.png"}}).to_string())}
@@ -138,13 +138,13 @@ async fn optional_fetch_policy_and_metrics() {
                 bail!("upstream failed");
             }
             let body = if embed {
-                json!({"type":"video","title":"Embed fallback","thumbnail_url":"https://images.example/embed.jpg"}).to_string()
+                json!({"type":"video","title":"Embed fallback","thumbnail_url":"https://images.example.org/embed.jpg"}).to_string()
             } else if u.path() == "/incomplete" {
                 "<title>Incomplete</title>".into()
             } else if u.path() == "/no-player" {
-                r#"<script type="application/ld+json">{"@type":"Article","name":"Complete","image":"https://images.example/page.jpg"}</script>"#.into()
+                r#"<script type="application/ld+json">{"@type":"Article","name":"Complete","image":"https://images.example.org/page.jpg"}</script>"#.into()
             } else {
-                r#"<head><meta name="twitter:player" content="https://player.vimeo.com/video/1"></head><script type="application/ld+json">{"@type":"Article","name":"Complete","image":"https://images.example/page.jpg"}</script>"#.into()
+                r#"<head><meta name="twitter:player" content="https://player.vimeo.com/video/1"></head><script type="application/ld+json">{"@type":"Article","name":"Complete","image":"https://images.example.org/page.jpg"}</script>"#.into()
             };
             Ok(Fetched {
                 truncated: u.path() == "/truncated",
@@ -514,7 +514,7 @@ async fn registry_identifiers_negotiation_discovery_and_switches() {
 /// show's card has none.
 #[test]
 fn a_feed_item_carries_its_enclosure() {
-    let body = r#"<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Show</title><itunes:author>Host</itunes:author><item><title>Latest</title><guid isPermaLink="false">ep-2</guid><enclosure url="https://cdn.example/pts/redirect.mp3/media.example/ep-2.mp3" length="57000000" type="audio/mpeg"/><itunes:duration>59:17</itunes:duration></item><item><title>First</title><guid isPermaLink="false">ep-1</guid><enclosure url="https://cdn.example/ep-1.mp3" length="1000" type="audio/mpeg"/><itunes:duration>61</itunes:duration></item></channel></rss>"#;
+    let body = r#"<rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Show</title><itunes:author>Host</itunes:author><item><title>Latest</title><guid isPermaLink="false">ep-2</guid><enclosure url="https://cdn.example.org/pts/redirect.mp3/media.example/ep-2.mp3" length="57000000" type="audio/mpeg"/><itunes:duration>59:17</itunes:duration></item><item><title>First</title><guid isPermaLink="false">ep-1</guid><enclosure url="https://cdn.example.org/ep-1.mp3" length="1000" type="audio/mpeg"/><itunes:duration>61</itunes:duration></item></channel></rss>"#;
     let f = common::fetched(
         "https://show.example/".parse().unwrap(),
         200,
@@ -528,7 +528,7 @@ fn a_feed_item_carries_its_enclosure() {
     assert_eq!(
         d.stream,
         Some(pinakes_core::model::Stream {
-            url: "https://cdn.example/pts/redirect.mp3/media.example/ep-2.mp3".into(),
+            url: "https://cdn.example.org/pts/redirect.mp3/media.example/ep-2.mp3".into(),
             media_type: "audio/mpeg".into(),
             duration_s: Some(59 * 60 + 17),
             preview: false,
@@ -612,7 +612,7 @@ fn podcast_selection_and_schema_media_keys() {
 fn a_feed_cut_off_at_the_cap_reads_to_its_last_whole_item() {
     let head = r#"<?xml version="1.0"?><rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"><channel><title>Long Show</title>"#;
     let item = |n: usize| {
-        format!("<item><title>Episode {n}</title><guid>e{n}</guid><description><![CDATA[<p>Notes {n}</p>]]></description><enclosure url=\"https://cdn.example/{n}.mp3\" type=\"audio/mpeg\"/></item>")
+        format!("<item><title>Episode {n}</title><guid>e{n}</guid><description><![CDATA[<p>Notes {n}</p>]]></description><enclosure url=\"https://cdn.example.org/{n}.mp3\" type=\"audio/mpeg\"/></item>")
     };
     let whole: String = (1..=3).map(item).collect();
     // Cut inside the fourth item's CDATA section.
@@ -1286,7 +1286,7 @@ async fn nothing_stored_names_a_credential_but_its_own_link(pool: sqlx::PgPool) 
     };
     let uri = "https://cal.example/feed.ics?token=OWN";
     let id = store::ensure_resource(&pool, uri).await.unwrap();
-    let leaked = "https://cdn.example/x.png?sig=SECRET";
+    let leaked = "https://cdn.example.org/x.png?sig=SECRET";
     let mut d = ResourceMeta::new(uri, "web", 3600);
     d.name = Some("Calendar".into());
     d.image = Some(leaked.into());
@@ -1335,7 +1335,7 @@ async fn a_card_kept_as_stored_is_written_without_a_credential(pool: sqlx::PgPoo
     d.name = Some("Kept".into());
     store::save_document(&pool, &id, 0, &d).await.unwrap();
     // As an earlier build stored it.
-    sqlx::query("UPDATE resource SET doc=jsonb_set(doc,'{image}',to_jsonb('https://cdn.example/x.png?sig=SECRET'::text)) WHERE id=$1")
+    sqlx::query("UPDATE resource SET doc=jsonb_set(doc,'{image}',to_jsonb('https://cdn.example.org/x.png?sig=SECRET'::text)) WHERE id=$1")
         .bind(&id)
         .execute(&pool)
         .await
@@ -1488,7 +1488,7 @@ async fn advertised_oembed_uses_policy_and_origin_checks() {
         async fn get(&self, u: &Url, _: &[SocketAddr]) -> Result<Fetched> {
             self.seen.lock().unwrap().push(u.to_string());
             let body = if u.path().contains("embed") {
-                json!({"title":"Embed","thumbnail_url":"https://images.example/image.jpg"})
+                json!({"title":"Embed","thumbnail_url":"https://images.example.org/image.jpg"})
                     .to_string()
             } else {
                 format!("<title>Title</title>{}<link rel='alternate' type='application/json+oembed' href='{}'>",if self.complete {"<meta property='og:image' content='/image.jpg'>"}else{""},self.target)
@@ -1922,7 +1922,7 @@ async fn json_ld_names_the_object_unless_its_provider_names_the_link_exactly() {
                     "application/json",
                     json!({"type": "video", "title": "Provider title",
                            "author_name": blank("Provider author"),
-                           "thumbnail_url": blank("https://cdn.example/provider.jpg")})
+                           "thumbnail_url": blank("https://cdn.example.org/provider.jpg")})
                     .to_string(),
                 )
             } else {

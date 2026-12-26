@@ -1054,6 +1054,8 @@ pub(crate) fn feed_words(s: &str, html: bool) -> String {
 }
 /// An XML feed's root, then its own title and description (before its first item or entry), read
 /// as a stream: a body cut at the page cap reads as well as a whole one, and the read stops early.
+/// No more than `BODY_CAP` bytes are read, whatever the page's own cap, and none once the parse job
+/// is over (`html::job_over`).
 fn xml_feed(body: &str) -> Option<(Option<String>, Option<String>)> {
     use quick_xml::{events::Event, name::ResolveResult, NsReader};
     const ATOM: &[u8] = b"http://www.w3.org/2005/Atom";
@@ -1062,6 +1064,7 @@ fn xml_feed(body: &str) -> Option<(Option<String>, Option<String>)> {
         b"http://purl.org/rss/1.0/",
         b"http://my.netscape.com/rdf/simple/0.9/",
     ];
+    let body = &body[..body.floor_char_boundary(super::egress::BODY_CAP)];
     let mut reader = NsReader::from_str(body);
     // The element depth at which the feed's own fields sit, once the root is known.
     let mut fields = None;
@@ -1072,6 +1075,9 @@ fn xml_feed(body: &str) -> Option<(Option<String>, Option<String>)> {
     // An RDF document is a feed only with an RSS 1.0 (or 0.90) channel.
     let (mut rdf, mut rdf_channel) = (false, false);
     for _ in 0..4096 {
+        if super::html::job_over() {
+            return None;
+        }
         let Ok((ns, event)) = reader.read_resolved_event() else {
             break;
         };
@@ -2397,6 +2403,22 @@ mod tests {
         // A JSON body that only names jsonfeed.org elsewhere is no feed.
         let other = r#"{"version":"2","home":"https:\/\/jsonfeed.org\/","title":"Other"}"#;
         assert_eq!(feed("application/json", other), None);
+    }
+    /// An XML feed is read up to the body cap, cut between two characters, however long the page
+    /// it came in may be: a title past it is not read.
+    #[test]
+    fn a_feed_is_read_up_to_the_body_cap() {
+        let titled = |padding: usize| {
+            let body = format!(
+                "<rss><channel><!--{}--><title>Far</title></channel></rss>",
+                "é".repeat(padding / 2)
+            );
+            feed("text/html", &body)
+        };
+        let cap = super::super::egress::BODY_CAP;
+        assert_eq!(titled(cap / 2), Some((Some("Far".into()), None)));
+        assert_eq!(titled(cap), Some((None, None)));
+        assert_eq!(titled(cap + 1000), Some((None, None)));
     }
     /// A feed is a DataFeed named by its own title on every route: Atom (bitcoinops.org's,
     /// served as `application/xml`; GitHub's releases), JSON Feed (jsonfeed.org's own), RSS and

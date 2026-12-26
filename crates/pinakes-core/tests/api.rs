@@ -3928,7 +3928,7 @@ async fn a_card_carries_its_stream(pool: PgPool) {
     doc.set_type("PodcastEpisode");
     doc.name = Some("Episode One".into());
     doc.stream = pinakes_core::model::Stream::public(
-        "https://cdn.podcast.example/episode-1.mp3",
+        "https://cdn.example.org/episode-1.mp3",
         "audio/mpeg",
         Some(1800),
         false,
@@ -3941,7 +3941,7 @@ async fn a_card_carries_its_stream(pool: PgPool) {
         .unwrap();
     let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
     let stream = json!({
-        "url": "https://cdn.podcast.example/episode-1.mp3",
+        "url": "https://cdn.example.org/episode-1.mp3",
         "type": "audio/mpeg",
         "duration_s": 1800,
         "preview": false

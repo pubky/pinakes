@@ -231,7 +231,7 @@ collapsed. Its `name` is the start of the text on one line.
 | `type` | The schema.org type (`MusicEvent`, `Book`, `Place`, …), or one of Pinakes's own types for what schema.org has no class for: `BitcoinBlock`, `BitcoinTransaction`, `BitcoinAddress`, `LightningNode` and `LightningChannel` (each a child of `Thing`) |
 | `type_path` | The type's ancestors, root first (`["Thing", "Event", "MusicEvent"]`): the types a `type=` search matches it by |
 | `name`, `description` | Display text |
-| `image` | An image URL. Images point to their origin and are never proxied. A web image (`https` or `http`) is on a named host: never an IP address, `localhost`, a single-label name or a link with a user. |
+| `image` | An image URL. Images point to their origin and are never proxied. It is a web link (`https` or `http`) on a public host name, or a Pubky file (`pubky://…`): never another scheme, an IP address, `localhost`, a name of a local network (a single label, a private suffix such as `.local`, `.lan` or `.internal`, or no public suffix) or a link with a user. |
 | `stream` | Audio a client can play, `{url, type, duration_s, preview}` ([Stream](#stream)). Absent when the card has none. |
 | `embed` | The frame that shows the link as its own site does, `{provider, kind, src, height, aspect, allow, autoplay_param}` ([Embed](#embed)). `null` when there is none and on a `missing` card. |
 | `post` | On a social post's card: the post as its network shows it, to draw it the way the network's own embed does: author, text with its links, photos and videos, the quoted post and counts ([Post](#post)). Absent on every other card, on a blocked card and on a `missing` one. |
@@ -456,8 +456,9 @@ recordings:
 
 Only a public, direct link is a stream:
 
-- `https` or `http` on a named host: no IP address, `localhost` or single-label name, and no
-  user or password;
+- `https` or `http` on a public host name: no IP address, `localhost`, name of a local network (a
+  single label, a private suffix such as `.local`, or no public suffix) or name on a well-known
+  service that resolves names to private addresses, and no user or password;
 - no query parameter that signs the link or makes it expire (`sig`, `hdnea`, `hmac`, `auth`,
   `expires`, `exp`, `policy`, `Key-Pair-Id`, any `X-Amz-…` or `X-Goog-…`, any name with `token`
   or `signature` in it), so a link that stops working, or works only for whom it was made, is
@@ -606,7 +607,7 @@ Every image and video `post` names is on the network's own servers (`pbs.twimg.c
 `video.twimg.com`, `cdn.bsky.app`, `video.bsky.app`, a Mastodon server's files, Instagram's and
 Telegram's CDNs). Pinakes fetches none of them and proxies none; a client that must not contact a
 network before a press fetches them through its own server. Every URL is an `https` or `http`
-link on a named host, at most 2,048 bytes; `video_url` is `https`.
+link on a public host name, at most 2,048 bytes; `video_url` is `https`.
 
 The older fields stay as they were for older clients: `name` and `description` are the start of the
 text, `image` is the first photo or video still (none when the media is sensitive; the author's
@@ -1744,7 +1745,10 @@ credential when it has:
   and a digit, or 16 or more with an upper case letter right after a lower case one
   (`sid=3243128`, `session=keynote`, `session=keynote2025` or `session=Plenary-Session-Day` names
   a record);
-- a key such as `token`, `access_token`, `key`, `sig`, `signature`, `jwt`, `authorization` or
+- `code` beside `state`, both with a value, in one query or fragment: the answer of an OAuth
+  sign-in. A `code` alone is none;
+- a key such as `token`, `access_token`, `key`, `sig`, `signature`, `jwt`, `authorization`,
+  `authorization_code` or
   `connect.sid` (`capability::CREDENTIAL_KEYS`), or one that ends like `client_secret`, `X-Api-Key`,
   `access_key`, `auth_token` or `session_id` once its case and everything but its ASCII letters
   and digits are set aside (`api key`, `user[password]` and `k-e-y` count too). A public list's

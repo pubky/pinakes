@@ -1451,10 +1451,10 @@ async fn a_calendar_stores_no_credential_in_its_occurrences_or_fetch_state(pool:
         etag: Some("e1".into()),
         last_modified: None,
     });
-    container.occurrences[0].doc.image = Some("https://img.example/0.png?sig=SECRET".into());
+    container.occurrences[0].doc.image = Some("https://img.example.org/0.png?sig=SECRET".into());
     store::save_document(&pool, &id, 0, &d).await.unwrap();
     // As an earlier build stored it, then cancelled by a delta.
-    sqlx::query("UPDATE occurrence SET doc=jsonb_set(doc,'{image}',to_jsonb('https://img.example/1.png?sig=SECRET'::text)) WHERE resource_id=$1 AND uid='1'")
+    sqlx::query("UPDATE occurrence SET doc=jsonb_set(doc,'{image}',to_jsonb('https://img.example.org/1.png?sig=SECRET'::text)) WHERE resource_id=$1 AND uid='1'")
         .bind(&id)
         .execute(&pool)
         .await
