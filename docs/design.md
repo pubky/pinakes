@@ -387,12 +387,14 @@ tables:
 | `group_unit`, `resource_group`, `group_override` | Group membership (each unit's group), each unit's grouping keys, and operator curation |
 | `resource_key`, `resource_fact`, `derived_link` | What the also-on sources found |
 | `resource_change` | The change journal |
+| `suppression`, `suppression_address`, `suppression_card`, `suppressed_card`, `suppression_log` | What was taken down and by whom, every address and catalogue place it is down under, the catalogue cards set apart, and the log ([taking an item down](operations.md#take-an-item-down)) |
 | `osm_place` | OpenStreetMap-derived facts (published as the ODbL dump) |
 | `catalogue_card`, `catalogue_state` | Items of the open catalogues, one card each, and each catalogue's import state ([catalogues](operations.md#catalogues)) |
 | `catalogue_join_due`, `catalogue_extras` | Links whose join with the catalogues is to be checked again, and the background extras (a Wikipedia summary, a DOI's landing pages) of cards built from catalogue cards ([shared links](operations.md#shared-links-a-catalogue-holds)) |
 | `catalogue_enrichment` | What open databases said about a catalogue card's identifiers: an image with its credit, its pages ([images](operations.md#images-of-catalogue-cards)) |
 
 The index is derived data: replaying the Nexus feed and reading every link again rebuilds it.
-Operator curation (`group_override`) and the change journal (`resource_change`) are not derived,
-so those two are the tables to back up
+Operator curation (`group_override`), what was taken down (`suppression`, `suppression_address`,
+`suppression_card`, `suppression_log`) and the change journal (`resource_change`) are not derived, so those are the
+tables to back up
 ([Database](operations.md#database)).

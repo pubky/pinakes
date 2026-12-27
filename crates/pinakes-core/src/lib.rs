@@ -50,6 +50,7 @@ pub mod source;
 pub mod sources;
 pub(crate) mod spatial;
 pub mod store;
+pub mod suppression;
 pub mod telemetry;
 #[cfg(any(test, feature = "test-util"))]
 pub mod test_support;

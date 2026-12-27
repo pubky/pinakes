@@ -32,6 +32,8 @@ MIGRATIONS = {
                                        'b81703355249874768cb56679f84f30c',
     '0003_previewed_links.sql': '10e57f3041b3041425fc201002c11c5e5772e27c67fd01f4ad1bd9b070373964'
                                 '749d129222dfadbd22807b13fb0a70c1',
+    '0004_suppression.sql': '75ae2241cf2cf42c9e2ff5d62707e88426d08ff4eb0fd0ddc97de2474a6470cc'
+                            '2b8f48a1eeb73c2ef89e29c6eb229f0b',
 }
 
 

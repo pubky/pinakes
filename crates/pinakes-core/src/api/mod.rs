@@ -43,6 +43,7 @@ mod error;
 mod music_identity;
 mod occurrences;
 mod state;
+mod suppressions;
 
 pub use card::{
     AlsoOn, Because, Card, Details, GroupRef, OccurrenceKey, OrganizerRef, Replaced,
@@ -401,6 +402,7 @@ fn rest_routes() -> Router<AppState> {
         .route("/v1/resources/{id}/collections", get(collections::list))
         .route("/v1/occurrences/lookup", post(occurrences::lookup))
         .route("/v1/resolve", post(resolve))
+        .route("/v1/suppressions/log", get(suppressions::public_log))
         .route("/v1/openapi.json", get(openapi))
         .route("/v1/dumps/osm_place.ndjson.gz", get(osm_dump))
 }
@@ -570,6 +572,7 @@ fn rejection_message(method: &axum::http::Method, path: &str, status: StatusCode
         "/v1/changes/lookup" | "/v1/occurrences/lookup" => {
             "the body must be a JSON object with `resource_ids` or `uris`, arrays of strings"
         }
+        "/v1/suppressions" => "the body must be a JSON object with a `uri` or an `id`, and a `reason` (illegal, child_safety, copyright, personal_data, abuse, malware, spam or other)",
         p if p.starts_with("/v1/groups/") => {
             "the body must be a JSON object with a `members` array"
         }
@@ -1266,7 +1269,8 @@ pub(crate) async fn with_refs<'a>(
     music_identity::images(pool, &mut cards).await?;
     member_embeds(pool, &mut cards).await?;
     collections::count(pool, cards.iter_mut().map(|c| &mut **c)).await?;
-    episodes::on_cards(pool, cards).await
+    episodes::on_cards(pool, cards.iter_mut().map(|c| &mut **c)).await?;
+    crate::suppression::strip(pool, cards).await
 }
 /// A tagged member as `member_embeds` reads it: ID, URI, whether it is `missing`, the keys
 /// `EmbedDoc` reads (only when its link names no frame), its type path, whether it is an OSM row.
@@ -1335,8 +1339,8 @@ async fn member_embeds(pool: &PgPool, cards: &mut [&mut Card]) -> Result<(), Api
 /// expressions): with `events`, the same-event hint for an event and, for an app's store card, up
 /// to `n` other store cards with its `app_match` fact (the same website host and name), each with
 /// score 1, by URI; with `recordings`, the same-recording hint for a recording
-/// ([`same_recording_sql`]); else `NULL`. An alias, a missing card, a link somebody only previewed
-/// (`only_previewed`) and a member of the card's own group are never named.
+/// ([`same_recording_sql`]); else `NULL`. An alias, a missing card, a suppressed card, a link somebody
+/// only previewed (`only_previewed`) and a member of the card's own group are never named.
 pub(crate) fn maybe_same_sql(
     unit: &str,
     type_path: &str,
@@ -1350,7 +1354,7 @@ pub(crate) fn maybe_same_sql(
          FROM (SELECT DISTINCT same_r.id,same_r.uri,same_r.host,same_r.doc->>'site' AS site FROM resource_fact same_f \
          JOIN resource_fact same_g ON same_g.name='app_match' AND same_g.value=same_f.value AND same_g.resource_id<>same_f.resource_id AND same_g.expires_at>now() AND same_g.source NOT IN (SELECT source FROM also_on_source_off) \
          JOIN resource same_r ON same_r.id=same_g.resource_id \
-         WHERE same_f.resource_id={unit} AND same_f.name='app_match' AND same_f.expires_at>now() AND same_f.source NOT IN (SELECT source FROM also_on_source_off) AND same_r.status<>'missing' \
+         WHERE same_f.resource_id={unit} AND same_f.name='app_match' AND same_f.expires_at>now() AND same_f.source NOT IN (SELECT source FROM also_on_source_off) AND same_r.status<>'missing' AND NOT same_r.suppressed \
          AND NOT EXISTS (SELECT 1 FROM resource_alias same_alias WHERE same_alias.alias_id=same_r.id) AND NOT only_previewed(same_r.id) \
          AND NOT EXISTS (SELECT 1 FROM group_unit same_a JOIN group_unit same_b ON same_b.group_id=same_a.group_id WHERE same_a.unit_id={unit} AND same_b.unit_id=same_r.id AND same_a.group_id IS NOT NULL) \
          ORDER BY same_r.uri LIMIT {n}) same_app) END)"
@@ -4192,7 +4196,7 @@ async fn rank_prefix(
         whole: next.is_none(),
     }))
 }
-#[utoipa::path(get,tag="Search",path="/v1/search",params(SearchQuery),responses((status=200,body=SearchResponse,description="A page of cards"),(status=304,description="ETag unchanged"),(status=400,description="Invalid or unavailable filter"),(status=501,description="wot_2 asked of an instance whose Nexus serves no reach set"),(status=502,description="Nexus reach unavailable"),(status=429,description="Over the per-client budget: a search costs a unit, and more with `reach`, `boost`, `related`, `facet` or `sort=trending`"),(status=503,description="Search is busy: the text index had no turn for a text search, the search ran past its time (`limits.search_index_budget_ms`), or its client runs its share of turns already; or a facet, trending or related search found none of its turns (`limits.search_heavy_searches`) within `limits.search_heavy_wait_ms`; or a search Postgres reads whole outside a text turn found none of `limits.search_plain_reads` within it, or its read ran past the statement timeout",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))))]
+#[utoipa::path(get,tag="Search",path="/v1/search",params(SearchQuery),responses((status=200,body=SearchResponse,description="A page of cards"),(status=304,description="ETag unchanged"),(status=400,description="Invalid or unavailable filter"),(status=451,description="The item `related` names was taken down on this instance"),(status=501,description="wot_2 asked of an instance whose Nexus serves no reach set"),(status=502,description="Nexus reach unavailable"),(status=429,description="Over the per-client budget: a search costs a unit, and more with `reach`, `boost`, `related`, `facet` or `sort=trending`"),(status=503,description="Search is busy: the text index had no turn for a text search, the search ran past its time (`limits.search_index_budget_ms`), or its client runs its share of turns already; or a facet, trending or related search found none of its turns (`limits.search_heavy_searches`) within `limits.search_heavy_wait_ms`; or a search Postgres reads whole outside a text turn found none of `limits.search_plain_reads` within it, or its read ran past the statement timeout",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))))]
 pub async fn search(
     State(state): State<AppState>,
     Query(q): Query<SearchQuery>,
@@ -4326,6 +4330,9 @@ async fn search_in_turn(
     let client_ip = client.as_ref().map(|axum::Extension(ClientAddr(ip))| *ip);
     // Held to the end of the search (a binding, not `_`).
     let mut _heavy_turn = None;
+    if let Some(id) = &q.related {
+        crate::suppression::refuse(&state.pool, id).await?;
+    }
     // `related`: the resource's root (an alias reads as it).
     let related: Option<String> = match &q.related {
         Some(id) => Some(
@@ -5049,7 +5056,7 @@ fn push_related_sets(
         .push_bind(seed.to_owned())
         .push("::text AS resource_id UNION SELECT u.resource_id FROM group_unit u WHERE u.group_id=(SELECT group_id FROM group_unit WHERE unit_id=")
         .push_bind(seed.to_owned())
-        .push(" AND group_id IS NOT NULL)), related_sources AS (SELECT s.resource_id FROM related_seed s JOIN resource d ON d.id=s.resource_id WHERE coalesce(d.doc->'attributes'->>'opted_out','')<>'true'), related_ids AS (SELECT i.resource_id FROM (SELECT resource_id FROM related_sources UNION SELECT alias_id FROM resource_alias WHERE root_id IN (SELECT resource_id FROM related_sources)) i CROSS JOIN LATERAL (SELECT f.created_at FROM reference f WHERE f.resource_id=i.resource_id AND f.kind='tag' AND f.created_at>=")
+        .push(" AND group_id IS NOT NULL)), related_sources AS (SELECT s.resource_id FROM related_seed s JOIN resource d ON d.id=s.resource_id WHERE NOT d.suppressed AND coalesce(d.doc->'attributes'->>'opted_out','')<>'true'), related_ids AS (SELECT i.resource_id FROM (SELECT resource_id FROM related_sources UNION SELECT alias_id FROM resource_alias WHERE root_id IN (SELECT resource_id FROM related_sources)) i CROSS JOIN LATERAL (SELECT f.created_at FROM reference f WHERE f.resource_id=i.resource_id AND f.kind='tag' AND f.created_at>=")
         .push_bind(since)
         .push(" AND f.created_at<=")
         .push_bind(at)
@@ -6036,12 +6043,17 @@ async fn read(
             .bind(same_recording(config))
             .fetch_optional(pool)
             .await?;
+    // Taken down since the request's own check.
+    if value.as_ref().is_some_and(|v| v["suppressed"] == true) {
+        return Err(crate::suppression::unavailable());
+    }
     let Some(mut detail) = value.as_ref().map(detail).transpose()? else {
         return Ok(None);
     };
     enrichment::open(pool, config, images, &mut detail.card, LINKS_READ).await;
     with_refs(pool, std::iter::once(&mut detail.card)).await?;
     music_identity::keys(pool, &mut detail).await?;
+    crate::suppression::strip_detail(pool, &mut detail).await?;
     shown_detail(&mut detail, config);
     Ok(Some(detail))
 }
@@ -6074,7 +6086,7 @@ fn tagged<T: Serialize>(headers: &HeaderMap, value: &T) -> Result<Response, ApiE
     );
     Ok(response)
 }
-#[utoipa::path(get,tag="Previews",path="/v1/resources/{id}",params(("id"=String,Path,description="32 lowercase hex resource ID")),responses((status=200,body=ResourceDetail,description="The card"),(status=304,description="ETag unchanged"),(status=400,description="Invalid ID"),(status=404,description="Unknown resource")))]
+#[utoipa::path(get,tag="Previews",path="/v1/resources/{id}",params(("id"=String,Path,description="32 lowercase hex resource ID")),responses((status=200,body=ResourceDetail,description="The card"),(status=304,description="ETag unchanged"),(status=400,description="Invalid ID"),(status=404,description="Unknown resource"),(status=451,description="The item was taken down on this instance")))]
 pub async fn resource(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -6083,6 +6095,7 @@ pub async fn resource(
     if !model::valid_id(&id) {
         return Err(ApiError::bad("invalid resource ID"));
     }
+    crate::suppression::refuse(&state.pool, &id).await?;
     let detail = match read(&state.pool, state.images.as_ref(), &id, &state.config).await? {
         Some(detail) => {
             opened(&state, &detail).await;
@@ -6251,6 +6264,7 @@ async fn read_unshared_with(
         enrichment::open(pool, config, images, &mut detail.card, links).await;
     }
     with_refs(pool, std::iter::once(&mut detail.card)).await?;
+    crate::suppression::strip_detail(pool, &mut detail).await?;
     Ok(Some(detail))
 }
 
@@ -6890,11 +6904,14 @@ async fn place_hints(
     also.retain(|a| seen.insert(a.uri.clone()));
     let mut seen = std::collections::HashSet::new();
     maybe.retain(|m| seen.insert(m.uri.clone()));
+    if maybe.is_empty() && also.is_empty() {
+        return Ok(());
+    }
     if !maybe.is_empty() {
         card.maybe_same.get_or_insert_with(Vec::new).extend(maybe);
     }
     card.also_on.extend(also);
-    Ok(())
+    crate::suppression::strip(pool, std::iter::once(card)).await
 }
 #[derive(Deserialize, IntoParams)]
 #[serde(deny_unknown_fields)]
@@ -6904,7 +6921,7 @@ pub struct ByUri {
 }
 /// One link's card by its URI, as `POST /v1/resources/lookup` answers for it: a link Pinakes
 /// does not know is a 404 and is not fetched (`POST /v1/resolve` resolves it).
-#[utoipa::path(get,tag="Previews",path="/v1/resources/by-uri",params(ByUri),responses((status=200,body=ResourceDetail,description="The card"),(status=304,description="ETag unchanged"),(status=400,description="Invalid URI"),(status=404,description="Unknown link; nothing is fetched")))]
+#[utoipa::path(get,tag="Previews",path="/v1/resources/by-uri",params(ByUri),responses((status=200,body=ResourceDetail,description="The card"),(status=304,description="ETag unchanged"),(status=400,description="Invalid URI"),(status=404,description="Unknown link; nothing is fetched"),(status=451,description="The item was taken down on this instance")))]
 pub async fn by_uri(
     State(state): State<AppState>,
     headers: HeaderMap,
@@ -6924,6 +6941,7 @@ async fn read_by_uri(
     let id = model::identity(&q.uri)
         .map_err(|e| ApiError::bad(e.to_string()))?
         .0;
+    crate::suppression::refuse_uri(&state.pool, &q.uri).await?;
     let images = state.images.as_ref();
     let mut detail = read(&state.pool, images, &id, &state.config).await?;
     let root = static_root_id(&q.uri);
@@ -7017,6 +7035,8 @@ pub async fn lookup(
             }
         }
     }
+    // An item that is down is left out as an unknown one is.
+    let ids = crate::suppression::shown(&state.pool, ids).await?;
     // Only the first entries move up the refresh queue, so one lookup can't put 500 in front.
     let expedited = &ids[..ids.len().min(LOOKUP_EXPEDITED)];
     let roots: Vec<String> = sqlx::query_scalar("SELECT coalesce(a.root_id,w.id) FROM unnest($1::text[]) w(id) LEFT JOIN resource_alias a ON a.alias_id=w.id").bind(expedited).fetch_all(&state.pool).await?;
@@ -7025,7 +7045,7 @@ pub async fn lookup(
     let rows:Vec<(i64,Value)>=sqlx::query_as(&[
             "SELECT wanted.n,to_jsonb(r)||jsonb_build_object('group',CASE WHEN $2 THEN group_hint(r.id) END,'maybe_same',",
             &maybe_same_sql("r.id", "r.type_path", 3, "$3", "$4"),
-            ",'also_on',also_on(r.id,r.id,8,$2)) FROM unnest($1::text[]) WITH ORDINALITY AS wanted(id,n) LEFT JOIN resource_alias a ON a.alias_id=wanted.id JOIN resource_document r ON r.id=coalesce(a.root_id,wanted.id) ORDER BY wanted.n",
+            ",'also_on',also_on(r.id,r.id,8,$2)) FROM unnest($1::text[]) WITH ORDINALITY AS wanted(id,n) LEFT JOIN resource_alias a ON a.alias_id=wanted.id JOIN resource_document r ON r.id=coalesce(a.root_id,wanted.id) WHERE NOT r.suppressed ORDER BY wanted.n",
         ]
         .concat()).bind(&ids).bind(state.config.groups.enabled).bind(same_event(&state.config)).bind(same_recording(&state.config)).fetch_all(&state.pool).await?;
     let found: std::collections::HashSet<i64> = rows.iter().map(|(n, _)| *n).collect();
@@ -7093,7 +7113,7 @@ pub async fn lookup(
     shown(cards.iter_mut(), &state.config);
     Ok(Json(cards).into_response())
 }
-#[utoipa::path(post,tag="Previews",path="/v1/resolve",request_body=ResolveRequest,responses((status=200,body=ResourceDetail,description="The card"),(status=202,body=ResourceDetail,description="Queued; poll resource by ID",headers(("Retry-After"=u64,description="Seconds until the next attempt, when it is put off (a missing answer waiting for the fetch that confirms it); absent while the job is queued or running"))),(status=400,description="Unsupported URI, disabled resolver, or a link that carries a credential"),(status=429,description="Preview rate limit"),(status=503,description="The instance's new previews for this hour are taken; nothing was stored",headers(("Retry-After"=u64,description="Seconds until a new preview can be taken")))))]
+#[utoipa::path(post,tag="Previews",path="/v1/resolve",request_body=ResolveRequest,responses((status=200,body=ResourceDetail,description="The card"),(status=202,body=ResourceDetail,description="Queued; poll resource by ID",headers(("Retry-After"=u64,description="Seconds until the next attempt, when it is put off (a missing answer waiting for the fetch that confirms it); absent while the job is queued or running"))),(status=400,description="Unsupported URI, disabled resolver, or a link that carries a credential"),(status=451,description="The item was taken down on this instance; nothing is fetched"),(status=429,description="Preview rate limit"),(status=503,description="The instance's new previews for this hour are taken; nothing was stored",headers(("Retry-After"=u64,description="Seconds until a new preview can be taken")))))]
 pub async fn resolve(
     State(state): State<AppState>,
     ClientAddr(client): ClientAddr,
@@ -7117,6 +7137,8 @@ pub async fn resolve(
     crate::resolver::admit(&target, &state.config).map_err(ApiError::bad)?;
     let (target_id, _, _) = model::identity(&target).map_err(|e| ApiError::bad(e.to_string()))?;
     state.preview_budget(client, &target_id).await?;
+    // An item that is down is neither stored nor fetched.
+    crate::suppression::refuse_uri(&state.pool, &uri).await?;
     // A link the instance does not know yet takes a place in its hour of new previews; when the
     // hour is full, nothing is stored. Two first requests for one link at once may both take one.
     let known: bool = sqlx::query_scalar(
@@ -7464,6 +7486,7 @@ async fn full_info(state: &AppState) -> Result<Value, ApiError> {
         lookup,
         resolve,
         info,
+        suppressions::public_log,
         openapi,
         osm_dump,
         crate::change_api::lookup,
@@ -7516,6 +7539,8 @@ async fn full_info(state: &AppState) -> Result<Value, ApiError> {
         OsmDumpRename,
         OsmDumpSuccessor,
         OsmDumpRemoved,
+        suppressions::PublicLog,
+        crate::suppression::PublicLogLine,
         crate::agents::Index,
         crate::agents::IndexLinks
     ))
@@ -7824,6 +7849,15 @@ pub fn admin_router(state: AppState) -> Router {
             "/v1/groups/{id}",
             axum::routing::put(curate_group).delete(uncurate_group),
         )
+        .route(
+            "/v1/suppressions",
+            get(suppressions::list).post(suppressions::suppress),
+        )
+        .route("/v1/suppressions/log", get(suppressions::log))
+        .route(
+            "/v1/suppressions/{id}",
+            axum::routing::delete(suppressions::lift),
+        )
         .route("/v1/resources/{id}/document", get(admin_document))
         .route("/metrics", get(metrics))
         .route("/v1/info", get(admin_info))
@@ -8028,7 +8062,7 @@ async fn group_detail(
         return Ok(None);
     };
     let keys: Vec<String> = sqlx::query_scalar(
-        "SELECT k.key FROM resource_group k JOIN group_unit u USING(unit_id) WHERE u.group_id=$1 AND NOT only_previewed(u.resource_id) GROUP BY k.key HAVING count(DISTINCT k.unit_id)>1 ORDER BY k.key",
+        "SELECT k.key FROM resource_group k JOIN group_unit u USING(unit_id) JOIN resource r ON r.id=u.resource_id WHERE u.group_id=$1 AND NOT r.suppressed AND NOT only_previewed(u.resource_id) GROUP BY k.key HAVING count(DISTINCT k.unit_id)>1 ORDER BY k.key",
     )
     .bind(id)
     .fetch_all(pool)
@@ -8036,7 +8070,7 @@ async fn group_detail(
     let rows: Vec<Value> = sqlx::query_scalar(&[
             "SELECT to_jsonb(d)||jsonb_build_object('group',group_hint(d.unit_id),'maybe_same',",
             &maybe_same_sql("d.unit_id", "d.type_path", 3, "$2", "$3"),
-            ",'also_on',also_on(d.unit_id,d.unit_id,8,true)) FROM group_unit u CROSS JOIN LATERAL (SELECT * FROM group_member_document WHERE unit_id=u.unit_id OFFSET 0) d WHERE u.group_id=$1 AND NOT only_previewed(u.resource_id) ORDER BY d.id,d.unit_id",
+            ",'also_on',also_on(d.unit_id,d.unit_id,8,true)) FROM group_unit u CROSS JOIN LATERAL (SELECT * FROM group_member_document WHERE unit_id=u.unit_id OFFSET 0) d WHERE u.group_id=$1 AND NOT only_previewed(u.resource_id) AND NOT EXISTS(SELECT 1 FROM suppression_address s WHERE s.address_id=u.resource_id) ORDER BY d.id,d.unit_id",
         ]
         .concat(),
     )
@@ -8045,8 +8079,14 @@ async fn group_detail(
     .bind(hints.1)
     .fetch_all(pool)
     .await?;
-    // Links only previewed: no group to anybody yet.
-    if rows.is_empty() && !curated {
+    // Every member is down or only previewed (an empty curated group may have none).
+    if rows.is_empty()
+        && (!curated
+            || sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM group_unit WHERE group_id=$1)")
+                .bind(id)
+                .fetch_one(pool)
+                .await?)
+    {
         return Ok(None);
     }
     let mut members = rows.iter().map(card).collect::<Result<Vec<_>, _>>()?;

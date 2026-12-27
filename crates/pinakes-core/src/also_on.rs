@@ -1383,10 +1383,11 @@ async fn subject(pool: &PgPool, id: &str) -> Result<Option<Subject>> {
     }))
 }
 /// The links a card may show besides its own (`Subject::candidates`): tagged members first, then
-/// the derived links most members name, then by URI.
+/// the derived links most members name, then by URI. None that is down: a source may ask its
+/// service about them.
 async fn candidates(pool: &PgPool, id: &str) -> Result<Vec<String>> {
     // Tagged members first, then the derived links most members name.
-    Ok(sqlx::query_scalar("WITH owners AS (SELECT $1::text AS id UNION SELECT u.resource_id FROM group_unit g JOIN group_unit u USING(group_id) WHERE g.unit_id=$1 AND g.group_id IS NOT NULL) SELECT uri FROM (SELECT r.uri,0 AS tier,0::bigint AS named FROM owners o JOIN resource r ON r.id=o.id WHERE o.id<>$1 UNION ALL SELECT l.uri,1,count(*) FROM derived_link l JOIN owners o ON o.id=l.resource_id WHERE l.expires_at>now() AND l.source NOT IN (SELECT source FROM also_on_source_off) GROUP BY l.uri) x GROUP BY uri ORDER BY min(tier),max(named) DESC,uri LIMIT $2")
+    Ok(sqlx::query_scalar("WITH owners AS (SELECT $1::text AS id UNION SELECT u.resource_id FROM group_unit g JOIN group_unit u USING(group_id) WHERE g.unit_id=$1 AND g.group_id IS NOT NULL AND NOT EXISTS(SELECT 1 FROM suppression_address s WHERE s.address_id=u.resource_id)) SELECT uri FROM (SELECT r.uri,0 AS tier,0::bigint AS named FROM owners o JOIN resource r ON r.id=o.id WHERE o.id<>$1 UNION ALL SELECT l.uri,1,count(*) FROM derived_link l JOIN owners o ON o.id=l.resource_id WHERE l.expires_at>now() AND l.source NOT IN (SELECT source FROM also_on_source_off) AND NOT EXISTS(SELECT 1 FROM suppression_address s WHERE s.address_id=l.link_id) GROUP BY l.uri) x GROUP BY uri ORDER BY min(tier),max(named) DESC,uri LIMIT $2")
         .bind(id)
         .bind(CANDIDATES)
         .fetch_all(pool)
@@ -1416,8 +1417,9 @@ pub async fn drain_leased(
 ) -> Result<usize> {
     let cfg = &cx.config.also_on;
     // Claimed rows move one lease ahead, so a crashed worker's rows come back. Each row's lease
-    // is kept: its run's outcome is written against it, not against the clock.
-    let due: Vec<(String, DateTime<Utc>)> = sqlx::query_as("UPDATE also_on_dirty SET next_attempt_at=now()+make_interval(secs => $2) WHERE resource_id IN (SELECT resource_id FROM also_on_dirty WHERE next_attempt_at<=now() ORDER BY next_attempt_at,resource_id LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING resource_id,next_attempt_at")
+    // is kept: its run's outcome is written against it, not against the clock. A link that is down
+    // is sent to no service: it waits until it is lifted.
+    let due: Vec<(String, DateTime<Utc>)> = sqlx::query_as("UPDATE also_on_dirty SET next_attempt_at=now()+make_interval(secs => $2) WHERE resource_id IN (SELECT resource_id FROM also_on_dirty WHERE next_attempt_at<=now() AND NOT EXISTS(SELECT 1 FROM suppression_address s WHERE s.address_id=resource_id) ORDER BY next_attempt_at,resource_id LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING resource_id,next_attempt_at")
         .bind(limit)
         .bind(lease.as_secs_f64())
         .fetch_all(pool)

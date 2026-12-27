@@ -368,7 +368,8 @@ Every catalogue is on by default; switch off the ones you don't want
 ### Backups
 
 Back up off-host and test your restores. Dump the whole database, not only `resource`: operator
-curation (`group_override`) and the change journal (`resource_change`) cannot be rebuilt from a
+curation (`group_override`), what was taken down (the `suppression` tables) and the change journal
+(`resource_change`) cannot be rebuilt from a
 Nexus replay. Budget backup retention apart from the database itself.
 
 ## Catalogues

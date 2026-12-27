@@ -2168,6 +2168,63 @@
         ],
         "type": "string"
       },
+      "PublicLog": {
+        "properties": {
+          "cursor": {
+            "description": "Older lines, when there are any.",
+            "format": "int64",
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "lines": {
+            "description": "Newest first.",
+            "items": {
+              "$ref": "#/components/schemas/PublicLogLine"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "lines"
+        ],
+        "type": "object"
+      },
+      "PublicLogLine": {
+        "description": "A line of the public log: what was done and why, never to what.",
+        "properties": {
+          "action": {
+            "description": "`suppressed` or `lifted`. A second `suppressed` line of an entry gives its new reason.",
+            "type": "string"
+          },
+          "date": {
+            "description": "The day it was done (UTC).",
+            "format": "date",
+            "type": "string"
+          },
+          "entry": {
+            "description": "Names one order: the lines that change or lift it carry the same. Random, so it says\nnothing about the item.",
+            "type": "string"
+          },
+          "reason": {
+            "description": "`illegal`, `child_safety`, `copyright`, `personal_data`, `abuse`, `malware`, `spam` or\n`other`.",
+            "type": "string"
+          },
+          "source": {
+            "description": "`operator`, `moderation` or `nexus`.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "entry",
+          "action",
+          "source",
+          "reason",
+          "date"
+        ],
+        "type": "object"
+      },
       "Related": {
         "description": "One object a card points at (docs/api.md, Related objects): on a Bitcoin or Lightning card,\nthe block a transaction is in, its inputs and outputs, a block's neighbours, an address's\nlatest transactions, a node's channels and peers, a channel's nodes and transactions; on a\npodcast episode's card, its show.",
         "properties": {
@@ -3611,6 +3668,9 @@
           "429": {
             "description": "Preview rate limit"
           },
+          "451": {
+            "description": "The item was taken down on this instance; nothing is fetched"
+          },
           "503": {
             "description": "The instance's new previews for this hour are taken; nothing was stored",
             "headers": {
@@ -3685,6 +3745,9 @@
           },
           "404": {
             "description": "Unknown link; nothing is fetched"
+          },
+          "451": {
+            "description": "The item was taken down on this instance"
           }
         },
         "summary": "One link's card by its URI, as `POST /v1/resources/lookup` answers for it: a link Pinakes\ndoes not know is a 404 and is not fetched (`POST /v1/resolve` resolves it).",
@@ -3884,6 +3947,9 @@
           },
           "404": {
             "description": "Unknown resource"
+          },
+          "451": {
+            "description": "The item was taken down on this instance"
           }
         },
         "tags": [
@@ -3959,6 +4025,9 @@
           },
           "404": {
             "description": "Resource not found"
+          },
+          "451": {
+            "description": "The item was taken down on this instance"
           }
         },
         "tags": [
@@ -4034,6 +4103,9 @@
           },
           "404": {
             "description": "Resource not found"
+          },
+          "451": {
+            "description": "The item was taken down on this instance"
           }
         },
         "tags": [
@@ -4144,6 +4216,9 @@
           },
           "429": {
             "description": "Over the per-client budget: a page costs one unit for each started 50 of its `limit`"
+          },
+          "451": {
+            "description": "The item was taken down on this instance"
           },
           "503": {
             "description": "No turn of `limits.search_plain_reads` within `limits.search_heavy_wait_ms`, or its client runs half of them while others wait",
@@ -4979,6 +5054,9 @@
           "429": {
             "description": "Over the per-client budget: a search costs a unit, and more with `reach`, `boost`, `related`, `facet` or `sort=trending`"
           },
+          "451": {
+            "description": "The item `related` names was taken down on this instance"
+          },
           "501": {
             "description": "wot_2 asked of an instance whose Nexus serves no reach set"
           },
@@ -5001,6 +5079,63 @@
         },
         "tags": [
           "Search"
+        ]
+      }
+    },
+    "/v1/suppressions/log": {
+      "get": {
+        "description": "What this instance took down and why, newest first, without saying what the item was: no link, ID, title or name. An item that is down answers 451.",
+        "operationId": "suppression_log",
+        "parameters": [
+          {
+            "description": "The `cursor` of the page before.",
+            "in": "query",
+            "name": "cursor",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          },
+          {
+            "description": "1 to 500, 100 without it.",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "format": "int64",
+              "maximum": 500,
+              "minimum": 1,
+              "type": [
+                "integer",
+                "null"
+              ]
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PublicLog"
+                }
+              }
+            },
+            "description": "A page of the log"
+          },
+          "400": {
+            "description": "Invalid cursor or limit"
+          },
+          "404": {
+            "description": "This instance does not publish its log (`api.suppression_log`)"
+          }
+        },
+        "tags": [
+          "Service"
         ]
       }
     }

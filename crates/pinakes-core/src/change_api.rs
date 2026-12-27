@@ -175,6 +175,8 @@ pub async fn lookup(
             since = capped_since(since, at);
         }
     }
+    // An item that is down is left out as an unknown one is.
+    let ids = crate::suppression::shown(&state.pool, ids).await?;
     Ok(query(&state, cursor, limit, ids, since)
         .await?
         .into_response())

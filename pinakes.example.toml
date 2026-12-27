@@ -398,6 +398,9 @@ cors_allow_origins = ["*"]
 swagger_ui = true
 # The MCP endpoint for AI agents at POST /mcp (docs/api.md, Agents); /llms.txt stays either way.
 mcp = true
+# The public log of what was taken down when and why, GET /v1/suppressions/log. It never says what
+# the item was (docs/api.md, Suppressed items).
+suppression_log = false
 
 [canary]
 enabled = true # Periodic event-platform canaries, reported in metrics.

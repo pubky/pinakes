@@ -96,8 +96,18 @@ pub async fn run(
         }
     }
 }
-/// Fold the search revision's rows (`store::compact_search_writes`).
+/// Every minute: what an order missed is taken down (`suppression::sweep`), and the search
+/// revision's rows are folded (`store::compact_search_writes`).
 async fn compact(pool: &PgPool) {
+    let swept = crate::suppression::sweep(pool).await;
+    crate::telemetry::background_pass("suppression", &swept);
+    match swept {
+        Ok(0) => {}
+        Ok(changed) => tracing::info!(changed, "suppression sweep changed rows"),
+        Err(e) => {
+            tracing::warn!(error=%crate::resolver::log_error(&e),"suppression sweep failed")
+        }
+    }
     let folded = crate::store::compact_search_writes(pool).await;
     crate::telemetry::background_pass("search_fold", &folded);
     if let Err(e) = folded {
@@ -121,6 +131,7 @@ mod tests {
             "also_on_prune",
             "catalogue_images_prune",
             "search_fold",
+            "suppression",
         ];
         let failures = || {
             steps

@@ -95,6 +95,8 @@ little, a wrong join shows one thing's tags and image on another.
 - One slow or failing service must not slow the others or empty a card: requests are paced per host and
   address, and a service that is down leaves the last accepted card in place
   ([refresh](design.md#refresh)).
+- An operator can take one item down on their instance. It leaves every answer and stays down until
+  lifted ([why](decisions.md#an-item-is-taken-down-by-its-address)).
 - Values from OpenStreetMap never go into the resource table, and are published as a dump
   ([why](decisions.md#openstreetmap-data-is-published-as-a-dump)).
 
