@@ -24,6 +24,12 @@ use serde_json::Value;
 
 pub const SITE: &str = "Podcast Index";
 
+/// The card source's refusals of the operator's key and secret: each is counted in
+/// `pinakes_source_token_refusals_total{source="podcast_index"}` and switches the pair off for
+/// the card source for an hour (`sources::Refusals`). The also-on lookups count theirs and hold
+/// each lookup back on their own (`also_on::podcasts`).
+static REFUSALS: super::Refusals = super::Refusals::new("podcast_index");
+
 /// The operator's key and secret (`configure`); none until the daemon sets them.
 static CREDENTIALS: std::sync::RwLock<Option<(SecretKey, SecretKey)>> =
     std::sync::RwLock::new(None);
@@ -182,7 +188,7 @@ impl Source for PodcastIndex {
         ]
     }
     async fn resolve(&self, cx: &super::Context<'_>, uri: &str) -> Result<ResourceMeta> {
-        resolve_with(cx, uri, &crate::podcast_index_api::REFUSALS).await
+        resolve_with(cx, uri, &REFUSALS).await
     }
 }
 
