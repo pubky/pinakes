@@ -611,8 +611,11 @@ For container commands, configuration and secret injection and the persistent du
 
 ### Egress policy
 
-Every fetch a reference can steer goes through one client, the egress. Two clients are outside it:
-[Nominatim and Nexus](#nominatim-and-nexus).
+Every fetch a reference can steer goes through one client, the egress. Three clients are outside it:
+[Nominatim's and Nexus's](#nominatim-and-nexus), and the catalogue importers', which asks the upstreams
+the build names and a `--from` URL ([run an import](#run-an-import)). The importers' client reads over
+`https`, follows a redirect only to a host its catalogue names, and doesn't apply the DNS pinning or the
+private-address refusal. Tranco's homepage reads go through the egress.
 
 | Rule | Behavior |
 | --- | --- |
