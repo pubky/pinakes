@@ -1825,6 +1825,82 @@ async fn an_importer_that_loses_its_lock_while_it_waits_takes_it_again(pool: PgP
     task.await.unwrap();
 }
 
+/// When the first try to take a lost lock again finds it held (Postgres handing the lock to a
+/// queued waiter, or ending the old session a moment later), the task keeps trying every
+/// `pace.turn` while it waits, without running before its time.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_importer_whose_first_retake_finds_its_lock_held_keeps_trying(pool: PgPool) {
+    let _tasks = TASKS.lock().await;
+    let (ctx, _dir) = context(&pool, plenty());
+    // After its import nothing is due for an hour.
+    let fixture = Arc::new(Fixture::new(Catalogue::Wikidata, cards(5)));
+    let (stop, shutdown) = watch::channel(false);
+    let task = tokio::spawn(run::run(fixture.clone(), ctx.clone(), shutdown));
+    until("the import", || async {
+        store::state(&pool, Catalogue::Wikidata)
+            .await
+            .unwrap()
+            .is_some_and(|s| s.last_import_at.is_some() && s.phase == "idle")
+    })
+    .await;
+    // The task has planned its next step (an hour away) and waits.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let before = lock_holder(&pool, Catalogue::Wikidata)
+        .await
+        .expect("the task holds its lock while it waits");
+    let key = Catalogue::Wikidata.lock_key();
+    let mut waiter = pool.acquire().await.unwrap().detach();
+    let waiter_pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut waiter)
+        .await
+        .unwrap();
+    let acquired = tokio::spawn(async move {
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(key)
+            .execute(&mut waiter)
+            .await
+            .unwrap();
+        waiter
+    });
+    until("the blocking lock to queue", || async {
+        sqlx::query_scalar::<_, bool>(
+            "SELECT EXISTS(SELECT 1 FROM pg_locks WHERE locktype='advisory' AND NOT granted AND pid=$2 AND objid=($1::bigint)::oid AND database=(SELECT oid FROM pg_database WHERE datname=current_database()))",
+        )
+        .bind(key)
+        .bind(waiter_pid)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    })
+    .await;
+    end_lock_session(&pool, Catalogue::Wikidata).await;
+    let mut waiter = tokio::time::timeout(DEADLINE, acquired)
+        .await
+        .unwrap()
+        .unwrap();
+    // Hold the lock long enough that the task has surely noticed the loss and tried once.
+    tokio::time::sleep(ctx.pace.lock_check * 4).await;
+    let unlocked: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+        .bind(key)
+        .fetch_one(&mut waiter)
+        .await
+        .unwrap();
+    assert!(unlocked);
+    let _ = sqlx::Connection::close(waiter).await;
+    until("the lock taken again", || async {
+        lock_holder(&pool, Catalogue::Wikidata)
+            .await
+            .is_some_and(|pid| pid != before && pid != waiter_pid)
+    })
+    .await;
+    // Nothing ran meanwhile, and nothing was recorded.
+    assert_eq!(fixture.started_from.lock().unwrap().len(), 1);
+    let s = state(&pool, Catalogue::Wikidata).await;
+    assert_eq!((s.error_count, s.last_error, s.cards), (0, None, 5));
+    stop.send(true).unwrap();
+    task.await.unwrap();
+}
+
 /// A run by hand (`run_once`, `pinakesd catalogue import`) that fails once its catalogue lock's
 /// session has ended records nothing in the state row (another daemon may hold the row by then):
 /// it says the lock was lost, and the run resumes from its cursor at the next import.
