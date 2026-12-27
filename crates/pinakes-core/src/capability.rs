@@ -643,21 +643,6 @@ fn closed(link: &str) -> bool {
     link.ends_with([')', ']', '}', '>', '"', '\'', '|', ',', ';'])
 }
 
-/// Whether `link`, which ends its line, reads as if it went on with `word`, the first of the next
-/// line: `word` starts with what stands inside a link, or `link` stops before its host or inside
-/// a parameter. A site with a mail address, a handle or a sentence below it does not.
-fn goes_on(link: &str, word: &str) -> bool {
-    let site = Url::parse(link).is_ok_and(|u| u.host_str().is_some_and(|h| h.contains('.')));
-    let parameter = link
-        .find(['?', '#'])
-        .and_then(|query| link[query..].rsplit(['?', '#', '&', ';']).next())
-        .is_some_and(|last| {
-            last.split_once('=')
-                .is_none_or(|(_, value)| value.is_empty())
-        });
-    word.starts_with(['?', '&', '=', ';', '#', ':']) || !site || parameter
-}
-
 /// Where the first word of the line after the one that ends at `end` ends; `None` after a blank
 /// line, or when that line starts with a space or its first word holds the next link (which starts
 /// at `next_link`).
@@ -675,9 +660,9 @@ fn next_line_word(s: &str, end: usize, next_link: Option<usize>) -> Option<usize
     (!holds_link).then_some(word_end)
 }
 
-/// `s` without the foreign links in it; `None` when it has none. A link ends at a space or a line
-/// break. One that goes and ends its line takes the first word of the next line along, which may
-/// be its own second half; so does one that is foreign only with that word ([`goes_on`]).
+/// `s` without the foreign links in it; `None` when it has none. A link is read as its line shows
+/// it: it ends at a space or a line break. One that goes and ends its line takes the first word of
+/// the next line along, which may be its own second half.
 fn redact(s: &str, links: &impl Fn(&str) -> Link) -> Option<String> {
     let lower = s.to_ascii_lowercase();
     let boundaries = vec![false; s.len()];
@@ -717,17 +702,8 @@ fn redact(s: &str, links: &impl Fn(&str) -> Link) -> Option<String> {
                 continue;
             }
             let link = &s[start..end];
-            let below = below.filter(|_| !closed(link));
             if foreign_link(link, &inner, links) {
-                spans.push((start, below.unwrap_or(end)));
-            } else if let Some(below) = below {
-                let word = s[end..below].trim_start_matches(['\t', '\r', '\n']);
-                if links(link) != Link::Own
-                    && goes_on(link, word)
-                    && foreign_link(&format!("{link}{word}"), &inner, links)
-                {
-                    spans.push((start, below));
-                }
+                spans.push((start, below.filter(|_| !closed(link)).unwrap_or(end)));
             }
         }
         // Links that carry one only when read as the single link a URL parser makes of them.
@@ -755,8 +731,8 @@ fn redact(s: &str, links: &impl Fn(&str) -> Link) -> Option<String> {
 const TEXT_PASSES: usize = 4;
 
 /// What a stored string becomes. A string that is one link stays or goes whole; from a longer
-/// text only the links go. One that starts with a link, holds no other and reads as a foreign link
-/// as a whole (`https://…/?q=a b&token=…`) goes whole too.
+/// text only the links go. What still reads as a foreign link as a whole then
+/// (`https://…/?q=a b&token=…`) goes whole.
 fn scrub_text(s: &str, links: &impl Fn(&str) -> Link) -> TextAction {
     let whole = links(s);
     if whole == Link::Own {
@@ -764,11 +740,13 @@ fn scrub_text(s: &str, links: &impl Fn(&str) -> Link) -> TextAction {
     }
     if whole == Link::Foreign {
         let lower = s.to_ascii_lowercase();
-        let several = link_starts(lower.as_bytes(), &vec![false; s.len()], 0, s.len())
-            .filter(|&at| begins_link(s, at))
-            .nth(1)
-            .is_some();
-        if !several && (!s.trim().contains([' ', '\t', '\r', '\n']) || redact(s, links).is_none()) {
+        let boundaries = vec![false; s.len()];
+        let mut starts =
+            link_starts(lower.as_bytes(), &boundaries, 0, s.len()).filter(|&at| begins_link(s, at));
+        // One [`redact`] doesn't read from its scheme on (`ftp://…`), or one link and no more.
+        let from_start = starts.next() == Some(s.len() - s.trim_start().len());
+        let one = starts.next().is_none() && !s.trim().contains([' ', '\t', '\r', '\n']);
+        if !from_start || one {
             return TextAction::Remove;
         }
     }
@@ -778,8 +756,11 @@ fn scrub_text(s: &str, links: &impl Fn(&str) -> Link) -> TextAction {
             Some(shorter) => text = Some(shorter),
             None => {
                 return match text {
+                    None if whole == Link::Foreign => TextAction::Remove,
                     None => TextAction::Keep,
-                    Some(text) if text.trim().is_empty() => TextAction::Remove,
+                    Some(text) if text.trim().is_empty() || links(&text) == Link::Foreign => {
+                        TextAction::Remove
+                    }
                     Some(text) => TextAction::Replace(text),
                 }
             }
@@ -1313,7 +1294,6 @@ mod tests {
         ));
         assert_eq!(root, "https://own.example.org/page");
         let mut split = serde_json::json!({
-            "text": "Join https://example.org/?to\nken=made-up tail",
             "split_value": "Join https://example.org/?token=\nSECRET tail",
             "kept": "plain",
         });
@@ -1324,7 +1304,6 @@ mod tests {
         assert_eq!(
             split,
             serde_json::json!({
-                "text": "Join \ntail",
                 "split_value": "Join \ntail",
                 "kept": "plain",
             })
@@ -1398,23 +1377,19 @@ mod tests {
             let mut value = serde_json::json!({"text": text});
             assert!(!strip::<serde_json::Value>(&mut value, own), "{text}");
         }
-        // A link that goes on in the next line is.
-        for text in [
-            "a https://made:\nup@cal.example.org/feed b",
-            "a https://made-up@cal.\nexample.org/feed b",
-            "a https://jane.example\n:made-up@cal.example.org/feed b",
-            "a https://cal.example.org/feed\n?token=made-up b",
-            "a https://cal.example.org/feed?x=1&\ntoken=made-up b",
-            "a https://cal.example.org/feed?x=1&to\nken=made-up b",
+        // A value that as a whole is such a link goes whole, however it is written.
+        for value in [
+            "ftp://made:up@cal.example.org/f",
+            "ftp://made:up@cal.example.org/my file https://public.example.org/a https://public.example.org/b",
+            "http\ns://cal.example.org/feed?token=made-up",
+            "https://cal.example.org/calendar/\nfeed.ics?token=made-up\nhttps://public.example.org/a",
+            "https://cal.example.org/feed?q=a b&token=made-up",
+            "https://cal.example.org/feed\n?token=made-up",
         ] {
-            let mut value = serde_json::json!({"text": text});
-            assert!(strip::<serde_json::Value>(&mut value, own), "{text}");
-            assert_eq!(value, serde_json::json!({"text": "a \nb"}), "{text}");
+            let mut value = serde_json::json!({"a": value, "b": 1});
+            assert!(strip::<serde_json::Value>(&mut value, own), "{value}");
+            assert_eq!(value, serde_json::json!({"b": 1}));
         }
-        // A value that is one link goes whole.
-        let mut value = serde_json::json!({"a": "ftp://made:up@cal.example.org/f", "b": 1});
-        assert!(strip::<serde_json::Value>(&mut value, own));
-        assert_eq!(value, serde_json::json!({"b": 1}));
     }
 
     /// The resource's own link stays whole, whatever links it holds; another link with a
