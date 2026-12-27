@@ -1768,10 +1768,11 @@ kept out of everything Pinakes stores or sends:
   `#image`) carries the credential.
 - Nothing stored names such a link but the resource's own link as written: not a document, its
   change lines, its episodes, its derived links (a source's link that carries one is refused), a
-  calendar's occurrences, the fetch state, or the OSM place cache and its display names. A UID or
-  a feed item's ID that is such a link is kept by its hash, and a change line names the
-  occurrence by that hash. Another spelling of the link is kept only when it adds no credential
-  (no user info, no key in its fragment).
+  calendar's occurrences, the fetch state, or the OSM place cache and its display names. When such
+  a link starts inside a longer string, only the link is removed; the words around it stay, and
+  public links in the same text stay. A UID or a feed item's ID that is such a link is kept by its
+  hash, and a change line names the occurrence by that hash. Another spelling of the link is kept
+  only when it adds no credential (no user info, no key in its fragment).
 - It is never sent to another service: also-on lookups (the hubs, the Wayback Machine) and oEmbed
   providers skip it, and the MCP `social` tool leaves it out of what it asks Nexus.
 - It is never kept as another link's alias.
@@ -2323,7 +2324,7 @@ card: nothing in it is tagged, grouped or counted.
 | `name` | The episode's title |
 | `image` | The episode's image |
 | `published` | When it was published (RFC 3339) |
-| `guid` | What names the item: its GUID as the feed gives it; else its page; else `sha256:` and the hex digest of its enclosure's URL (without a fragment), so a link that carries a token shows nothing of itself |
+| `guid` | What names the item: its GUID as the feed gives it, or `uid:` and its SHA-256 when that GUID holds a link that carries a credential; else its page; else `sha256:` and the hex digest of its enclosure's URL (without a fragment), so a link that carries a token shows nothing of itself |
 | `stream` | The item's enclosure, when it is public and direct, in a card's [stream](#stream) shape with `preview: false`. `null` when the item has no enclosure, or a signed, expiring, credentialed or non-media one, or when its stored form would not fit the store's bound (a URL near 2,048 bytes that JSON escaping doubles); the episode is listed all the same. |
 | `id` | The card the entry names, when Pinakes already has it (an alias as its root) |
 | `aliases` | The entry's other links, at most 16; absent when there are none |

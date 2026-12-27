@@ -69,9 +69,10 @@ pub struct Episode {
     pub name: Option<String>,
     pub image: Option<String>,
     pub published: Option<DateTime<Utc>>,
-    /// What names the item ([`item_identity`]): its GUID as the feed gives it; its page when it
-    /// gives none; else `sha256:` and the hex digest of its enclosure's URL, so a signed link
-    /// shows nothing of itself here.
+    /// What names the item ([`item_identity`]): its GUID as the feed gives it, or `uid:` and its
+    /// SHA-256 when the GUID holds a link that carries a credential; its page when it gives none;
+    /// else `sha256:` and the hex digest of its enclosure's URL, so a signed link shows nothing of
+    /// itself here.
     pub guid: String,
     /// Its enclosure, when public and direct (`Stream`); null when the item has none Pinakes
     /// would hand to a player.
@@ -313,9 +314,10 @@ pub async fn fetch(
 /// What names a feed item, for the list and for the resolver alike.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ItemIdentity {
-    /// The item's `<guid>`, trimmed; without one, its page; without either, `sha256:` and the
-    /// hex digest of its enclosure's URL (without its fragment, as the `podcast:enclosure:` key
-    /// digests it), so a link that carries a token names nothing of it.
+    /// The item's `<guid>`, trimmed, or `uid:` and its SHA-256 when it holds a link that carries a
+    /// credential; without one, its page; without either, `sha256:` and the hex digest of its
+    /// enclosure's URL (without its fragment, as the `podcast:enclosure:` key digests it), so a
+    /// signed link shows nothing of itself here.
     pub guid: String,
     /// Its `<link>`, resolved against the feed and without its tracking parameters (`utm_*`,
     /// `fbclid`, …: `alias::untracked`): the episode's own page.
@@ -388,6 +390,7 @@ pub fn item_identity(item: roxmltree::Node<'_, '_>, feed: &Url) -> Option<ItemId
         .map(|u| crate::alias::untracked(&u).unwrap_or(u));
     let guid = text("guid")
         .filter(|g| g.len() <= 2048)
+        .map(crate::event::stored_uid)
         .or_else(|| page.clone())
         .or_else(|| enclosure.as_deref().map(enclosure_digest))?;
     Some(ItemIdentity {
@@ -1475,6 +1478,23 @@ mod tests {
         let episodes = from_feed(&f).unwrap();
         let uris: Vec<&str> = episodes.iter().map(|e| e.uri.as_str()).collect();
         assert_eq!(uris, ["https://show.example/1"]);
+    }
+
+    #[test]
+    fn a_guid_that_names_a_credential_is_stored_by_its_hash() {
+        let guid = "https://cal.example.org/feed?token=made-up";
+        let body = feed(&format!(
+            r#"<item><title>Private</title><guid>{guid}</guid><enclosure url="https://cdn.example.org/1.mp3" type="audio/mpeg"/></item>"#
+        ));
+        let f = fetched(&body, false);
+        let episodes = from_feed(&f).unwrap();
+        let stored = crate::event::stored_uid(guid.to_owned());
+        assert!(stored.starts_with("uid:"));
+        assert_eq!(episodes[0].guid, stored);
+        assert_eq!(episodes[0].uri, item_uri(&f.url, &stored));
+        assert!(!serde_json::to_string(&episodes)
+            .unwrap()
+            .contains("made-up"));
     }
 
     /// An item's relative link or image resolves against the feed's address: from a feed read at

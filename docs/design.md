@@ -369,7 +369,8 @@ resource table, and an OpenStreetMap link's OSM route reads the card into `osm_p
   same site's feeds at their usual paths.
 - **Image bytes and media files.** Only their URLs are stored.
 - **Credentials in links.** A credential a referenced link carries is never stored anywhere but in
-  the link itself, and such a link is never sent to another service.
+  the link itself, and such a link is never sent to another service. A credential link inside a
+  longer text is cut out, leaving the surrounding text.
 
 ## Storage
 

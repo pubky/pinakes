@@ -820,7 +820,7 @@
             "type": "array"
           },
           "guid": {
-            "description": "What names the item ([`item_identity`]): its GUID as the feed gives it; its page when it\ngives none; else `sha256:` and the hex digest of its enclosure's URL, so a signed link\nshows nothing of itself here.",
+            "description": "What names the item ([`item_identity`]): its GUID as the feed gives it, or `uid:` and its\nSHA-256 when the GUID holds a link that carries a credential; its page when it gives none;\nelse `sha256:` and the hex digest of its enclosure's URL, so a signed link shows nothing of\nitself here.",
             "type": "string"
           },
           "id": {
