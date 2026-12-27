@@ -1162,7 +1162,8 @@ fn podcast_body(
     let guid = Url::parse(uri)?
         .query_pairs()
         .find(|(k, _)| k == "guid")
-        .map(|(_, v)| v.into_owned());
+        // As `item_identity` names it: an address with the GUID as the feed gives it reads too.
+        .map(|(_, v)| crate::event::stored_uid(v.into_owned()));
     // The wanted item, named as the episode list names it (`episodes::item_identity`): by the
     // GUID the URI asks for, or as the page the URI is.
     let wanted = crate::model::identity(uri).ok().map(|v| v.0);

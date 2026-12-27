@@ -179,7 +179,8 @@ pub fn podcast(subject: &Subject) -> Option<Podcast> {
             .filter(|g| !g.is_empty())?;
         return Some(Podcast::Feed {
             url,
-            item: Some(item.to_owned()),
+            // A card stored before GUIDs were (`episodes::item_identity`) may hold it as given.
+            item: Some(crate::event::stored_uid(item.to_owned())),
             page,
         });
     }

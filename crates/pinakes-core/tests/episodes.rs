@@ -2093,6 +2093,65 @@ async fn a_cut_read_of_an_oldest_first_feed_keeps_the_newer_stored_episodes(pool
     assert_eq!(rows(&pool, &id).await, 100);
 }
 
+/// A row stored with its GUID as the feed gave it, a credential link in it, is the episode a cut
+/// read names by the GUID's hash: listed once, and what is stored names the credential no more.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_row_stored_with_its_raw_guid_joins_the_same_episode_by_its_hash(pool: PgPool) {
+    let uri = "https://feeds.example.org/raw-guid.xml";
+    let id = show(
+        &pool,
+        uri,
+        Some((1..=5).rev().map(|n| episode(n, true)).collect()),
+    )
+    .await;
+    let raw = |n: u32| format!("item {n} https://cal.example.org/feed?token=made-up-{n}");
+    let feed = uri.parse().unwrap();
+    for n in 1..=5 {
+        sqlx::query("UPDATE podcast_episode SET guid=$2,url=$3 WHERE resource_id=$1 AND guid=$4")
+            .bind(&id)
+            .bind(raw(n))
+            .bind(pinakes_core::episodes::item_uri(&feed, &raw(n)))
+            .bind(format!("ep-{n}"))
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mut d = ResourceMeta::new(uri, "web", 86_400);
+    d.set_type("PodcastSeries");
+    d.episodes = Some(
+        (3..=6)
+            .rev()
+            .map(|n| {
+                let guid = pinakes_core::event::stored_uid(raw(n));
+                Episode {
+                    uri: pinakes_core::episodes::item_uri(&feed, &guid),
+                    guid,
+                    ..episode(n, true)
+                }
+            })
+            .collect(),
+    );
+    d.episodes_older = true;
+    d.episodes_cut = true;
+    store::save_document(&pool, &id, 0, &d).await.unwrap();
+    let stored: Vec<(String, String, String)> = sqlx::query_as(
+        "SELECT name,guid,url FROM podcast_episode WHERE resource_id=$1 ORDER BY position",
+    )
+    .bind(&id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let expected: Vec<(String, String, String)> = (1..=6)
+        .rev()
+        .map(|n| {
+            let guid = pinakes_core::event::stored_uid(raw(n));
+            let uri = pinakes_core::episodes::item_uri(&feed, &guid);
+            (format!("Episode {n}"), guid, uri)
+        })
+        .collect();
+    assert_eq!(stored, expected);
+}
+
 /// An oldest-first feed longer than is kept: the stored list holds its newest 1000 episodes, and
 /// a cut read its oldest 100, all older than any stored one. The cut is the old end of the same
 /// feed, not a shorter feed: the stored list stays as it is, and says its feed lists older

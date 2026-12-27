@@ -672,12 +672,22 @@ async fn under_stored(
         Option<String>,
         Option<bool>,
     );
-    let rows: Vec<Stored> = sqlx::query_as(
+    let mut rows: Vec<Stored> = sqlx::query_as(
         "SELECT e.guid,e.url,e.name,e.image,e.published_at,e.stream::text,l.older FROM podcast_episode e LEFT JOIN podcast_episode_list l ON l.resource_id=e.resource_id WHERE e.resource_id=$1 ORDER BY e.position",
     )
     .bind(id)
     .fetch_all(&mut **tx)
     .await?;
+    // A row stored with its GUID as the feed gave it is the item the list names by its hash.
+    for (guid, uri, ..) in &mut rows {
+        let stored = crate::event::stored_uid(guid.clone());
+        if stored != *guid {
+            if names_an_item(uri) {
+                *uri = item_uri(&Url::parse(uri)?, &stored);
+            }
+            *guid = stored;
+        }
+    }
     let named: std::collections::HashSet<&str> = list.iter().map(|e| e.guid.as_str()).collect();
     // A stored episode newer than the cut list's newest is one the feed has taken down, unless
     // the feed lists its oldest first: then it is one the cut did not reach.
@@ -1495,6 +1505,14 @@ mod tests {
         assert!(!serde_json::to_string(&episodes)
             .unwrap()
             .contains("made-up"));
+        // An address people used before, with the GUID as the feed gives it, still reads.
+        for uri in [item_uri(&f.url, guid), item_uri(&f.url, &stored)] {
+            let card = crate::resolver::cards::podcast(&uri, &f, 3600, 1000)
+                .unwrap()
+                .unwrap();
+            assert_eq!(card.type_name, "PodcastEpisode", "{uri}");
+            assert_eq!(card.attributes["podcast_guid"], stored, "{uri}");
+        }
     }
 
     /// An item's relative link or image resolves against the feed's address: from a feed read at
