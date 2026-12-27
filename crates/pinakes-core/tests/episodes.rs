@@ -2110,7 +2110,12 @@ async fn a_row_stored_with_its_raw_guid_joins_the_same_episode_by_its_hash(pool:
         sqlx::query("UPDATE podcast_episode SET guid=$2,url=$3 WHERE resource_id=$1 AND guid=$4")
             .bind(&id)
             .bind(raw(n))
-            .bind(pinakes_core::episodes::item_uri(&feed, &raw(n)))
+            .bind(if n == 1 {
+                // A page with a `guid` of its own is no feed item's address.
+                "https://show.example/ep?guid=1".to_owned()
+            } else {
+                pinakes_core::episodes::item_uri(&feed, &raw(n))
+            })
             .bind(format!("ep-{n}"))
             .execute(&pool)
             .await
@@ -2145,7 +2150,11 @@ async fn a_row_stored_with_its_raw_guid_joins_the_same_episode_by_its_hash(pool:
         .rev()
         .map(|n| {
             let guid = pinakes_core::event::stored_uid(raw(n));
-            let uri = pinakes_core::episodes::item_uri(&feed, &guid);
+            let uri = if n == 1 {
+                "https://show.example/ep?guid=1".to_owned()
+            } else {
+                pinakes_core::episodes::item_uri(&feed, &guid)
+            };
             (format!("Episode {n}"), guid, uri)
         })
         .collect();

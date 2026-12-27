@@ -397,36 +397,28 @@ pub fn names_credential(s: &str) -> bool {
     })
 }
 
-/// A text as a URL parser reads it, without its tabs and line breaks. For each byte left: where
-/// it was, whether a tab or a line break stood before it, and whether a blank line did.
+/// A text as a URL parser reads it, without its tabs and line breaks, and for each byte left
+/// whether one stood before it.
 struct NormalizedText {
     text: String,
-    original: Vec<usize>,
     boundaries: Vec<bool>,
-    paragraphs: Vec<bool>,
 }
 
 fn normalize_text(s: &str) -> NormalizedText {
     let mut n = NormalizedText {
         text: String::with_capacity(s.len()),
-        original: Vec::with_capacity(s.len()),
         boundaries: Vec::with_capacity(s.len()),
-        paragraphs: Vec::with_capacity(s.len()),
     };
-    let (mut boundary, mut lines) = (false, 0);
-    for (at, c) in s.char_indices() {
+    let mut boundary = false;
+    for c in s.chars() {
         if matches!(c, '\t' | '\n' | '\r') {
             boundary = true;
-            lines += usize::from(c == '\n');
             continue;
         }
         n.text.push(c);
-        for byte in 0..c.len_utf8() {
-            n.original.push(at + byte);
-            n.boundaries.push(byte == 0 && boundary);
-            n.paragraphs.push(byte == 0 && lines > 1);
-        }
-        (boundary, lines) = (false, 0);
+        n.boundaries.push(boundary);
+        n.boundaries.resize(n.text.len(), false);
+        boundary = false;
     }
     n
 }
@@ -625,116 +617,123 @@ fn collect_edits(
     }
 }
 
-/// Whether the link start at `at` begins a link of its own: the first of its word, one after a
-/// tab or a line break, or one that follows what a list or a bracket puts between two links. Any
-/// other start is a part of the link before it (`?next=https://…`).
-fn begins_link(n: &NormalizedText, at: usize) -> bool {
-    n.boundaries[at]
-        || at
-            .checked_sub(1)
-            .map(|before| n.text.as_bytes()[before])
-            .is_none_or(|b| !b.is_ascii() || b" ,;|()[]{}<>\"'".contains(&b))
+/// Whether the link start at `at` begins a link of its own: the first of its word, or one that
+/// follows what a list or a bracket puts between two links. Any other start is a part of the link
+/// before it (`?next=https://…`).
+fn begins_link(text: &str, at: usize) -> bool {
+    at.checked_sub(1)
+        .map(|before| text.as_bytes()[before])
+        .is_none_or(|b| !b.is_ascii() || b" \t\r\n,;|()[]{}<>\"'".contains(&b))
 }
 
-/// What the link from `start` to `end` is, read over its line breaks. A mail address or a handle
-/// on the line after a bare site (`https://show.example`, then `mail@show.example`) is no user
-/// info of it: the link is the site alone.
-fn link_over_lines(
-    n: &NormalizedText,
-    start: usize,
-    end: usize,
-    links: &impl Fn(&str) -> Link,
-) -> Link {
-    let link = &n.text[start..end];
-    let host = link.find("//").map_or(0, |at| at + 2);
-    let host_end = link[host..]
-        .find(['/', '?', '#', '\\'])
-        .map_or(link.len(), |at| host + at);
-    let site = (host + 1..host_end)
-        .find(|&at| n.boundaries[start + at])
-        .filter(|&at| link[at..host_end].contains('@'))
-        .map(|at| &link[..at])
-        .filter(|site| link[host..site.len()].contains('.') && Url::parse(site).is_ok());
-    links(site.unwrap_or(link))
-}
-
-/// Whether the link from `start` to `end` goes: a foreign one, or a public one with a foreign one
-/// inside. `inner`: where the links inside it start; one with more than [`LINK_STARTS`] is taken
-/// to hold a credential.
-fn foreign_link(
-    n: &NormalizedText,
-    (start, end): (usize, usize),
-    inner: &[usize],
-    links: &impl Fn(&str) -> Link,
-) -> bool {
-    match link_over_lines(n, start, end, links) {
+/// Whether `link` goes: a foreign one, or a public one with a foreign one inside. `inner`: where
+/// the links inside it start; one with more than [`LINK_STARTS`] is taken to hold a credential.
+fn foreign_link(link: &str, inner: &[usize], links: &impl Fn(&str) -> Link) -> bool {
+    match links(link) {
         Link::Own => false,
         Link::Foreign => true,
         Link::Public => {
-            inner.len() > LINK_STARTS
-                || inner
-                    .iter()
-                    .any(|&at| link_over_lines(n, at, end, links) == Link::Foreign)
+            inner.len() > LINK_STARTS || inner.iter().any(|&at| links(&link[at..]) == Link::Foreign)
         }
     }
 }
 
-/// Where the word that starts at `start` holds links that go, as ranges of the normalized text.
-/// A word ends at a space or a blank line. A single line break does not end it: a link wrapped
-/// over two lines goes on there, and nothing tells it from a link that ends its line.
-fn foreign_spans(
-    n: &NormalizedText,
-    starts: &[usize],
-    end: usize,
-    links: &impl Fn(&str) -> Link,
-    spans: &mut Vec<(usize, usize)>,
-) {
-    let Some(&first) = starts.first() else {
-        return;
-    };
-    let found = spans.len();
-    let mut at = 0;
-    while at < starts.len() {
-        let start = starts[at];
-        let next = (at + 1..starts.len())
-            .find(|&i| begins_link(n, starts[i]))
-            .unwrap_or(starts.len());
-        let mut stop = starts.get(next).copied().unwrap_or(end);
-        // What separates it from the next link stays.
-        if next < starts.len() && !n.boundaries[stop] {
-            stop -= n.text[start..stop]
-                .chars()
-                .next_back()
-                .map_or(0, char::len_utf8);
-        }
-        if foreign_link(n, (start, stop), &starts[at + 1..next], links) {
-            spans.push((start, stop));
-        }
-        at = next;
-    }
-    // Links that carry one only when read as the single link a URL parser makes of them.
-    if spans.len() == found && link_over_lines(n, first, end, links) == Link::Foreign {
-        spans.push((first, end));
-    }
+/// Whether what a text puts around a link closes `link`: it does not go on in the next line.
+fn closed(link: &str) -> bool {
+    link.ends_with([')', ']', '}', '>', '"', '\'', '|', ',', ';'])
 }
 
-/// `s` without the foreign links in it; `None` when it has none.
+/// Whether `link`, which ends its line, reads as if it went on with `word`, the first of the next
+/// line: `word` starts with what stands inside a link, or `link` stops before its host or inside
+/// a parameter. A site with a mail address, a handle or a sentence below it does not.
+fn goes_on(link: &str, word: &str) -> bool {
+    let site = Url::parse(link).is_ok_and(|u| u.host_str().is_some_and(|h| h.contains('.')));
+    let parameter = link
+        .find(['?', '#'])
+        .and_then(|query| link[query..].rsplit(['?', '#', '&', ';']).next())
+        .is_some_and(|last| {
+            last.split_once('=')
+                .is_none_or(|(_, value)| value.is_empty())
+        });
+    word.starts_with(['?', '&', '=', ';', '#', ':']) || !site || parameter
+}
+
+/// Where the first word of the line after the one that ends at `end` ends; `None` after a blank
+/// line, or when that line starts with a space or its first word holds the next link (which starts
+/// at `next_link`).
+fn next_line_word(s: &str, end: usize, next_link: Option<usize>) -> Option<usize> {
+    let word = end + s[end..].find(|c| !matches!(c, '\t' | '\r' | '\n'))?;
+    let blank = s[end..word].matches('\n').count() > 1;
+    if word == end || blank || s[word..].starts_with(' ') {
+        return None;
+    }
+    let word_end = word
+        + s[word..]
+            .find([' ', '\t', '\r', '\n'])
+            .unwrap_or(s.len() - word);
+    let holds_link = next_link.is_some_and(|at| at < word_end && begins_link(s, at));
+    (!holds_link).then_some(word_end)
+}
+
+/// `s` without the foreign links in it; `None` when it has none. A link ends at a space or a line
+/// break. One that goes and ends its line takes the first word of the next line along, which may
+/// be its own second half; so does one that is foreign only with that word ([`goes_on`]).
 fn redact(s: &str, links: &impl Fn(&str) -> Link) -> Option<String> {
-    let n = normalize_text(s);
-    let lower = n.text.to_ascii_lowercase();
-    let mut spans = Vec::new();
+    let lower = s.to_ascii_lowercase();
+    let boundaries = vec![false; s.len()];
+    let mut spans: Vec<(usize, usize)> = Vec::new();
     let mut starts: Vec<usize> = Vec::new();
-    let mut all = link_starts(lower.as_bytes(), &n.boundaries, 0, lower.len()).peekable();
+    let mut all = link_starts(lower.as_bytes(), &boundaries, 0, s.len()).peekable();
     while let Some(first) = all.next() {
-        let end = (first..lower.len())
-            .find(|&at| lower.as_bytes()[at] == b' ' || (at > first && n.paragraphs[at]))
-            .unwrap_or(lower.len());
+        if spans.last().is_some_and(|&(_, end)| first < end) {
+            continue;
+        }
+        let end = first
+            + s[first..]
+                .find([' ', '\t', '\r', '\n'])
+                .unwrap_or(s.len() - first);
         starts.clear();
         starts.push(first);
         while let Some(at) = all.next_if(|&at| at < end) {
             starts.push(at);
         }
-        foreign_spans(&n, &starts, end, links, &mut spans);
+        let below = next_line_word(s, end, all.peek().copied());
+        let found = spans.len();
+        let mut at = 0;
+        while at < starts.len() {
+            let start = starts[at];
+            let next = (at + 1..starts.len())
+                .find(|&i| begins_link(s, starts[i]))
+                .unwrap_or(starts.len());
+            let inner: Vec<usize> = starts[at + 1..next].iter().map(|i| i - start).collect();
+            at = next;
+            if let Some(&stop) = starts.get(next) {
+                // What separates it from the next link stays.
+                let link = &s[start..stop];
+                let link = link.strip_suffix(|_: char| true).unwrap_or(link);
+                if foreign_link(link, &inner, links) {
+                    spans.push((start, start + link.len()));
+                }
+                continue;
+            }
+            let link = &s[start..end];
+            let below = below.filter(|_| !closed(link));
+            if foreign_link(link, &inner, links) {
+                spans.push((start, below.unwrap_or(end)));
+            } else if let Some(below) = below {
+                let word = s[end..below].trim_start_matches(['\t', '\r', '\n']);
+                if links(link) != Link::Own
+                    && goes_on(link, word)
+                    && foreign_link(&format!("{link}{word}"), &inner, links)
+                {
+                    spans.push((start, below));
+                }
+            }
+        }
+        // Links that carry one only when read as the single link a URL parser makes of them.
+        if spans.len() == found && links(&s[first..end]) == Link::Foreign {
+            spans.push((first, end));
+        }
     }
     if spans.is_empty() {
         return None;
@@ -742,17 +741,11 @@ fn redact(s: &str, links: &impl Fn(&str) -> Link) -> Option<String> {
     let mut out = String::with_capacity(s.len());
     let mut cursor = 0;
     for (start, end) in spans {
-        let start = n.original[start];
-        // Up to the end of its last character: the line break after that stays.
-        let mut end = n.original[end - 1] + 1;
         out.push_str(&s[cursor..start]);
         if s[start..end].contains('\n') && !out.is_empty() && !out.ends_with('\n') {
             out.push('\n');
         }
-        if s[end..].starts_with(' ') {
-            end += 1;
-        }
-        cursor = end;
+        cursor = end + usize::from(s[end..].starts_with(' '));
     }
     out.push_str(&s[cursor..]);
     Some(out)
@@ -762,24 +755,31 @@ fn redact(s: &str, links: &impl Fn(&str) -> Link) -> Option<String> {
 const TEXT_PASSES: usize = 4;
 
 /// What a stored string becomes. A string that is one link stays or goes whole; from a longer
-/// text only the links go. What still reads as a link that carries a credential then goes whole.
+/// text only the links go. One that starts with a link, holds no other and reads as a foreign link
+/// as a whole (`https://…/?q=a b&token=…`) goes whole too.
 fn scrub_text(s: &str, links: &impl Fn(&str) -> Link) -> TextAction {
-    if links(s) == Link::Own {
+    let whole = links(s);
+    if whole == Link::Own {
         return TextAction::Keep;
     }
-    let foreign = |s: &str| {
-        let n = normalize_text(s.trim_matches(|c: char| c <= ' '));
-        link_over_lines(&n, 0, n.text.len(), links) == Link::Foreign
-    };
+    if whole == Link::Foreign {
+        let lower = s.to_ascii_lowercase();
+        let several = link_starts(lower.as_bytes(), &vec![false; s.len()], 0, s.len())
+            .filter(|&at| begins_link(s, at))
+            .nth(1)
+            .is_some();
+        if !several && (!s.trim().contains([' ', '\t', '\r', '\n']) || redact(s, links).is_none()) {
+            return TextAction::Remove;
+        }
+    }
     let mut text = None;
     for _ in 0..TEXT_PASSES {
         match redact(text.as_deref().unwrap_or(s), links) {
             Some(shorter) => text = Some(shorter),
             None => {
                 return match text {
-                    None if foreign(s) => TextAction::Remove,
                     None => TextAction::Keep,
-                    Some(text) if text.trim().is_empty() || foreign(&text) => TextAction::Remove,
+                    Some(text) if text.trim().is_empty() => TextAction::Remove,
                     Some(text) => TextAction::Replace(text),
                 }
             }
@@ -1331,9 +1331,9 @@ mod tests {
         );
     }
 
-    /// A credential link that ends its line, as in most show notes, takes the word after it along
-    /// (it may be the link's own second half) and nothing more; before a blank line, not even
-    /// that.
+    /// A credential link that ends its line, as in most show notes, takes the first word of the
+    /// next line along (it may be the link's own second half) and nothing more; before a blank
+    /// line, not even that.
     #[test]
     fn a_credential_link_at_the_end_of_a_line_leaves_the_text_around_it() {
         let own = "https://own.example.org/page";
@@ -1367,28 +1367,54 @@ mod tests {
                 "Go now",
             ),
             ("Wrapped https://cal.example.org/feed?token=made-\nup end", "Wrapped \nend"),
+            (
+                "Register: https://cal.example.org/feed?token=made-up\nAgenda\nSpeakers\n#tag\nContact us",
+                "Register: \n\nSpeakers\n#tag\nContact us",
+            ),
+            (
+                "a https://cal.example.org/feed?token=made-up\n(https://public.example.org/a)",
+                "a \n(https://public.example.org/a)",
+            ),
+            (
+                "Zie (https://cal.example.org/feed?token=made-up)\nVolgende regel – één",
+                "Zie (\nVolgende regel – één",
+            ),
         ] {
             let mut value = serde_json::json!({"text": text});
             assert!(strip::<serde_json::Value>(&mut value, own), "{text}");
             assert_eq!(value, serde_json::json!({"text": kept}), "{text}");
         }
-        // Contact lines after a site are no user info of it; a wrapped one is.
+        // What stands below a public link is no part of it.
         for text in [
             "Web:\nhttps://show.example.org\nmail@show.example.org\nThanks",
-            "https://show.example.org\n@show",
-            "https://show.example.org\r\nmail@show.example.org",
+            "Web: https://show.example.org\n@show",
+            "Web: <https://show.example.org>\r\nmail@show.example.org",
+            "Programme: https://conf.example.org/agenda?session=keynote\nRegistration opens at nine",
+            "Substance: https://conf.example.org/s?sid=3243128\nAspirin",
+            "\n\n é",
+            "é//é\n",
+            "",
         ] {
             let mut value = serde_json::json!({"text": text});
             assert!(!strip::<serde_json::Value>(&mut value, own), "{text}");
         }
+        // A link that goes on in the next line is.
         for text in [
             "a https://made:\nup@cal.example.org/feed b",
             "a https://made-up@cal.\nexample.org/feed b",
+            "a https://jane.example\n:made-up@cal.example.org/feed b",
+            "a https://cal.example.org/feed\n?token=made-up b",
+            "a https://cal.example.org/feed?x=1&\ntoken=made-up b",
+            "a https://cal.example.org/feed?x=1&to\nken=made-up b",
         ] {
             let mut value = serde_json::json!({"text": text});
             assert!(strip::<serde_json::Value>(&mut value, own), "{text}");
             assert_eq!(value, serde_json::json!({"text": "a \nb"}), "{text}");
         }
+        // A value that is one link goes whole.
+        let mut value = serde_json::json!({"a": "ftp://made:up@cal.example.org/f", "b": 1});
+        assert!(strip::<serde_json::Value>(&mut value, own));
+        assert_eq!(value, serde_json::json!({"b": 1}));
     }
 
     /// The resource's own link stays whole, whatever links it holds; another link with a

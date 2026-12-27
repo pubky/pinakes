@@ -390,8 +390,8 @@ pub fn item_identity(item: roxmltree::Node<'_, '_>, feed: &Url) -> Option<ItemId
         .map(|u| crate::alias::untracked(&u).unwrap_or(u));
     let guid = text("guid")
         .filter(|g| g.len() <= 2048)
-        .map(crate::event::stored_uid)
         .or_else(|| page.clone())
+        .map(crate::event::stored_uid)
         .or_else(|| enclosure.as_deref().map(enclosure_digest))?;
     Some(ItemIdentity {
         guid,
@@ -682,8 +682,11 @@ async fn under_stored(
     for (guid, uri, ..) in &mut rows {
         let stored = crate::event::stored_uid(guid.clone());
         if stored != *guid {
-            if names_an_item(uri) {
-                *uri = item_uri(&Url::parse(uri)?, &stored);
+            // Its feed item's address, not a page that has a `guid` of its own.
+            if let Ok(item) = Url::parse(uri) {
+                if item.query_pairs().any(|(k, v)| k == "guid" && v == *guid) {
+                    *uri = item_uri(&item, &stored);
+                }
             }
             *guid = stored;
         }
@@ -1512,6 +1515,20 @@ mod tests {
                 .unwrap();
             assert_eq!(card.type_name, "PodcastEpisode", "{uri}");
             assert_eq!(card.attributes["podcast_guid"], stored, "{uri}");
+        }
+        // An item without a GUID whose page holds such a link is named by the page's hash.
+        let page = "https://show.example/go?next=https://cal.example.org/feed?token=made-up";
+        let body = feed(&format!(
+            r#"<item><title>Paged</title><link>{page}</link><enclosure url="https://cdn.example.org/2.mp3" type="audio/mpeg"/></item>"#
+        ));
+        let f = fetched(&body, false);
+        let named = from_feed(&f).unwrap()[0].uri.clone();
+        assert!(!named.contains("made-up"), "{named}");
+        for uri in [item_uri(&f.url, page), named] {
+            let card = crate::resolver::cards::podcast(&uri, &f, 3600, 1000)
+                .unwrap()
+                .unwrap();
+            assert_eq!(card.type_name, "PodcastEpisode", "{uri}");
         }
     }
 

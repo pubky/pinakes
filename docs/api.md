@@ -1770,10 +1770,11 @@ kept out of everything Pinakes stores or sends:
   change lines, its episodes, its derived links (a source's link that carries one is refused), a
   calendar's occurrences, the fetch state, or the OSM place cache and its display names. From
   a longer text only the link is removed; the words around it and the public links in the same
-  text stay. A link that ends its line goes with the word that starts the next one, since a
-  wrapped link goes on there. A UID or a feed item's ID that is such a link is kept by its
-  hash, and a change line names the occurrence by that hash. Another spelling of the link is kept
-  only when it adds no credential (no user info, no key in its fragment).
+  text stay. A link ends at a space or a line break; one that is removed at the end of its
+  line takes the first word of the next line along, since a wrapped link goes on there. A UID or
+  a feed item's ID that is such a link is kept by its hash, and a change line names the
+  occurrence by that hash. Another spelling of the link is kept only when it adds no credential
+  (no user info, no key in its fragment).
 - It is never sent to another service: also-on lookups (the hubs, the Wayback Machine) and oEmbed
   providers skip it, and the MCP `social` tool leaves it out of what it asks Nexus.
 - It is never kept as another link's alias.
