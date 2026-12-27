@@ -7,7 +7,7 @@
 //! - holds the catalogue's advisory lock (`locks::CATALOGUE`) for as long as it runs, so two
 //!   daemons never import one catalogue and `pinakesd catalogue drop` waits for no importer; the
 //!   lock is watched while a step runs and while the task waits for the next one (lost then, it
-//!   is taken again at once);
+//!   is taken again at once, or tried again every [`Pace::turn`]);
 //! - asks the importer what is due ([`Importer::plan`]): a full import when none has finished,
 //!   then an update once a day;
 //! - runs a full import of a large catalogue only while it holds the large-import lock
@@ -918,8 +918,9 @@ pub fn to_start(importers: Vec<Arc<dyn Importer>>, config: &Config) -> Vec<Arc<d
 /// step and watched while a step runs: a step whose catalogue lock is lost is cut off and only
 /// logged, with nothing written to the state row (another daemon may hold the lock by then); the
 /// task takes the lock again and resumes. It is watched while the task waits between steps too:
-/// lost then, it is taken again at once, and the wait goes on. A step cut off (a shutdown, a lost
-/// lock) leaves its run and cursor in the state row, and the next step resumes it.
+/// lost then, it is taken again at once (or tried again every [`Pace::turn`] until it is taken
+/// or the wait ends), and the wait goes on. A step cut off (a shutdown, a lost lock) leaves its
+/// run and cursor in the state row, and the next step resumes it.
 pub async fn run(importer: Arc<dyn Importer>, ctx: Context, mut shutdown: watch::Receiver<bool>) {
     let catalogue = importer.catalogue();
     let mut lock: Option<SessionLock> = None;
@@ -1023,8 +1024,13 @@ pub async fn run(importer: Arc<dyn Importer>, ctx: Context, mut shutdown: watch:
         };
         // The wait, with the lock watched: lost meanwhile (its session ended), it is taken again
         // at once, so the catalogue's lock stays with the daemon that runs its importer and a
-        // `catalogue drop` can't take it between two steps. The wait itself is kept.
+        // `catalogue drop` can't take it between two steps. The first try may fail: PostgreSQL
+        // says that a session ended a moment before it gives back its locks, and takes no
+        // connection while it restarts. Then it is tried again every `pace.turn`. The wait itself
+        // is kept. A task that enters the wait without the lock takes it at its next step.
         let until = tokio::time::Instant::now() + wait;
+        // Lost in this wait and not taken again yet.
+        let mut retake = false;
         loop {
             let lost = tokio::select! {
                 _ = shutdown.changed() => return,
@@ -1032,6 +1038,7 @@ pub async fn run(importer: Arc<dyn Importer>, ctx: Context, mut shutdown: watch:
                 _ = async {
                     match lock.as_mut() {
                         Some(held) => held.lost(ctx.pace.lock_check).await,
+                        None if retake => tokio::time::sleep(ctx.pace.turn).await,
                         None => std::future::pending().await,
                     }
                 } => true,
@@ -1039,16 +1046,27 @@ pub async fn run(importer: Arc<dyn Importer>, ctx: Context, mut shutdown: watch:
             if !lost {
                 break;
             }
+            // Two slow checks count as a loss too, with the session perhaps still open: close it
+            // first, or its lock would refuse this try.
+            drop(lock.take());
             let taken = tokio::select! {
                 _ = shutdown.changed() => return,
                 taken = SessionLock::try_take(&ctx.pool, catalogue.lock_key()) => taken,
             };
             lock = taken.ok().flatten();
-            tracing::warn!(
-                catalogue = catalogue.name(),
-                taken_again = lock.is_some(),
-                "catalogue lock lost while the importer waits for its next step"
-            );
+            if !retake {
+                tracing::warn!(
+                    catalogue = catalogue.name(),
+                    taken_again = lock.is_some(),
+                    "catalogue lock lost while the importer waits for its next step"
+                );
+            } else if lock.is_some() {
+                tracing::info!(
+                    catalogue = catalogue.name(),
+                    "catalogue lock taken again while the importer waits for its next step"
+                );
+            }
+            retake = lock.is_none();
         }
     }
 }
