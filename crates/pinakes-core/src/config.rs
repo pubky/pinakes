@@ -1230,6 +1230,7 @@ impl Config {
         self.egress.off_hosts = crate::also_on::off_hosts(self);
     }
     pub fn validate(&self) -> Result<()> {
+        validate_database_url(&self.database_url)?;
         if self.pubky.enabled {
             if self.pubky.pkarr_relays.is_empty() {
                 bail!("[pubky] pkarr_relays must list at least one relay");
@@ -1740,6 +1741,51 @@ fn plain_upstream(raw: &str) -> Result<bool> {
         && url.password().is_none()
         && url.query().is_none()
         && url.fragment().is_none())
+}
+/// Validate `database_url` before SQLx parses it, so unknown query parameters and invalid values
+/// are refused by parameter name only without repeating any value or credential.
+fn validate_database_url(raw: &str) -> Result<()> {
+    let url = url::Url::parse(raw)
+        .map_err(|e| anyhow::anyhow!("database_url is not a valid URL ({e})"))?;
+    if !matches!(url.scheme(), "postgres" | "postgresql") {
+        bail!("database_url must use the postgres:// or postgresql:// scheme");
+    }
+    for (key, value) in url.query_pairs() {
+        match &*key {
+            "sslmode" | "ssl-mode" => {
+                if !matches!(
+                    value.to_ascii_lowercase().as_str(),
+                    "disable" | "allow" | "prefer" | "require" | "verify-ca" | "verify-full"
+                ) {
+                    bail!("database_url: invalid value for parameter {key:?}");
+                }
+            }
+            "port" => {
+                if value.parse::<u16>().is_err() {
+                    bail!("database_url: invalid value for parameter {key:?}");
+                }
+            }
+            "hostaddr" => {
+                if value.parse::<std::net::IpAddr>().is_err() {
+                    bail!("database_url: invalid value for parameter {key:?}");
+                }
+            }
+            "statement-cache-capacity" => {
+                if value.parse::<usize>().is_err() {
+                    bail!("database_url: invalid value for parameter {key:?}");
+                }
+            }
+            "sslrootcert" | "ssl-root-cert" | "ssl-ca" | "sslcert" | "ssl-cert" | "sslkey"
+            | "ssl-key" | "host" | "dbname" | "user" | "password" | "application_name"
+            | "options" => {}
+            k if k
+                .strip_prefix("options[")
+                .and_then(|s| s.strip_suffix(']'))
+                .is_some_and(|s| !s.is_empty()) => {}
+            _ => bail!("database_url: unknown parameter {key:?}"),
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -3240,6 +3286,63 @@ mod tests {
                 with(serde_json::json!({"limits":{key:value}})).is_err(),
                 "{key}={value}"
             );
+        }
+    }
+
+    #[test]
+    fn database_url_rejects_unknown_parameters_without_repeating_values() {
+        for accepted in [
+            "postgresql:///pinakes?host=/var/run/postgresql",
+            "postgres://pinakes:SECRET@db.example/pinakes?sslmode=require&sslrootcert=/ca.pem&application_name=pinakes&statement-cache-capacity=64&options[statement_timeout]=5000",
+            "postgresql:///?host=127.0.0.1&port=5432&dbname=pinakes&user=pinakes&password=SECRET&ssl-mode=verify-full&ssl-root-cert=/ca&ssl-ca=/ca&sslcert=/c&ssl-cert=/c&sslkey=/k&ssl-key=/k&hostaddr=127.0.0.1&options=-c%20jit%3Doff",
+        ] {
+            with(serde_json::json!({"database_url": accepted}))
+                .unwrap_or_else(|e| panic!("accepted {accepted}: {e:#}"));
+        }
+        for (url, name) in [
+            (
+                "postgresql://db.example/pinakes?sslpassword=CANARY_VALUE",
+                Some("sslpassword"),
+            ),
+            (
+                "postgresql://db.example/pinakes?connect_timeout=CANARY_VALUE",
+                Some("connect_timeout"),
+            ),
+            (
+                "postgresql://db.example/pinakes?options[bad=CANARY_VALUE",
+                Some("options[bad"),
+            ),
+            (
+                "postgresql://db.example/pinakes?options[]=CANARY_VALUE",
+                Some("options[]"),
+            ),
+            (
+                "postgresql://db.example/pinakes?sslmode=CANARY_VALUE",
+                Some("sslmode"),
+            ),
+            (
+                "postgresql://db.example/pinakes?port=CANARY_VALUE",
+                Some("port"),
+            ),
+            (
+                "postgresql://db.example/pinakes?hostaddr=CANARY_VALUE",
+                Some("hostaddr"),
+            ),
+            (
+                "postgresql://db.example/pinakes?statement-cache-capacity=CANARY_VALUE",
+                Some("statement-cache-capacity"),
+            ),
+            ("http://user:CANARY_VALUE@db.example/pinakes", None),
+            ("postgresql://user:CANARY_VALUE@/pinakes", None),
+            ("not-a-url-CANARY_VALUE", None),
+        ] {
+            let err = with(serde_json::json!({"database_url": url}))
+                .expect_err(&format!("expected {url} to be refused"))
+                .to_string();
+            assert!(!err.contains("CANARY_VALUE"), "{url}: {err}");
+            if let Some(name) = name {
+                assert!(err.contains(name), "{url}: {err}");
+            }
         }
     }
 }

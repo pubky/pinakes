@@ -76,7 +76,7 @@ as `[REDACTED]` in debug output and never appear in `/v1/info`.
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `database_url` | `postgresql:///pinakes?host=/var/run/postgresql` | PostgreSQL connection URL. Set a URL with a password as `PINAKES__DATABASE_URL`. |
+| `database_url` | `postgresql:///pinakes?host=/var/run/postgresql` | PostgreSQL connection URL (unknown query parameters are refused at start). Set a URL with a password as `PINAKES__DATABASE_URL`. |
 | `listen` | `127.0.0.1:8090` | Public listener. Must differ from `admin_listen`. |
 | `admin_listen` | `127.0.0.1:9090` | Admin listener. |
 | `admin_token` | none | Bearer token of the admin listener, at most 4096 bytes. Required unless `admin_listen` is loopback. An empty value is refused. |
