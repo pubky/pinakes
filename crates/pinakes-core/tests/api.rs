@@ -1385,6 +1385,41 @@ async fn preview_pending_cached_completion_and_per_ip_uri_budgets(pool: PgPool) 
     assert!(search["items"].as_array().unwrap().is_empty());
 }
 
+/// Spellings that fold to one target URI share one per-URI preview budget: two `utm_` spellings
+/// of a page hit `limits.preview_uri_requests_per_minute` together, leaving the second refused
+/// (429) and unstored, while another target still previews.
+#[sqlx::test(migrations = "../../migrations")]
+async fn two_spellings_of_one_link_share_the_per_uri_preview_budget(pool: PgPool) {
+    let config = Config::from_value(json!({"limits": {
+        "preview_requests_per_minute": 10,
+        "preview_uri_requests_per_minute": 1,
+    }}))
+    .unwrap();
+    let app = api::router(AppState::new(pool.clone(), config).unwrap());
+    let (code, _, stored) = resolve_from(
+        &app,
+        &pool,
+        "127.0.0.2",
+        "https://example.org/page?x=1&utm_source=first",
+    )
+    .await;
+    assert!((code == 200 || code == 202) && stored, "{code}");
+    let (code, headers, stored) = resolve_from(
+        &app,
+        &pool,
+        "127.0.0.3",
+        "https://example.org/page?x=1&utm_source=second",
+    )
+    .await;
+    assert_eq!(code, StatusCode::TOO_MANY_REQUESTS);
+    assert_eq!(headers["retry-after"], "60");
+    assert!(!stored);
+    // Another link still has its own per-URI budget.
+    let (code, _, stored) =
+        resolve_from(&app, &pool, "127.0.0.3", "https://example.org/other").await;
+    assert!((code == 200 || code == 202) && stored, "{code}");
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn preview_returns_completion_within_synchronous_window(pool: PgPool) {
     let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
