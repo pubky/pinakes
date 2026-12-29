@@ -1115,9 +1115,11 @@ fn warn_admin_without_token(address: std::net::SocketAddr, token: bool) {
 }
 
 /// The daemon's JSON log: `filter` (`RUST_LOG`, else the default), except that the MCP library
-/// logs nothing below warn whatever the filter says. rmcp logs whole requests and results at debug
-/// and trace, and notifications at info: a tool's arguments, such as a private calendar URL, before
-/// any validation.
+/// logs nothing below warn and SQLx's PostgreSQL option/pgpass parser logs nothing below error
+/// whatever the filter says. rmcp logs whole requests and results at debug and trace, and
+/// notifications at info: a tool's arguments, such as a private calendar URL, before any
+/// validation; sqlx-postgres logs unrecognized connect parameter keys and values and malformed
+/// `.pgpass` lines at warn.
 ///
 /// Both filters are layers of their own, so they decide for the whole subscriber. A filter
 /// attached to the output layer alone (`with_filter`) keeps its verdict per thread until the
@@ -1131,13 +1133,19 @@ where
     W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + Send + Sync + 'static,
 {
     use tracing_subscriber::layer::SubscriberExt as _;
-    let quiet_mcp = tracing_subscriber::filter::filter_fn(|meta| {
+    let quiet_dependencies = tracing_subscriber::filter::filter_fn(|meta| {
         let target = meta.target();
-        !(target == "rmcp" || target.starts_with("rmcp::")) || *meta.level() <= tracing::Level::WARN
+        if target == "rmcp" || target.starts_with("rmcp::") {
+            return *meta.level() <= tracing::Level::WARN;
+        }
+        if target == "sqlx_postgres::options" || target.starts_with("sqlx_postgres::options::") {
+            return *meta.level() <= tracing::Level::ERROR;
+        }
+        true
     });
     tracing_subscriber::registry()
         .with(filter)
-        .with(quiet_mcp)
+        .with(quiet_dependencies)
         .with(tracing_subscriber::fmt::layer().json().with_writer(writer))
 }
 
@@ -1793,6 +1801,35 @@ mod tests {
                 env != "rmcp=trace",
                 "{env}: {logs}"
             );
+        }
+    }
+    /// Whatever RUST_LOG says, SQLx option parsing warnings/debugs never reach the daemon logs.
+    #[test]
+    fn sqlx_option_values_are_never_logged() {
+        use std::str::FromStr;
+        for env in [
+            "pinakes=info,pinakes_core=info,sqlx=warn",
+            "sqlx=trace",
+            "trace",
+        ] {
+            let output = Arc::new(Mutex::new(Vec::new()));
+            let writer = LogWriter(output.clone());
+            let filter = tracing_subscriber::EnvFilter::new(env);
+            tracing::subscriber::with_default(subscriber(filter, move || writer.clone()), || {
+                let _ = sqlx::postgres::PgConnectOptions::from_str(
+                    "postgresql://host/pinakes?sslpassword=CANARY_SQLX_VALUE",
+                );
+                tracing::warn!(
+                    target: "sqlx_postgres::options::pgpass",
+                    line = "CANARY_PGPASS_VALUE",
+                    "Malformed line in pgpass file"
+                );
+                tracing::warn!(target: "sqlx::query", "sqlx query warning stays");
+            });
+            let logs = String::from_utf8(output.lock().unwrap().clone()).unwrap();
+            assert!(!logs.contains("CANARY_SQLX_VALUE"), "{env}: {logs}");
+            assert!(!logs.contains("CANARY_PGPASS_VALUE"), "{env}: {logs}");
+            assert!(logs.contains("sqlx query warning stays"), "{env}: {logs}");
         }
     }
     /// The tasks of a supervision test: `quiet` run until shutdown, as the daemon's loops do.

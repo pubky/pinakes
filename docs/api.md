@@ -1720,8 +1720,8 @@ search result, and expires after `limits.preview_grace_hours` (a day).
 ### Preview budgets
 
 Previews are limited per client address and per URI: `limits.preview_requests_per_minute` and
-`limits.preview_uri_requests_per_minute`, 30 each. Over either, the answer is 429 with
-`Retry-After: 60`. The client address is the connecting one, or behind a proxy in
+`limits.preview_uri_requests_per_minute`, 30 each. Spellings that fold to one target share its
+limit. Over either, the answer is 429 with `Retry-After: 60`. The client address is the connecting one, or behind a proxy in
 `api.trusted_proxies` the one it forwards; an IPv6 address counts by its /64, here and in every
 other per-client limit.
 

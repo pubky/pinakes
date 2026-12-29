@@ -1380,32 +1380,38 @@ impl AuthorBudget {
             .expect("nonempty authors")
             .duration_since(now);
         drop(budgets);
-        sqlx::query("UPDATE resource SET lease_until=NULL,next_attempt_at=now()+$3*interval '1 second' WHERE id=$1 AND generation=$2")
+        let updated = sqlx::query("UPDATE resource SET lease_until=NULL,next_attempt_at=now()+$3*interval '1 second' WHERE id=$1 AND generation=$2")
             .bind(&job.id).bind(job.generation).bind(delay.as_secs_f64()).execute(pool).await?;
+        if updated.rows_affected() == 0 {
+            return Ok(Some(0));
+        }
         // The n-th of the other due links waits n turns of the sponsors' budgets after the job,
-        // `SPREAD_BATCH` of them at a time (the next refusal takes the next). Rows a worker
-        // holds are passed over; a lookup's or a preview's place is kept, and so are `geo:`
-        // links, which no budget covers. Only a refused link that is itself such a plain link
-        // puts the others off: one that is not (a derived link, an alias's root, a looked-up
-        // link) waits its own turn and moves no other.
+        // `SPREAD_BATCH` of them at a time (the next refusal takes the next), in claim order.
+        // Rows a worker holds are passed over, and so are `geo:` links, which no budget covers.
+        // When a plain link is refused, expedited links stay untouched so a single lookup is
+        // still tried first; when an expedited link is refused, the author's other expedited
+        // links (keeping their `priority_at`) and plain links take turns behind it too. A
+        // refused derived link or alias's root waits its own turn and moves no other: it is
+        // moved by no refusal itself, so it would put the others off again at each of its own.
         let spread = sqlx::query(
             "WITH due AS (
-                SELECT r.id,r.next_attempt_at FROM resource r
+                SELECT r.id,r.priority_at,r.resolved_at,r.next_attempt_at FROM resource r
                 WHERE r.id<>$1 AND NOT r.final AND NOT r.dead_letter AND r.next_attempt_at<=now()
-                  AND r.priority_at IS NULL AND (r.lease_until IS NULL OR r.lease_until<now())
+                  AND (r.lease_until IS NULL OR r.lease_until<now())
                   AND r.resolver IS DISTINCT FROM 'geo'
+                  AND (r.priority_at IS NULL OR (SELECT j.priority_at IS NOT NULL FROM resource j WHERE j.id=$1))
                   AND r.id IN (SELECT f.resource_id FROM reference f WHERE f.author=ANY($2) AND f.kind<>'post')
                   AND NOT EXISTS(SELECT 1 FROM reference f WHERE f.resource_id=r.id AND f.kind<>'post' AND f.author<>ALL($2))
                   AND NOT EXISTS(SELECT 1 FROM resource_derivation d WHERE d.child_id=r.id)
                   AND NOT EXISTS(SELECT 1 FROM resource_alias a WHERE a.root_id=r.id)
                   AND NOT EXISTS(SELECT 1 FROM resource_alias a WHERE a.alias_id=r.id)
-                  AND (SELECT j.priority_at IS NULL
-                         AND NOT EXISTS(SELECT 1 FROM resource_derivation d WHERE d.child_id=j.id)
-                         AND NOT EXISTS(SELECT 1 FROM resource_alias a WHERE a.root_id=j.id)
-                       FROM resource j WHERE j.id=$1)
-                ORDER BY r.next_attempt_at,r.id LIMIT $5
+                  AND NOT EXISTS(SELECT 1 FROM resource_derivation d WHERE d.child_id=$1)
+                  AND NOT EXISTS(SELECT 1 FROM resource_alias a WHERE a.root_id=$1)
+                ORDER BY r.priority_at DESC NULLS LAST,(r.resolved_at IS NULL) DESC,r.next_attempt_at,r.id LIMIT $5
                 FOR UPDATE OF r SKIP LOCKED
-            ), turns AS (SELECT id,row_number() OVER (ORDER BY next_attempt_at,id) AS n FROM due)
+            ), turns AS (
+                SELECT id,row_number() OVER (ORDER BY priority_at DESC NULLS LAST,(resolved_at IS NULL) DESC,next_attempt_at,id) AS n FROM due
+            )
             UPDATE resource SET next_attempt_at=now()+($3+turns.n*$4)*interval '1 second' FROM turns WHERE resource.id=turns.id",
         )
         .bind(&job.id)
@@ -2984,5 +2990,142 @@ mod tests {
         .await
         .unwrap();
         assert_eq!(health, (None, 0, true));
+    }
+
+    /// With a long expedited backlog of one over-budget author, another author's plain due link
+    /// is claimed within a few slots and claims do not spin over the backlog.
+    #[sqlx::test(migrations = "../../migrations")]
+    async fn an_over_budget_author_s_expedited_backlog_does_not_hold_up_another_author_s_due_link(
+        pool: PgPool,
+    ) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        struct Counting(AtomicUsize);
+        #[async_trait::async_trait]
+        impl Resolver for Counting {
+            fn name(&self) -> &'static str {
+                "web"
+            }
+            fn matches(&self, _: &str) -> bool {
+                true
+            }
+            async fn resolve(&self, uri: &str) -> Result<ResourceMeta> {
+                self.0.fetch_add(1, Ordering::Relaxed);
+                let mut doc = ResourceMeta::new(uri, "web", 100);
+                doc.name = Some("A page".into());
+                Ok(doc)
+            }
+            fn refresh_after(&self, _: &ResourceMeta) -> Duration {
+                Duration::from_secs(100)
+            }
+        }
+        let backlog = 120_usize;
+        let flood_author = "a".repeat(52);
+        let other_author = "b".repeat(52);
+        for statement in [
+            "INSERT INTO resource(id,uri,resolver,next_attempt_at,priority_at) \
+               SELECT md5('f'||n),'https://flood.example.org/'||lpad(n::text,3,'0'),'web', \
+                 now()-interval '1 minute',now()-(120-n)*interval '1 millisecond' \
+               FROM generate_series(0,119) n",
+            "INSERT INTO reference(resource_id,kind,author,label,object_path,created_at,unit_key) \
+               SELECT id,'tag',$1,'t','/pub/t/'||id,now(),'tag:t' FROM resource",
+        ] {
+            if statement.contains("$1") {
+                sqlx::query(statement)
+                    .bind(&flood_author)
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            } else {
+                sqlx::query(statement).execute(&pool).await.unwrap();
+            }
+        }
+        let other_uri = "https://other.example.org/plain";
+        let other_id = crate::store::ensure_resource(&pool, other_uri)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE resource SET orphaned_at=NULL,next_attempt_at=now()-interval '1 second' WHERE id=$1")
+            .bind(&other_id)
+            .execute(&pool)
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO reference(resource_id,kind,author,label,object_path,created_at,unit_key) VALUES($1,'tag',$2,'t','/pub/t/'||$1,now(),'tag:t')")
+            .bind(&other_id)
+            .bind(&other_author)
+            .execute(&pool)
+            .await
+            .unwrap();
+
+        let resolver = Arc::new(Counting(AtomicUsize::new(0)));
+        let cfg = QueueConfig {
+            author_requests_per_second: 0.05,
+            ..QueueConfig::default()
+        };
+        let canary = crate::config::CanaryConfig {
+            enabled: false,
+            ..Default::default()
+        };
+        let authors = Arc::new(AuthorBudget::default());
+        let metrics = Arc::new(crate::telemetry::Metrics::new().unwrap());
+        let wake = Arc::new(Notify::new());
+        let rate = Arc::new(Mutex::new(Instant::now()));
+        let (stop, shutdown) = watch::channel(false);
+        let mut workers = JoinSet::new();
+        for _ in 0..2 {
+            workers.spawn(
+                Worker {
+                    pool: pool.clone(),
+                    resolver: resolver.clone(),
+                    requests_per_second: 50.0,
+                    cfg: cfg.clone(),
+                    refresh: Default::default(),
+                    canary: canary.clone(),
+                    authors: authors.clone(),
+                    metrics: metrics.clone(),
+                    wake: wake.clone(),
+                    rate: rate.clone(),
+                }
+                .run(shutdown.clone()),
+            );
+        }
+
+        let started = Instant::now();
+        loop {
+            let status: String = sqlx::query_scalar("SELECT status FROM resource WHERE id=$1")
+                .bind(&other_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            if status == "ok" {
+                break;
+            }
+            assert!(
+                started.elapsed() < Duration::from_secs(15),
+                "other author's plain link stayed waiting"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let elapsed_ms = started.elapsed().as_millis();
+        let _ = stop.send(true);
+        while workers.join_next().await.is_some() {}
+
+        let claims: i64 =
+            sqlx::query_scalar("SELECT coalesce(sum(generation),0)::bigint FROM resource")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        let resolved = resolver.0.load(Ordering::Relaxed);
+        let waiting: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM resource WHERE uri LIKE 'https://flood.example.org/%' \
+             AND status='pending' AND priority_at IS NOT NULL AND next_attempt_at>now()",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(
+            claims <= 5,
+            "too many claims ({claims}) before other author's link resolved (resolved={resolved}, waiting={waiting}/{backlog}, elapsed_ms={elapsed_ms})"
+        );
+        assert_eq!(resolved, 2, "claims={claims} waiting={waiting}");
+        assert_eq!(waiting as usize, backlog - 1);
     }
 }

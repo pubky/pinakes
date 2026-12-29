@@ -7083,10 +7083,12 @@ pub async fn resolve(
             "this link carries a credential; it is not previewed",
         ));
     }
-    // An alias is never fetched: the root's route decides.
+    // An alias is never fetched: the root's route decides, and spellings that fold to one
+    // target share one per-URI preview budget.
     let target = crate::alias::root(&uri).map_or_else(|| uri.clone(), |a| a.root);
     crate::resolver::admit(&target, &state.config).map_err(ApiError::bad)?;
-    state.preview_budget(client, &id).await?;
+    let (target_id, _, _) = model::identity(&target).map_err(|e| ApiError::bad(e.to_string()))?;
+    state.preview_budget(client, &target_id).await?;
     // A link the instance does not know yet takes a place in its hour of new previews; when the
     // hour is full, nothing is stored. Two first requests for one link at once may both take one.
     let known: bool = sqlx::query_scalar(

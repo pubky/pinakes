@@ -491,3 +491,29 @@ async fn the_daemon_says_when_a_catalogue_needs_its_contact(pool: PgPool) {
     stop(serving).await;
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// An unknown parameter in `database_url` is refused at startup by name only, without ever
+/// logging or repeating its value.
+#[tokio::test]
+async fn the_daemon_refuses_unknown_database_url_parameters_without_logging_values() {
+    let dir = std::env::temp_dir().join(format!("pinakes-daemon-dburl-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let (listen, admin) = (free_port(), free_port());
+    let config = dir.join("pinakes.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "database_url = \"postgresql://127.0.0.1:1/pinakes?sslpassword=CANARY_SECRET\"\n\
+             listen = \"127.0.0.1:{listen}\"\nadmin_listen = \"127.0.0.1:{admin}\"\n"
+        ),
+    )
+    .unwrap();
+    let output = run(&config, &["--migrate"]).await;
+    let combined = [output.stdout, output.stderr].concat();
+    let text = String::from_utf8_lossy(&combined);
+    assert!(!output.status.success(), "{text}");
+    assert!(text.contains("sslpassword"), "{text}");
+    assert!(!text.contains("CANARY_SECRET"), "{text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
