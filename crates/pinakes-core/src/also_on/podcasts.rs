@@ -179,7 +179,8 @@ pub fn podcast(subject: &Subject) -> Option<Podcast> {
             .filter(|g| !g.is_empty())?;
         return Some(Podcast::Feed {
             url,
-            item: Some(item.to_owned()),
+            // A card stored before GUIDs were (`episodes::item_identity`) may hold it as given.
+            item: Some(crate::event::stored_uid(item.to_owned())),
             page,
         });
     }
@@ -331,7 +332,9 @@ pub fn read_feed(body: &[u8], feed: &url::Url, item: Option<ItemBy<'_>>) -> Resu
         let mut items = channel.children().filter(|n| {
             n.has_tag_name("item")
                 && match by {
-                    ItemBy::Guid(g) => field(*n, "guid").as_deref() == Some(g),
+                    ItemBy::Guid(g) => field(*n, "guid")
+                        .map(crate::event::stored_uid)
+                        .is_some_and(|guid| guid == g),
                     ItemBy::Link(_) => {
                         page.is_some() && field(*n, "link").and_then(|l| identity(&l)) == page
                     }
@@ -361,7 +364,8 @@ pub fn read_feed(body: &[u8], feed: &url::Url, item: Option<ItemBy<'_>>) -> Resu
         item_link: wanted.filter(|_| own_page).and_then(|n| field(n, "link")),
         item_guid: wanted
             .and_then(|n| field(n, "guid"))
-            .filter(|g| !g.is_empty()),
+            .filter(|g| !g.is_empty())
+            .map(crate::event::stored_uid),
         item_stream: wanted.and_then(crate::resolver::cards::item_stream),
         item_media: wanted.is_some_and(|n| {
             n.children().any(|c| {
@@ -464,7 +468,8 @@ pub fn parse_episodes(status: u16, raw: &[u8], show: u64) -> Result<Vec<Episode>
                     .as_str()
                     .map(str::trim)
                     .filter(|g| !g.is_empty())
-                    .map(str::to_owned),
+                    .map(str::to_owned)
+                    .map(crate::event::stored_uid),
                 stream: itunes_stream(e),
             })
         })
@@ -472,7 +477,11 @@ pub fn parse_episodes(status: u16, raw: &[u8], show: u64) -> Result<Vec<Episode>
 }
 /// The one episode with this feed item GUID (several mean the GUID is not unique: none).
 fn by_guid<'a>(episodes: &'a [Episode], item: &str) -> Option<&'a Episode> {
-    let mut found = episodes.iter().filter(|e| e.guid.as_deref() == Some(item));
+    let mut found = episodes.iter().filter(|e| {
+        e.guid
+            .as_ref()
+            .is_some_and(|guid| crate::event::stored_uid(guid.clone()) == item)
+    });
     match (found.next(), found.next()) {
         (Some(one), None) => Some(one),
         _ => None,
@@ -560,7 +569,7 @@ pub fn parse_pi_episode(status: u16, raw: &[u8], id: u64) -> Result<Option<Index
     Ok(
         match (e["guid"].as_str().map(str::trim), e["feedId"].as_u64()) {
             (Some(g), Some(feed)) if !g.is_empty() && feed > 0 => Some(IndexEpisode {
-                guid: g.to_owned(),
+                guid: crate::event::stored_uid(g.to_owned()),
                 feed,
                 stream: pi_stream(e),
             }),
@@ -581,7 +590,12 @@ pub fn parse_pi_episode_by_guid(
         return Ok(None);
     };
     let e = &v["episode"];
-    Ok((e["guid"].as_str().map(str::trim) == Some(guid.trim())
+    Ok((e["guid"]
+        .as_str()
+        .map(str::trim)
+        .map(|g| crate::event::stored_uid(g.to_owned()))
+        .as_deref()
+        == Some(guid.trim())
         && e["feedId"].as_u64() == Some(feed))
     .then(|| e["id"].as_u64())
     .flatten()
@@ -1773,6 +1787,32 @@ mod tests {
             Some("917393e3-1b1e-5cef-ace4-edaa54e1f810")
         );
         assert!(read_feed(b"<html><body>no feed</body></html>", &any, None).is_err());
+    }
+
+    #[test]
+    fn a_stored_guid_finds_its_feed_item_without_naming_the_credential() {
+        let raw = "https://cal.example.org/feed?token=made-up";
+        let stored = crate::event::stored_uid(raw.to_owned());
+        let body = format!(
+            r#"<rss version="2.0"><channel><title>T</title><item><guid>{raw}</guid><enclosure url="https://cdn.example.org/episode.mp3" type="audio/mpeg"/></item></channel></rss>"#
+        );
+        let feed = url::Url::parse("https://feeds.example.org/show.xml").unwrap();
+        let read = read_feed(body.as_bytes(), &feed, Some(ItemBy::Guid(&stored))).unwrap();
+        assert_eq!(read.item_guid.as_deref(), Some(stored.as_str()));
+        assert!(read.item_media);
+        assert!(!format!("{read:?}").contains("made-up"));
+    }
+
+    #[test]
+    fn an_apple_guid_is_compared_by_its_stored_hash() {
+        let raw = "https://cal.example.org/feed?token=made-up";
+        let stored = crate::event::stored_uid(raw.to_owned());
+        let episodes = [Episode {
+            track: 7,
+            guid: Some(raw.to_owned()),
+            stream: None,
+        }];
+        assert_eq!(by_guid(&episodes, &stored).map(|e| e.track), Some(7));
     }
 
     /// An item's `<link>` is its page only when it is that item's own (`episodes::own_page`):

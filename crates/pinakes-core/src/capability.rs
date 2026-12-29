@@ -3,7 +3,11 @@
 //! one to another service (an archive, an oEmbed provider, a hub); a link someone posted is still
 //! read from its own site. The provider patterns are those `scripts/verify-no-capability-urls`
 //! keeps out of the repository; `tests/fixtures/capability_urls.json` holds the probes both check.
-use std::cell::Cell;
+use std::{
+    any::TypeId,
+    cell::Cell,
+    collections::{BTreeMap, HashMap},
+};
 use url::Url;
 
 /// Query keys that carry a credential, compared after percent-decoding as [`credential_key`]
@@ -246,10 +250,14 @@ fn fragment_credential(fragment: &str, credential: &impl Fn(&str, &str) -> bool)
 /// the case of its host, a default port) is kept only when `own` carries a credential itself and
 /// the spelling adds none to it: no user info and no credential key in its fragment, the two
 /// parts an identity leaves out. Another spelling of a public link may add one, and goes. The
-/// backstop at each write, whichever path put a URL there. The URL goes, or else the list entry
-/// or object around it when a `T` would not read back without the URL; where a `T` cannot do
-/// without it, it names `own` instead. Whether anything went.
-pub fn strip<T: serde::de::DeserializeOwned>(value: &mut serde_json::Value, own: &str) -> bool {
+/// backstop at each write, whichever path put a URL there. A link inside text goes alone, keeping
+/// the words around it ([`scrub_text`]). A whole URL goes, or else the list entry or object
+/// around it when a `T` would not read back without the URL; where a `T` cannot do without it, it
+/// names `own` instead. Whether anything went.
+pub fn strip<T: serde::de::DeserializeOwned + 'static>(
+    value: &mut serde_json::Value,
+    own: &str,
+) -> bool {
     let own_id = Url::parse(own)
         .is_ok_and(|url| is_capability_url(&url))
         .then(|| crate::model::identity(own).ok().map(|(id, _, _)| id))
@@ -263,36 +271,72 @@ pub fn strip<T: serde::de::DeserializeOwned>(value: &mut serde_json::Value, own:
                     .is_some_and(|fragment| fragment_credential(fragment, &credential_pairs()))
         })
     };
-    let foreign = |s: &str| {
-        s != own
-            && names_credential(s)
-            && !(own_id.is_some()
-                && crate::model::identity(s).ok().map(|(id, _, _)| id) == own_id
-                && adds_nothing(s))
+    let links = |s: &str| {
+        if s == own {
+            Link::Own
+        } else if !names_credential(s) {
+            Link::Public
+        } else if own_id.is_some()
+            && crate::model::identity(s).ok().map(|(id, _, _)| id) == own_id
+            && adds_nothing(s)
+        {
+            Link::Own
+        } else {
+            Link::Foreign
+        }
     };
-    let mut stripped = false;
-    while let Some(path) = find(value, &foreign) {
-        stripped = true;
-        let kept = (1..=path.len()).rev().find_map(|depth| {
-            let mut candidate = value.clone();
-            remove(&mut candidate, &path[..depth]);
-            serde_json::from_value::<T>(candidate.clone())
-                .is_ok()
-                .then_some(candidate)
-        });
-        match kept {
-            Some(candidate) => *value = candidate,
-            None => {
-                if let Some(at) = path.iter().try_fold(&mut *value, |v, step| match step {
-                    Step::Key(key) => v.get_mut(key.as_str()),
-                    Step::Index(i) => v.get_mut(*i),
-                }) {
-                    *at = own.into();
+    let mut edits = Vec::new();
+    collect_edits(value, &links, &mut Vec::new(), &mut edits);
+    if edits.is_empty() {
+        return false;
+    }
+    let json = TypeId::of::<T>() == TypeId::of::<serde_json::Value>();
+    let mut depths: HashMap<Vec<ShapeStep>, Option<usize>> = HashMap::new();
+    let mut tree = EditNode::default();
+    for edit in edits {
+        match edit.action {
+            EditAction::Replace(text) => tree.insert(edit.path, Action::Replace(text)),
+            EditAction::Remove => {
+                if edit.path.is_empty() {
+                    tree.insert(
+                        edit.path,
+                        Action::Replace(serde_json::Value::String(own.to_owned())),
+                    );
+                    continue;
+                }
+                let shape = edit
+                    .path
+                    .iter()
+                    .map(|step| match step {
+                        Step::Key(key) => ShapeStep::Key(key.clone()),
+                        Step::Index(_) => ShapeStep::Index,
+                    })
+                    .collect::<Vec<_>>();
+                let depth = if json {
+                    Some(edit.path.len())
+                } else {
+                    *depths.entry(shape).or_insert_with(|| {
+                        (1..=edit.path.len()).rev().find(|depth| {
+                            let mut candidate = value.clone();
+                            remove(&mut candidate, &edit.path[..*depth]);
+                            serde_json::from_value::<T>(candidate).is_ok()
+                        })
+                    })
+                };
+                match depth {
+                    Some(depth) => tree.insert(edit.path[..depth].to_vec(), Action::Remove),
+                    None => tree.insert(
+                        edit.path,
+                        Action::Replace(serde_json::Value::String(own.to_owned())),
+                    ),
                 }
             }
         }
     }
-    stripped
+    let kept = apply_edits(value, &tree);
+    debug_assert!(kept);
+    debug_assert!(serde_json::from_value::<T>(value.clone()).is_ok());
+    true
 }
 
 /// [`strip`] over what is stored of `doc`, and over its episodes, stored beside it: the last step
@@ -353,6 +397,65 @@ pub fn names_credential(s: &str) -> bool {
     })
 }
 
+/// A text as a URL parser reads it, without its tabs and line breaks, and for each byte left
+/// whether one stood before it.
+struct NormalizedText {
+    text: String,
+    boundaries: Vec<bool>,
+}
+
+fn normalize_text(s: &str) -> NormalizedText {
+    let mut n = NormalizedText {
+        text: String::with_capacity(s.len()),
+        boundaries: Vec::with_capacity(s.len()),
+    };
+    let mut boundary = false;
+    for c in s.chars() {
+        if matches!(c, '\t' | '\n' | '\r') {
+            boundary = true;
+            continue;
+        }
+        n.text.push(c);
+        n.boundaries.push(boundary);
+        n.boundaries.resize(n.text.len(), false);
+        boundary = false;
+    }
+    n
+}
+
+fn scheme_char(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.' | b'/')
+}
+
+fn scheme_slashes(bytes: &[u8], boundaries: &[bool], at: usize) -> bool {
+    if at == 0 || !bytes[at..].starts_with(b"//") || bytes[at - 1] != b':' {
+        return false;
+    }
+    ["http", "https", "webcal", "webcals"].iter().any(|name| {
+        let colon = at - 1;
+        colon >= name.len() && {
+            let start = colon - name.len();
+            &bytes[start..colon] == name.as_bytes()
+                && (start == 0 || boundaries[start] || !scheme_char(bytes[start - 1]))
+        }
+    })
+}
+
+fn link_starts<'a>(
+    bytes: &'a [u8],
+    boundaries: &'a [bool],
+    start: usize,
+    end: usize,
+) -> impl Iterator<Item = usize> + 'a {
+    (start..end).filter(|&at| {
+        ["//", "http:", "https:", "webcal:", "webcals:"]
+            .iter()
+            .any(|prefix| bytes[at..].starts_with(prefix.as_bytes()))
+            && (at == 0 || boundaries[at] || !scheme_char(bytes[at - 1]))
+            && !scheme_slashes(bytes, boundaries, at)
+    })
+}
+
 /// The most link starts [`contains_credential`] reads in one string; a string with more is taken
 /// to hold a credential (its UID gets a stand-in), so a hostile one costs no more than that.
 const LINK_STARTS: usize = 16;
@@ -365,25 +468,19 @@ pub fn contains_credential(s: &str) -> bool {
     if names_credential(s) {
         return true;
     }
-    let s: String = s
-        .chars()
-        .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
-        .collect();
-    let lower = s.to_ascii_lowercase();
-    let bytes = lower.as_bytes();
-    let scheme = |b: u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.' | b'/');
-    let mut read = 0;
-    (0..bytes.len())
-        .filter(|&at| {
-            ["//", "http:", "https:", "webcal:", "webcals:"]
-                .iter()
-                .any(|start| bytes[at..].starts_with(start.as_bytes()))
-                && (at == 0 || !scheme(bytes[at - 1]))
-        })
-        .any(|at| {
-            read += 1;
-            read > LINK_STARTS || names_credential(s[at..].split(' ').next().unwrap_or_default())
-        })
+    let normalized = normalize_text(s);
+    let lower = normalized.text.to_ascii_lowercase();
+    for (read, at) in
+        link_starts(lower.as_bytes(), &normalized.boundaries, 0, lower.len()).enumerate()
+    {
+        if read == LINK_STARTS {
+            return true;
+        }
+        if names_credential(normalized.text[at..].split(' ').next().unwrap_or_default()) {
+            return true;
+        }
+    }
+    false
 }
 
 /// Whether an HTTP `Link` header (`<…>; rel=…, <…>`) names a link that carries a credential; a
@@ -404,30 +501,308 @@ pub fn link_header_names_capability(header: &str, base: &str) -> bool {
 }
 
 /// A step into a JSON value.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Step {
     Key(String),
     Index(usize),
 }
 
-/// The path to the first string in `value` that `matches`.
-fn find(value: &serde_json::Value, matches: &impl Fn(&str) -> bool) -> Option<Vec<Step>> {
+#[derive(Clone, Hash, PartialEq, Eq)]
+enum ShapeStep {
+    Key(String),
+    Index,
+}
+
+struct Edit {
+    path: Vec<Step>,
+    action: EditAction,
+}
+
+enum EditAction {
+    Remove,
+    Replace(serde_json::Value),
+}
+
+/// What a link is to the document that names it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Link {
+    /// The link the resource is read by, in a spelling [`strip`] keeps.
+    Own,
+    /// It carries no credential.
+    Public,
+    /// It carries a credential, and is not the resource's own.
+    Foreign,
+}
+
+enum TextAction {
+    Keep,
+    Remove,
+    Replace(String),
+}
+
+enum Action {
+    Remove,
+    Replace(serde_json::Value),
+}
+
+#[derive(Default)]
+struct EditNode {
+    action: Option<Action>,
+    children: BTreeMap<Step, EditNode>,
+}
+
+impl EditNode {
+    fn insert(&mut self, path: Vec<Step>, action: Action) {
+        let mut node = self;
+        for step in path {
+            node = node.children.entry(step).or_default();
+        }
+        node.action = Some(action);
+    }
+}
+
+fn collect_edits(
+    value: &serde_json::Value,
+    links: &impl Fn(&str) -> Link,
+    path: &mut Vec<Step>,
+    edits: &mut Vec<Edit>,
+) {
     use serde_json::Value;
     match value {
-        Value::String(s) => matches(s).then(Vec::new),
-        Value::Array(items) => items.iter().enumerate().find_map(|(i, item)| {
-            find(item, matches).map(|mut path| {
-                path.insert(0, Step::Index(i));
-                path
-            })
-        }),
-        Value::Object(fields) => fields.iter().find_map(|(key, field)| {
-            find(field, matches).map(|mut path| {
-                path.insert(0, Step::Key(key.clone()));
-                path
-            })
-        }),
-        _ => None,
+        Value::String(s) => {
+            let action = match scrub_text(s, links) {
+                TextAction::Keep => None,
+                TextAction::Remove => Some(EditAction::Remove),
+                TextAction::Replace(text) => {
+                    Some(EditAction::Replace(serde_json::Value::String(text)))
+                }
+            };
+            if let Some(action) = action {
+                edits.push(Edit {
+                    path: path.clone(),
+                    action,
+                });
+            }
+        }
+        Value::Array(items) => {
+            for (i, item) in items.iter().enumerate() {
+                path.push(Step::Index(i));
+                collect_edits(item, links, path, edits);
+                path.pop();
+            }
+        }
+        Value::Object(fields) => {
+            let first = edits.len();
+            for (key, field) in fields {
+                path.push(Step::Key(key.clone()));
+                collect_edits(field, links, path, edits);
+                path.pop();
+            }
+            let mut text_path = path.clone();
+            text_path.push(Step::Key("text".into()));
+            if fields.contains_key("entities")
+                && edits[first..].iter().any(|edit| {
+                    edit.path == text_path && matches!(edit.action, EditAction::Replace(_))
+                })
+            {
+                let mut entities = path.clone();
+                entities.push(Step::Key("entities".into()));
+                edits.push(Edit {
+                    path: entities,
+                    action: EditAction::Replace(serde_json::json!([])),
+                });
+            }
+        }
+        _ => {}
     }
+}
+
+/// Whether the link start at `at` begins a link of its own: the first of its word, or one that
+/// follows what a list or a bracket puts between two links. Any other start is a part of the link
+/// before it (`?next=https://…`).
+fn begins_link(text: &str, at: usize) -> bool {
+    at.checked_sub(1)
+        .map(|before| text.as_bytes()[before])
+        .is_none_or(|b| !b.is_ascii() || b" \t\r\n,;|()[]{}<>\"'".contains(&b))
+}
+
+/// Whether `link` goes: a foreign one, or a public one with a foreign one inside. `inner`: where
+/// the links inside it start; one with more than [`LINK_STARTS`] is taken to hold a credential.
+fn foreign_link(link: &str, inner: &[usize], links: &impl Fn(&str) -> Link) -> bool {
+    match links(link) {
+        Link::Own => false,
+        Link::Foreign => true,
+        Link::Public => {
+            inner.len() > LINK_STARTS || inner.iter().any(|&at| links(&link[at..]) == Link::Foreign)
+        }
+    }
+}
+
+/// Whether what a text puts around a link closes `link`: it does not go on in the next line.
+fn closed(link: &str) -> bool {
+    link.ends_with([')', ']', '}', '>', '"', '\'', '|', ',', ';'])
+}
+
+/// Where the first word of the line after the one that ends at `end` ends; `None` after a blank
+/// line, or when that line starts with a space or its first word holds the next link (which starts
+/// at `next_link`).
+fn next_line_word(s: &str, end: usize, next_link: Option<usize>) -> Option<usize> {
+    let word = end + s[end..].find(|c| !matches!(c, '\t' | '\r' | '\n'))?;
+    let blank = s[end..word].matches('\n').count() > 1;
+    if word == end || blank || s[word..].starts_with(' ') {
+        return None;
+    }
+    let word_end = word
+        + s[word..]
+            .find([' ', '\t', '\r', '\n'])
+            .unwrap_or(s.len() - word);
+    let holds_link = next_link.is_some_and(|at| at < word_end && begins_link(s, at));
+    (!holds_link).then_some(word_end)
+}
+
+/// `s` without the foreign links in it; `None` when it has none. A link is read as its line shows
+/// it: it ends at a space or a line break. One that goes and ends its line takes the first word of
+/// the next line along, which may be its own second half.
+fn redact(s: &str, links: &impl Fn(&str) -> Link) -> Option<String> {
+    let lower = s.to_ascii_lowercase();
+    let boundaries = vec![false; s.len()];
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    let mut starts: Vec<usize> = Vec::new();
+    let mut all = link_starts(lower.as_bytes(), &boundaries, 0, s.len()).peekable();
+    while let Some(first) = all.next() {
+        if spans.last().is_some_and(|&(_, end)| first < end) {
+            continue;
+        }
+        let end = first
+            + s[first..]
+                .find([' ', '\t', '\r', '\n'])
+                .unwrap_or(s.len() - first);
+        starts.clear();
+        starts.push(first);
+        while let Some(at) = all.next_if(|&at| at < end) {
+            starts.push(at);
+        }
+        let below = next_line_word(s, end, all.peek().copied());
+        let found = spans.len();
+        let mut at = 0;
+        while at < starts.len() {
+            let start = starts[at];
+            let next = (at + 1..starts.len())
+                .find(|&i| begins_link(s, starts[i]))
+                .unwrap_or(starts.len());
+            let inner: Vec<usize> = starts[at + 1..next].iter().map(|i| i - start).collect();
+            at = next;
+            if let Some(&stop) = starts.get(next) {
+                // What separates it from the next link stays.
+                let link = &s[start..stop];
+                let link = link.strip_suffix(|_: char| true).unwrap_or(link);
+                if foreign_link(link, &inner, links) {
+                    spans.push((start, start + link.len()));
+                }
+                continue;
+            }
+            let link = &s[start..end];
+            if foreign_link(link, &inner, links) {
+                spans.push((start, below.filter(|_| !closed(link)).unwrap_or(end)));
+            }
+        }
+        // Links that carry one only when read as the single link a URL parser makes of them.
+        if spans.len() == found && links(&s[first..end]) == Link::Foreign {
+            spans.push((first, end));
+        }
+    }
+    if spans.is_empty() {
+        return None;
+    }
+    let mut out = String::with_capacity(s.len());
+    let mut cursor = 0;
+    for (start, end) in spans {
+        out.push_str(&s[cursor..start]);
+        if s[start..end].contains('\n') && !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        cursor = end + usize::from(s[end..].starts_with(' '));
+    }
+    out.push_str(&s[cursor..]);
+    Some(out)
+}
+
+/// How often [`scrub_text`] reads a text again after taking links out of it.
+const TEXT_PASSES: usize = 4;
+
+/// What a stored string becomes. A string that is one link stays or goes whole; from a longer
+/// text only the links go. What still reads as a foreign link as a whole then
+/// (`https://…/?q=a b&token=…`) goes whole.
+fn scrub_text(s: &str, links: &impl Fn(&str) -> Link) -> TextAction {
+    let whole = links(s);
+    if whole == Link::Own {
+        return TextAction::Keep;
+    }
+    if whole == Link::Foreign {
+        let lower = s.to_ascii_lowercase();
+        let boundaries = vec![false; s.len()];
+        let mut starts =
+            link_starts(lower.as_bytes(), &boundaries, 0, s.len()).filter(|&at| begins_link(s, at));
+        // One [`redact`] doesn't read from its scheme on (`ftp://…`), or one link and no more.
+        let from_start = starts.next() == Some(s.len() - s.trim_start().len());
+        let one = starts.next().is_none() && !s.trim().contains([' ', '\t', '\r', '\n']);
+        if !from_start || one {
+            return TextAction::Remove;
+        }
+    }
+    let mut text = None;
+    for _ in 0..TEXT_PASSES {
+        match redact(text.as_deref().unwrap_or(s), links) {
+            Some(shorter) => text = Some(shorter),
+            None => {
+                return match text {
+                    None if whole == Link::Foreign => TextAction::Remove,
+                    None => TextAction::Keep,
+                    Some(text) if text.trim().is_empty() || links(&text) == Link::Foreign => {
+                        TextAction::Remove
+                    }
+                    Some(text) => TextAction::Replace(text),
+                }
+            }
+        }
+    }
+    TextAction::Remove
+}
+
+fn apply_edits(value: &mut serde_json::Value, edits: &EditNode) -> bool {
+    use serde_json::Value;
+    if let Some(action) = &edits.action {
+        match action {
+            Action::Remove => return false,
+            Action::Replace(replacement) => {
+                *value = replacement.clone();
+                return true;
+            }
+        }
+    }
+    match value {
+        Value::Object(fields) => {
+            for (key, edit) in &edits.children {
+                let Step::Key(key) = key else { continue };
+                let remove = fields
+                    .get_mut(key)
+                    .is_some_and(|field| !apply_edits(field, edit));
+                if remove {
+                    fields.remove(key);
+                }
+            }
+        }
+        Value::Array(items) => {
+            let mut at = 0;
+            items.retain_mut(|item| {
+                let edit = edits.children.get(&Step::Index(at));
+                at += 1;
+                edit.is_none_or(|edit| apply_edits(item, edit))
+            });
+        }
+        _ => {}
+    }
+    true
 }
 
 /// Remove what `path` leads to from the object or list that holds it.
@@ -863,5 +1238,225 @@ mod tests {
             "https://example.org/cb#%21%2Faccess_token=SECRET"
         ));
         assert!(!is_capability("https://example.org/cb#%2Fsection"));
+    }
+
+    #[test]
+    fn text_keeps_its_words_but_not_a_credential_link() {
+        let notes = (0..20)
+            .map(|n| format!("Note {n}: https://public.example.org/{n}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let late = format!("{notes} https://cal.example.org/late?token=made-up tail");
+        let late_kept = format!("{notes} tail");
+        let comma = (0..20)
+            .map(|n| format!("https://public.example.org/{n}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let multiline = "Join\r\nhttps://cal.example.org/multiline?token=made-up for details";
+        assert!(contains_credential(multiline));
+        let mut value = serde_json::json!({
+            "description": "Join https://cal.example.org/feed?token=made-up for details",
+            "notes": notes,
+            "late": late,
+            "comma": comma,
+            "multiline": multiline,
+            "plain_newline": "hello\n world",
+            "after_newline": "Join https://cal.example.org/feed?token=made-up \nfor details",
+            "nested_token": "Join https://example.org/?next=http:foo&token=made-up tail",
+            "nested_oauth": "Join https://app.example/cb?code=x&next=https://public.example/&state=y tail",
+            "nostr": "31923:abc123://cal.example.org/item?token=made-up",
+            "adjacent": "https://cal.example.org/feed?token=made-up,https://public.example.org/kept",
+        });
+        assert!(strip::<serde_json::Value>(
+            &mut value,
+            "https://own.example.org/page"
+        ));
+        assert_eq!(
+            value,
+            serde_json::json!({
+                "description": "Join for details",
+                "notes": notes,
+                "late": late_kept,
+                "comma": comma,
+                "multiline": "Join\r\nfor details",
+                "plain_newline": "hello\n world",
+                "after_newline": "Join \nfor details",
+                "nested_token": "Join tail",
+                "nested_oauth": "Join tail",
+                "nostr": "31923:abc123:",
+                "adjacent": ",https://public.example.org/kept",
+            })
+        );
+        let mut root = serde_json::json!("https://cal.example.org/feed?token=made-up");
+        assert!(strip::<serde_json::Value>(
+            &mut root,
+            "https://own.example.org/page"
+        ));
+        assert_eq!(root, "https://own.example.org/page");
+        let mut split = serde_json::json!({
+            "split_value": "Join https://example.org/?token=\nSECRET tail",
+            "kept": "plain",
+        });
+        assert!(strip::<serde_json::Value>(
+            &mut split,
+            "https://own.example.org/page"
+        ));
+        assert_eq!(
+            split,
+            serde_json::json!({
+                "split_value": "Join \ntail",
+                "kept": "plain",
+            })
+        );
+    }
+
+    /// A credential link that ends its line, as in most show notes, takes the first word of the
+    /// next line along (it may be the link's own second half) and nothing more; before a blank
+    /// line, not even that.
+    #[test]
+    fn a_credential_link_at_the_end_of_a_line_leaves_the_text_around_it() {
+        let own = "https://own.example.org/page";
+        for (text, kept) in [
+            (
+                "In this episode:\nhttps://cal.example.org/feed?token=made-up\nHosted by A and B.\nMore at https://public.example.org/a",
+                "In this episode:\nby A and B.\nMore at https://public.example.org/a",
+            ),
+            (
+                "Register: https://cal.example.org/feed?token=made-up\n\nHosted by A.",
+                "Register: \n\nHosted by A.",
+            ),
+            (
+                "Register: https://cal.example.org/feed?token=made-up\r\n\r\nHosted by A.",
+                "Register: \r\n\r\nHosted by A.",
+            ),
+            (
+                "https://cal.example.org/feed?token=made-up\nhttps://public.example.org/a\nhttps://public.example.org/b",
+                "\nhttps://public.example.org/a\nhttps://public.example.org/b",
+            ),
+            (
+                "https://cal.example.org/feed?token=made-up is the feed of A",
+                "is the feed of A",
+            ),
+            (
+                "See (https://cal.example.org/feed?token=made-up) or (https://public.example.org/a)",
+                "See (or (https://public.example.org/a)",
+            ),
+            (
+                "Go https://go.example.org/?to=https://cal.example.org/feed?token=made-up now",
+                "Go now",
+            ),
+            ("Wrapped https://cal.example.org/feed?token=made-\nup end", "Wrapped \nend"),
+            (
+                "Register: https://cal.example.org/feed?token=made-up\nAgenda\nSpeakers\n#tag\nContact us",
+                "Register: \n\nSpeakers\n#tag\nContact us",
+            ),
+            (
+                "a https://cal.example.org/feed?token=made-up\n(https://public.example.org/a)",
+                "a \n(https://public.example.org/a)",
+            ),
+            (
+                "Zie (https://cal.example.org/feed?token=made-up)\nVolgende regel – één",
+                "Zie (\nVolgende regel – één",
+            ),
+        ] {
+            let mut value = serde_json::json!({"text": text});
+            assert!(strip::<serde_json::Value>(&mut value, own), "{text}");
+            assert_eq!(value, serde_json::json!({"text": kept}), "{text}");
+        }
+        // What stands below a public link is no part of it.
+        for text in [
+            "Web:\nhttps://show.example.org\nmail@show.example.org\nThanks",
+            "Web: https://show.example.org\n@show",
+            "Web: <https://show.example.org>\r\nmail@show.example.org",
+            "Programme: https://conf.example.org/agenda?session=keynote\nRegistration opens at nine",
+            "Substance: https://conf.example.org/s?sid=3243128\nAspirin",
+            "\n\n é",
+            "é//é\n",
+            "",
+        ] {
+            let mut value = serde_json::json!({"text": text});
+            assert!(!strip::<serde_json::Value>(&mut value, own), "{text}");
+        }
+        // A value that as a whole is such a link goes whole, however it is written.
+        for value in [
+            "ftp://made:up@cal.example.org/f",
+            "ftp://made:up@cal.example.org/my file https://public.example.org/a https://public.example.org/b",
+            "http\ns://cal.example.org/feed?token=made-up",
+            "https://cal.example.org/calendar/\nfeed.ics?token=made-up\nhttps://public.example.org/a",
+            "https://cal.example.org/feed?q=a b&token=made-up",
+            "https://cal.example.org/feed\n?token=made-up",
+        ] {
+            let mut value = serde_json::json!({"a": value, "b": 1});
+            assert!(strip::<serde_json::Value>(&mut value, own), "{value}");
+            assert_eq!(value, serde_json::json!({"b": 1}));
+        }
+    }
+
+    /// The resource's own link stays whole, whatever links it holds; another link with a
+    /// credential link inside goes whole, never cut in the middle.
+    #[test]
+    fn a_link_inside_a_link_never_cuts_it() {
+        for own in [
+            "https://go.example.org/?to=https://cal.example.org/feed?token=made-up",
+            "https://go.example.org/in?token=OWN&next=https://cal.example.org/feed?token=made-up",
+        ] {
+            let kept = serde_json::json!({"url": own, "name": "Go"});
+            let mut value = kept.clone();
+            assert!(!strip::<serde_json::Value>(&mut value, own), "{own}");
+            value["image"] =
+                "https://img.example.org/?of=https://cdn.example.org/a.jpg?token=made-up".into();
+            assert!(strip::<serde_json::Value>(&mut value, own));
+            assert_eq!(value, kept);
+        }
+    }
+
+    #[test]
+    fn changing_post_text_clears_entity_offsets() {
+        let mut doc = crate::model::ResourceMeta::new("https://own.example.org/post", "web", 0);
+        doc.post = Some(crate::post::Post {
+            text: "Join https://cal.example.org/feed?token=made-up https://public.example.org/kept"
+                .into(),
+            entities: vec![crate::post::Entity {
+                kind: crate::post::EntityKind::Url,
+                start: 63,
+                end: 92,
+                href: "https://public.example.org/kept".into(),
+            }],
+            ..Default::default()
+        });
+        crate::capability::strip_document(&mut doc, "https://own.example.org/post").unwrap();
+        let post = doc.post.unwrap();
+        assert!(!post.text.contains("made-up"));
+        assert!(post.text.contains("https://public.example.org/kept"));
+        assert!(post.entities.is_empty());
+    }
+
+    #[test]
+    fn a_feed_of_long_credential_guids_is_scrubbed_in_one_pass() {
+        let episodes = (0..crate::episodes::KEPT)
+            .map(|n| {
+                let prefix = format!("https://cal.example.org/feed?token=made-up-{n:04}-");
+                crate::episodes::Episode {
+                    id: None,
+                    uri: format!("https://public.example.org/episode/{n}"),
+                    aliases: Vec::new(),
+                    name: None,
+                    image: None,
+                    published: None,
+                    guid: format!("{prefix}{}", "x".repeat(2048 - prefix.len())),
+                    stream: None,
+                }
+            })
+            .collect::<Vec<_>>();
+        let mut value = serde_json::to_value(episodes).unwrap();
+        let started = thread_cpu_time();
+        assert!(strip::<Vec<crate::episodes::Episode>>(
+            &mut value,
+            "https://own.example.org/feed"
+        ));
+        let used = thread_cpu_time() - started;
+        eprintln!("scrubbing 1000 credential GUIDs of 2048 bytes took {used:?}");
+        assert_eq!(value, serde_json::json!([]));
+        assert!(used < std::time::Duration::from_secs(1), "{used:?}");
     }
 }

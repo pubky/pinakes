@@ -554,6 +554,11 @@ opted out, and prints `scrubbed N posts gone or opted out`, then `re-queued N re
 | Opted out | Its change lines lose their documents. |
 | An alias of either | Keeps only its `aliased` line. |
 
+A successful save also removes credential links found inside stored text. To apply that guard to
+all existing cards at once, run `reextract all`. This costs a fresh read of every resource and its
+also-on lookups, not an in-place rewrite of the database. Existing change snapshots are not
+rewritten; they expire under `limits.change_retention_days`.
+
 ### Dead letters
 
 A dead letter is read again when someone references its link anew (a new tag, reply, embed or
