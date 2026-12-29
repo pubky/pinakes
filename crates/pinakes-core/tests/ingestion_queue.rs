@@ -2027,6 +2027,174 @@ async fn a_refused_author_s_links_wait_their_turn_behind_no_one_else_s(pool: PgP
     }
 }
 
+/// When an over-budget author's expedited link is refused, its other expedited links keep their
+/// `priority_at` and take turns at the author's rate ahead of its plain links, while other
+/// authors' plain due links and a normal author's lookup are claimed next.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_over_budget_author_s_expedited_links_wait_their_turn_in_order(pool: PgPool) {
+    let mut lines: Vec<Change> = (0..50)
+        .map(|n| {
+            change(
+                &format!("https://flood.example.org/e-{n:02}"),
+                "a",
+                &format!("/pub/app/tags/e-{n:02}"),
+            )
+        })
+        .collect();
+    for n in 0..10 {
+        lines.push(change(
+            &format!("https://flood.example.org/p-{n:02}"),
+            "a",
+            &format!("/pub/app/tags/p-{n:02}"),
+        ));
+    }
+    let other = "https://quiet.example.org/one";
+    lines.push(change(other, "b", "/pub/app/tags/quiet"));
+    for n in 0..5 {
+        lines.push(change(
+            &format!("https://normal.example.org/p-{n:02}"),
+            "c",
+            &format!("/pub/app/tags/np-{n:02}"),
+        ));
+    }
+    let normal_fast = "https://normal.example.org/fast";
+    lines.push(change(normal_fast, "c", "/pub/app/tags/fast"));
+    batch(&pool, lines, Some("one")).await;
+
+    // Make `a`'s expedited links newer with `n` (`e-49` newest, `e-00` oldest) and `b`/`c`'s
+    // plain links older than `a`'s plain links only by due time: `a` has an expedited backlog.
+    sqlx::query(
+        "UPDATE resource SET next_attempt_at=now()-interval '2 minutes', \
+           priority_at=now()-(50-substring(uri from 'e-([0-9]+)$')::int)*interval '1 millisecond' \
+         WHERE uri LIKE 'https://flood.example.org/e-%'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query(
+        "UPDATE resource SET next_attempt_at=now()-interval '1 minute' \
+         WHERE uri LIKE 'https://flood.example.org/p-%'",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let cfg = QueueConfig::default();
+    let budget = queue::AuthorBudget::default();
+    let first = queue::claim(&pool, "web", &cfg).await.unwrap().unwrap();
+    assert_eq!(first.uri, "https://flood.example.org/e-49");
+    let second = queue::claim(&pool, "web", &cfg).await.unwrap().unwrap();
+    assert_eq!(second.uri, "https://flood.example.org/e-48");
+
+    assert!(budget.admit(&pool, &first, 0.1).await.unwrap());
+    assert!(!budget.admit(&pool, &second, 0.1).await.unwrap());
+
+    // Normal author `c` opens one link after `a`'s backlog is spread: it stays first.
+    sqlx::query("UPDATE resource SET priority_at=now() WHERE uri=$1")
+        .bind(normal_fast)
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut next = vec![];
+    while let Some(job) = queue::claim(&pool, "web", &cfg).await.unwrap() {
+        next.push(job.uri);
+    }
+    assert_eq!(next[0], normal_fast);
+    assert!(next.contains(&other.to_owned()), "{next:?}");
+    assert!(
+        next.iter()
+            .all(|u| !u.starts_with("https://flood.example.org/")),
+        "none of the over-budget author's backlog stays due: {next:?}"
+    );
+
+    // Every waiting expedited link of `a` keeps `priority_at`, is ordered newest-first (`e-48`
+    // down to `e-00`), and comes before `a`'s plain links.
+    let waits: Vec<(String, bool, f64)> = sqlx::query_as(
+        "SELECT uri,priority_at IS NOT NULL,extract(epoch FROM next_attempt_at-now())::float8 \
+         FROM resource WHERE uri LIKE 'https://flood.example.org/%' AND lease_until IS NULL \
+         ORDER BY next_attempt_at,id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(waits.len(), 59);
+    assert_eq!(waits[0].0, second.uri);
+    for (n, (uri, priority, wait)) in waits[..49].iter().enumerate() {
+        let expect_uri = format!("https://flood.example.org/e-{:02}", 48 - n);
+        assert_eq!(uri, &expect_uri, "turn {n}");
+        assert!(*priority, "priority_at kept on {expect_uri}");
+        let expected_wait = 10.0 * (n + 1) as f64;
+        assert!(
+            (*wait - expected_wait).abs() < 5.0,
+            "{expect_uri} turn {n}: {wait}"
+        );
+    }
+    for (uri, priority, _) in &waits[49..] {
+        assert!(uri.starts_with("https://flood.example.org/p-"), "{uri}");
+        assert!(!*priority, "{uri}");
+    }
+}
+
+/// A refused derived link or alias's root, looked up or not, waits its own turn and moves no
+/// other: the author's plain and looked-up links stay due.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_refused_derived_link_or_alias_root_moves_no_other_link(pool: PgPool) {
+    let parent = "https://flood.example.org/calendar";
+    let spelling = "https://flood.example.org/spelling";
+    let plain = "https://flood.example.org/plain";
+    let looked_up = "https://flood.example.org/looked-up";
+    let lines = [parent, spelling, plain, looked_up]
+        .iter()
+        .enumerate()
+        .map(|(n, uri)| change(uri, "a", &format!("/pub/app/tags/{n}")))
+        .collect();
+    batch(&pool, lines, Some("one")).await;
+    let child = "https://flood.example.org/event";
+    store::derive_resource(&pool, parent, child, "test", 10)
+        .await
+        .unwrap()
+        .unwrap();
+    let root = "https://flood.example.org/root";
+    let root_id = store::ensure_resource(&pool, root).await.unwrap();
+    sqlx::query("INSERT INTO resource_alias(alias_id,root_id,basis) SELECT id,$2,'canonical' FROM resource WHERE uri=$1")
+        .bind(spelling)
+        .bind(&root_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let cfg = QueueConfig::default();
+    let budget = queue::AuthorBudget::default();
+    // Only the links of `$1` are due, `$2` of them looked up.
+    let due = async |uris: &[&str], first: &[&str]| {
+        sqlx::query("UPDATE resource SET lease_until=NULL,next_attempt_at=now()+CASE WHEN uri=ANY($1) THEN interval '-1 minute' ELSE interval '1 day' END,priority_at=CASE WHEN uri=ANY($2) THEN now() END")
+            .bind(uris)
+            .bind(first)
+            .execute(&pool)
+            .await
+            .unwrap();
+    };
+    due(&[parent], &[]).await;
+    let spent = queue::claim(&pool, "web", &cfg).await.unwrap().unwrap();
+    assert!(budget.admit(&pool, &spent, 0.01).await.unwrap());
+    for refused in [child, root] {
+        for first in [&[looked_up][..], &[looked_up, refused][..]] {
+            due(&[refused], &[]).await;
+            let job = queue::claim(&pool, "web", &cfg).await.unwrap().unwrap();
+            assert_eq!(job.uri, refused);
+            due(&[refused, plain, looked_up], first).await;
+            assert!(!budget.admit(&pool, &job, 0.01).await.unwrap());
+            let still_due: Vec<String> = sqlx::query_scalar(
+                "SELECT uri FROM resource WHERE next_attempt_at<=now() ORDER BY uri",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(still_due, [looked_up, plain], "{refused} {first:?}");
+        }
+    }
+}
+
 #[sqlx::test(migrations = "../../migrations")]
 async fn new_reference_reopens_final_pages_but_never_geo(pool: PgPool) {
     let page = change("https://example.org/final", "a", "/pub/app/tags/a");

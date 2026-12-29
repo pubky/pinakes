@@ -1106,8 +1106,10 @@ schedule. It can't revive a dead letter; a new reference does ([dead letters](#d
 
 Resolution is limited per referencing author (`limits.author_requests_per_second`), so several tags of
 one link never multiply fetches. When an author is over budget, the other due links only that author
-referenced are put off too, each to its turn, and the queue goes on with other authors' links. `geo:`
-links have no budget.
+referenced are put off too, each to its turn, and the queue goes on with other authors' links. When a
+plain link is refused, looked-up links stay untouched so a single lookup is tried first; when a
+looked-up link itself is refused, the author's other looked-up links keep their place ahead of
+background reads and take their turns in order too. `geo:` links have no budget.
 
 The route workers are:
 
