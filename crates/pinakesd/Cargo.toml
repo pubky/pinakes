@@ -24,6 +24,6 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "json"] }
 # versions pinakes-core already uses.
 liblzma = "0.4.9"
 reqwest.workspace = true
-sha2 = "0.10.9"
+sha2 = "0.11.1"
 tempfile = "3"
 url.workspace = true
