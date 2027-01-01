@@ -779,7 +779,8 @@ or when the instance stops using TMDB.
 the fields below beside the card's own, in one flat object (`api_shape: 2`; there is no
 `details` object). A read's `also_on` lists up to 256 links, one per service, and its
 `maybe_same` up to 10. The two `GET` reads carry `Cache-Control: public, max-age=30` and an
-`ETag` of the body, and answer `If-None-Match` with 304.
+`ETag` of the body, and answer `If-None-Match` with 304; `by-uri` with a
+[link that carries a credential](#links-that-carry-a-credential) carries `no-store` instead.
 
 | Field | Meaning |
 | --- | --- |
@@ -1626,7 +1627,8 @@ parameters, the resolved time window (and, for `sort=trending` and `related`, th
 request), the ingestion cursors and epochs, a write revision (which the hint passes move too),
 the reach and boost sets' hashes and truncation, and the catalogues and image sources that are
 on. `If-None-Match` gets 304 when nothing changed. A page whose catalogue images could not be read
-carries `Cache-Control: no-store` and no `ETag`.
+carries `Cache-Control: no-store` and no `ETag`; one whose `q` holds a
+[link that carries a credential](#links-that-carry-a-credential) carries `no-store`.
 
 ### Events and jobs in search
 
@@ -1774,6 +1776,11 @@ kept out of everything Pinakes stores or sends:
   (no user info, no key in its fragment).
 - It is never sent to another service: also-on lookups (the hubs, the Wayback Machine) and oEmbed
   providers skip it, and the MCP `social` tool leaves it out of what it asks Nexus.
+- No address read from it, such as a private calendar's venues, is sent to Nominatim. Its events
+  show their address, and a point only when the calendar gives one.
+- `GET /v1/resources/by-uri` with such a link, and a search with one in `q`, answer
+  `Cache-Control: no-store`, so no shared cache keeps the address. A proxy's log still may:
+  send such a link in the body of `POST /v1/resources/lookup` instead.
 - It is never kept as another link's alias.
 
 ### Statuses

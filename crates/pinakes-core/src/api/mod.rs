@@ -6005,6 +6005,14 @@ async fn search_response(
             false => "no-store",
         }),
     );
+    if page
+        .q
+        .q
+        .as_deref()
+        .is_some_and(crate::capability::contains_credential)
+    {
+        keep_uncached(&mut response);
+    }
     Ok(response)
 }
 
@@ -6927,7 +6935,19 @@ pub async fn by_uri(
     let mut detail =
         detail.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "link not known".into()))?;
     place_hints(&state.pool, &state.config, &mut detail).await?;
-    tagged(&headers, &detail)
+    let mut response = tagged(&headers, &detail)?;
+    if crate::capability::is_capability(&q.uri) {
+        keep_uncached(&mut response);
+    }
+    Ok(response)
+}
+/// No cache keeps the answer: its request's own address holds a credential, and a cache keeps the
+/// address with it.
+fn keep_uncached(response: &mut Response) {
+    response.headers_mut().insert(
+        header::CACHE_CONTROL,
+        header::HeaderValue::from_static("no-store"),
+    );
 }
 /// The ID of `uri`'s root by the static alias rule (`alias::root`: tracking parameters, a DOI
 /// or ISBN link, a service's other URL forms), when it has one: what a read of a spelling this

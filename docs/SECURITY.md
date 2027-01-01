@@ -36,7 +36,7 @@ a file or address the operator names; their content is still checked, within cap
 | Every body has a size cap and every fetch a deadline. | `resolver/egress.rs` ([body caps](operations.md#body-caps)) |
 | HTML is parsed in a child process with limits on CPU time and memory. | `resolver/html.rs` ([HTML parsing](operations.md#html-parsing)) |
 | A Pubky object's homeserver comes from a record signed by the owner's key. | `resolver/pubky.rs` ([Pubky](operations.md#pubky)) |
-| A link that carries a credential is not previewed, not sent to another service, and named nowhere in what is stored except as the link itself. | `capability.rs` ([the rules](api.md#links-that-carry-a-credential)) |
+| A link that carries a credential is not previewed, not sent to another service, and named nowhere in what is stored except as the link itself. The addresses it holds are not geocoded. | `capability.rs` ([the rules](api.md#links-that-carry-a-credential)) |
 | Secrets come from the configuration or the environment and print as redacted. Log lines name a link by its host only. | `SecretKey` in `event/adapters/mod.rs`; `log_host` and `redact` in `resolver/mod.rs` ([logs](operations.md#logs)) |
 | A provider's key goes only to that provider and never through a redirect. | `sensitive` requests in `resolver/egress.rs` |
 | A key that joins two links comes from a hub, a service's own record, a registry whose landing page confirms it, or an organiser's own calendar; never from a page's claim alone. | `group_keys.rs`, `groups.rs` ([keys and groups](design.md#keys-and-groups)) |

@@ -111,6 +111,7 @@ impl EventService {
         if !feed_like(fetched) {
             return Ok(None);
         }
+        let geocode = may_geocode(uri, fetched);
         let uri = uri.to_owned();
         let config = self.config.clone();
         let body = bytes.clone();
@@ -125,16 +126,24 @@ impl EventService {
         if let Some(doc) = &mut result {
             if let Some(c) = &mut doc.container {
                 c.validators = Some(fetched.validators.clone());
-                self.enrich_container(c, deadline).await?;
+                self.enrich_container(c, geocode, deadline).await?;
             }
         }
         Ok(result)
     }
+    /// The venues of a feed's events, geocoded where `geocode` ([`may_geocode`]).
     pub async fn enrich_container(
         &self,
         c: &mut super::Container,
+        geocode: bool,
         deadline: tokio::time::Instant,
     ) -> Result<()> {
+        if !geocode {
+            for row in &mut c.occurrences {
+                page::finalize(&mut row.doc, false);
+            }
+            return Ok(());
+        }
         // One request per distinct structured address, bounded by the total resolver deadline.
         // Per venue as written: the venue as placed, and the zone the place gave with its
         // attribution. An event's own zone (its TZID) says nothing of another event there, so
@@ -202,6 +211,7 @@ impl EventService {
             crate::resolver::egress::page_fits(fetched),
             "non-calendar page exceeds 1 MB"
         );
+        let geocode = may_geocode(uri, fetched);
         let input_uri = uri.to_owned();
         let fetched = crate::resolver::web::as_read(fetched).into_owned();
         let config = self.config.clone();
@@ -494,10 +504,12 @@ impl EventService {
         let remaining = deadline
             .saturating_duration_since(tokio::time::Instant::now())
             .saturating_sub(Duration::from_millis(25));
-        if !matches!(
-            tokio::time::timeout(remaining, self.venue(&mut event)).await,
-            Ok(Ok(()))
-        ) {
+        if geocode
+            && !matches!(
+                tokio::time::timeout(remaining, self.venue(&mut event)).await,
+                Ok(Ok(()))
+            )
+        {
             event.event.warnings.push("venue_unavailable".into());
         }
         page::finalize(&mut event, false);
@@ -935,6 +947,11 @@ fn ics_body(bytes: &[u8]) -> bool {
     String::from_utf8_lossy(&bytes[..bytes.len().min(256)])
         .trim_start_matches(['\u{feff}', ' ', '\n', '\r'])
         .starts_with("BEGIN:VCALENDAR")
+}
+/// Whether the addresses read at `uri` may go to Nominatim: not those of a link that carries a
+/// credential, or whose fetch ended on one. A private calendar's places stay with its own card.
+pub(crate) fn may_geocode(uri: &str, fetched: &Fetched) -> bool {
+    !crate::capability::is_capability(uri) && !crate::capability::is_capability_url(&fetched.url)
 }
 /// Calendar and feed bodies; everything else (notably HTML) is not a feed observation.
 pub fn feed_like(fetched: &Fetched) -> bool {

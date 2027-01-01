@@ -953,6 +953,35 @@ async fn a_link_that_carries_a_credential_is_never_previewed(pool: PgPool) {
     assert!(logs.contains("events.example.org"));
 }
 
+/// A read whose own address holds a credential (`by-uri` with such a link, a search for one) is
+/// kept by no cache: a shared one would keep the address. Other reads stay cacheable.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_read_by_a_link_that_carries_a_credential_is_not_cached(pool: PgPool) {
+    let (secret, public) = (
+        "https://example.org/feed?token=SECRET",
+        "https://example.org/feed",
+    );
+    for uri in [secret, public] {
+        common::save_card(&pool, uri, "WebPage").await;
+    }
+    let app = api::router(AppState::new(pool, Config::default()).unwrap());
+    for (uri, cached) in [(secret, "no-store"), (public, "public, max-age=30")] {
+        let uri: String = url::form_urlencoded::byte_serialize(uri.as_bytes()).collect();
+        for path in [
+            format!("/v1/resources/by-uri?uri={uri}"),
+            format!("/v1/search?q={uri}"),
+        ] {
+            let mut request = Request::builder().uri(&path).body(Body::empty()).unwrap();
+            request.extensions_mut().insert(axum::extract::ConnectInfo(
+                "127.0.0.2:1234".parse::<SocketAddr>().unwrap(),
+            ));
+            let response = app.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            assert_eq!(response.headers()["cache-control"], cached, "{path}");
+        }
+    }
+}
+
 /// A key that only looks like a credential's (a public list's page cursor, a word holding
 /// `token` or `secret`) is none: `POST /v1/resolve` takes every public probe of the shared
 /// fixture.

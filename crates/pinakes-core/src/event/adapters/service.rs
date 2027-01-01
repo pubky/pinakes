@@ -254,6 +254,7 @@ impl PlatformResolver {
             }
             return Ok(extract_blocking(uri, &fetched, 3600).await?.doc);
         }
+        let geocode = crate::event::service::may_geocode(uri, &fetched);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
         let parsed: Result<ResourceMeta> = async {
             let mut doc = if d.parser == "wikidata" {
@@ -440,14 +441,15 @@ impl PlatformResolver {
                         .events
                         .as_ref()
                         .unwrap()
-                        .enrich_container(container, deadline)
+                        .enrich_container(container, geocode, deadline)
                         .await?;
                 }
             }
             if doc.type_path.contains(&"Event".into()) {
                 // API zones must replace coordinate-derived enrichment, not the other way around.
                 page::finalize(&mut doc, true);
-                if !probe && !doc.event.warnings.iter().any(|w| w == "venue_unavailable") {
+                if geocode && !probe && !doc.event.warnings.iter().any(|w| w == "venue_unavailable")
+                {
                     let events = self.web.events.as_ref().unwrap();
                     if !matches!(
                         tokio::time::timeout(Duration::from_secs(2), events.venue(&mut doc)).await,

@@ -1153,6 +1153,71 @@ async fn venue_geocoding_single_match_threshold_and_osm_storage_boundary(pool: P
     assert_eq!(hits.load(Ordering::SeqCst), 1);
     server.abort();
 }
+/// A calendar whose link carries a credential, or whose fetch ended on one, keeps its addresses:
+/// none goes to Nominatim. The same calendar at a public link is geocoded.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_private_calendar_s_address_is_not_sent_to_nominatim(pool: PgPool) {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let seen = hits.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let app = Router::new().route(
+        "/search",
+        get(move || {
+            seen.fetch_add(1, Ordering::SeqCst);
+            async { axum::Json(json!([])) }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let service = pinakes_core::event::service::EventService {
+        pool: pool.clone(),
+        config: EventConfig::default(),
+        osm: Arc::new(
+            OsmResolver::new(
+                pool.clone(),
+                OsmConfig {
+                    nominatim_url: format!("http://{addr}").into(),
+                    requests_per_second: 1000.0,
+                    ..Default::default()
+                },
+            )
+            .unwrap(),
+        ),
+    };
+    let body = cal(&event(&format!(
+        "UID:home\nDTSTART:{}T180000Z\nSUMMARY:Dinner\nLOCATION:Via Nassa 5\\, 6900 Lugano",
+        (Utc::now() + Duration::days(2)).format("%Y%m%d")
+    )));
+    let public = "https://example.org/home.ics";
+    let secret = "https://example.org/home.ics?token=SECRET";
+    for (uri, ended, requests) in [
+        (secret, secret, 0),
+        (public, secret, 0),
+        (public, public, 1),
+    ] {
+        let fetched = common::fetched(
+            ended.parse().unwrap(),
+            200,
+            "text/calendar".into(),
+            body.clone().into_bytes(),
+        );
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        let doc = service
+            .container(uri, &fetched, deadline)
+            .await
+            .unwrap()
+            .unwrap();
+        let venue = doc.container.as_ref().unwrap().occurrences[0]
+            .doc
+            .event
+            .venue
+            .clone()
+            .unwrap();
+        assert_eq!(venue.address["street"], "Via Nassa 5", "the card keeps it");
+        assert_eq!(hits.load(Ordering::SeqCst), requests, "{uri}, {ended}");
+    }
+    server.abort();
+}
 struct ProtocolTransport {
     seen: Mutex<Vec<(String, Option<String>, bool)>>,
 }
