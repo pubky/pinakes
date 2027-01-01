@@ -358,10 +358,13 @@ impl EventService {
                 .await
                 {
                     if response.status == 200 {
+                        let geocode = may_geocode(&alternate, &response);
                         event = crate::resolver::html::blocking(move || {
                             if let Ok(v) = serde_json::from_slice(&response.body) {
                                 let base = crate::resolver::web::read_at(&response.url);
-                                page::activity(&mut event, &v, &base);
+                                merge_read(&mut event, geocode, |event| {
+                                    page::activity(event, &v, &base)
+                                });
                             }
                             event
                         })
@@ -394,6 +397,7 @@ impl EventService {
                 if response.status == 200 {
                     let answered_here =
                         crate::group_keys::same_url_origin(uri, response.url.as_str());
+                    let geocode = may_geocode(&link, &response);
                     let config = self.config.clone();
                     if let Ok(Ok(mut calendar)) = crate::resolver::html::blocking(move || {
                         calendar::parse(&link, &response.body, &config, chrono::Utc::now())
@@ -410,7 +414,9 @@ impl EventService {
                                 event.set_type("Event");
                                 event.source = "ics".into();
                             }
-                            super::page::merge_missing(&mut event, fallback)?;
+                            merge_read(&mut event, geocode, |event| {
+                                page::merge_missing(event, fallback)
+                            })?;
                             // The UID joins the page to its organiser calendar's date only
                             // when the link is on the page's own origin, not where a redirect took the page, and the
                             // file was answered from the page's own URL origin (scheme, host and
@@ -445,16 +451,20 @@ impl EventService {
                 .await?;
                 anyhow::ensure!(response.status == 200, "optional platform unavailable");
                 let config = self.config.clone();
-                super::adapters::service::enrichment_blocking(uri, d, &response, &config).await
+                super::adapters::service::enrichment_blocking(uri, d, &response, &config)
+                    .await
+                    .map(|extra| extra.map(|extra| (extra, may_geocode(&target, &response))))
             })
             .await;
             // HTML detection on an unregistered host is only a hint. An unrelated API, a
             // policy denial or a parse error does not veto the page's own facts, and says
             // nothing of an adapter: no drift is counted and the card carries no warning.
-            if let Ok(Ok(Some(extra))) = enrichment {
+            if let Ok(Ok(Some((extra, geocode)))) = enrichment {
                 if extra.type_path.contains(&"Event".into()) {
                     event.set_type("Event");
-                    page::merge_missing(&mut event, &extra)?;
+                    merge_read(&mut event, geocode, |event| {
+                        page::merge_missing(event, &extra)
+                    })?;
                 }
             }
         }
@@ -952,6 +962,21 @@ fn ics_body(bytes: &[u8]) -> bool {
 /// credential, or whose fetch ended on one. A private calendar's places stay with its own card.
 pub(crate) fn may_geocode(uri: &str, fetched: &Fetched) -> bool {
     !crate::capability::is_capability(uri) && !crate::capability::is_capability_url(&fetched.url)
+}
+/// Adds to `doc` by `merge` what a further read gives; the addresses only where they may be geocoded
+/// (`geocode`, [`may_geocode`] of that read). The venue keeps its text either way.
+pub(crate) fn merge_read<T>(
+    doc: &mut ResourceMeta,
+    geocode: bool,
+    merge: impl FnOnce(&mut ResourceMeta) -> T,
+) -> T {
+    let address = |doc: &ResourceMeta| doc.event.venue.as_ref().map(|v| v.address.clone());
+    let own = address(doc).unwrap_or_default();
+    let merged = merge(doc);
+    if let Some(venue) = doc.event.venue.as_mut().filter(|_| !geocode) {
+        venue.address = own;
+    }
+    merged
 }
 /// Calendar and feed bodies; everything else (notably HTML) is not a feed observation.
 pub fn feed_like(fetched: &Fetched) -> bool {

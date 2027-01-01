@@ -182,6 +182,21 @@ async fn a_link_only_previewed_is_listed_by_no_other_card(pool: PgPool) {
     let own = get(&app, &format!("/v1/resources/{draft}")).await;
     assert_eq!(own["also_on"][0]["id"], public.as_str(), "{own}");
     assert_eq!(own["group"]["size"], 2, "{own}");
+    // One built from an open catalogue's card is public without a reference.
+    for (card, previewed) in [(Some(1_i64), false), (None, true)] {
+        sqlx::query("UPDATE resource SET catalogue_card=$2 WHERE id=$1")
+            .bind(&draft)
+            .bind(card)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let only: bool = sqlx::query_scalar("SELECT only_previewed($1)")
+            .bind(&draft)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(only, previewed, "{card:?}");
+    }
 
     tag(&pool, &draft, &"y".repeat(52), "draft").await;
     let (listed, read) = shown().await;

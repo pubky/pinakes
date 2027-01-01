@@ -630,31 +630,42 @@ async fn only_parse_errors_fall_back_and_plain_wikipedia_skips_fetch(pool: PgPoo
     assert_eq!(r.web.resolve(uri).await.unwrap().type_name, "Article");
 }
 
+/// A Nominatim that finds nothing, and how often it was asked.
+async fn counting_nominatim(
+    pool: &PgPool,
+) -> (
+    Arc<std::sync::atomic::AtomicUsize>,
+    Arc<pinakes_core::resolver::osm::OsmResolver>,
+) {
+    let hits = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let seen = hits.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = axum::Router::new().route(
+        "/search",
+        axum::routing::get(move || {
+            seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            async { axum::Json(json!([])) }
+        }),
+    );
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    let config = pinakes_core::config::OsmConfig {
+        nominatim_url: format!("http://{address}").into(),
+        requests_per_second: 1000.0,
+        ..Default::default()
+    };
+    let osm = pinakes_core::resolver::osm::OsmResolver::new(pool.clone(), config).unwrap();
+    (hits, Arc::new(osm))
+}
+
 /// A calendar, an event page or a job posting whose link carries a credential keeps its address:
 /// none goes to Nominatim, by its platform's route or as a web page. The same at a public link
 /// asks it.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_private_page_s_address_is_not_sent_to_nominatim(pool: PgPool) {
-    use pinakes_core::resolver::{osm::OsmResolver, Resolver};
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    let hits = Arc::new(AtomicUsize::new(0));
-    let seen = hits.clone();
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let server = tokio::spawn(async move {
-        axum::serve(
-            listener,
-            axum::Router::new().route(
-                "/search",
-                axum::routing::get(move || {
-                    seen.fetch_add(1, Ordering::SeqCst);
-                    async { axum::Json(json!([])) }
-                }),
-            ),
-        )
-        .await
-        .unwrap();
-    });
+    use pinakes_core::resolver::Resolver;
+    use std::sync::atomic::Ordering;
+    let (hits, osm) = counting_nominatim(&pool).await;
     let place = json!({"@type":"Place","name":"Hall","address":{"@type":"PostalAddress","streetAddress":"1 Main St","addressLocality":"London","postalCode":"SW1A 1AA"}});
     let ld = |v: Value| format!("<script type='application/ld+json'>{v}</script>");
     let event = ld(
@@ -680,17 +691,7 @@ async fn a_private_page_s_address_is_not_sent_to_nominatim(pool: PgPool) {
                 EventConfig::default(),
                 recorded_egress(vec![(&uri, body, Value::Null)]),
             );
-            Arc::get_mut(r.web.events.as_mut().unwrap()).unwrap().osm = Arc::new(
-                OsmResolver::new(
-                    pool.clone(),
-                    pinakes_core::config::OsmConfig {
-                        nominatim_url: format!("http://{address}").into(),
-                        requests_per_second: 1000.0,
-                        ..Default::default()
-                    },
-                )
-                .unwrap(),
-            );
+            Arc::get_mut(r.web.events.as_mut().unwrap()).unwrap().osm = osm.clone();
             let doc = match platform_route {
                 true => r.resolve(&uri).await,
                 false => r.web.resolve(&uri).await,
@@ -706,7 +707,92 @@ async fn a_private_page_s_address_is_not_sent_to_nominatim(pool: PgPool) {
             assert_eq!(asked == 0, private, "{page}, private {private}: {asked}");
         }
     }
-    server.abort();
+}
+
+/// An address only a further read gives (an event page's ActivityPub object, its calendar file, as
+/// a web page's or a platform's) stays from Nominatim when that read's link carries a credential or
+/// its fetch ended on one. The event keeps its place's text.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_private_file_s_address_is_not_sent_to_nominatim(pool: PgPool) {
+    use pinakes_core::resolver::Resolver;
+    use std::sync::atomic::Ordering;
+    let (hits, osm) = counting_nominatim(&pool).await;
+    let start = Utc::now() + Duration::days(1);
+    let object = json!({"type":"Event","name":"Dinner","startTime":start.to_rfc3339(),"location":{"type":"Place","name":"Hall","address":{"streetAddress":"1 Main St","addressLocality":"London"}}}).to_string();
+    let calendar = format!(
+        "BEGIN:VCALENDAR\nVERSION:2.0\nBEGIN:VEVENT\nUID:home\nDTSTART:{}T180000Z\nSUMMARY:Dinner\nLOCATION:Via Nassa 5\\, 6900 Lugano\nEND:VEVENT\nEND:VCALENDAR\n",
+        start.format("%Y%m%d")
+    );
+    let event = json!({"@type":"Event","name":"Dinner","startDate":start.to_rfc3339()});
+    for (platform_route, page, link, file, body) in [
+        (
+            false,
+            "https://example.org/dinner",
+            "<link rel='alternate' type='application/activity+json' href='/object'>",
+            "https://example.org/object",
+            &object,
+        ),
+        (
+            false,
+            "https://example.org/dinner",
+            "<link rel='alternate' type='text/calendar' href='/dinner.ics'>",
+            "https://example.org/dinner.ics",
+            &calendar,
+        ),
+        (
+            true,
+            "https://www.guidle.com/de/veranstaltungen/dinner_A123",
+            "<a href='/iCalendar/dinner_A123.ics'>Calendar</a>",
+            "https://www.guidle.com/iCalendar/dinner_A123.ics",
+            &calendar,
+        ),
+    ] {
+        let html = format!(
+            "<head>{link}<script type='application/ld+json'>{event}</script></head><a href='{file}'></a>"
+        );
+        for private in [true, false] {
+            let ended = match private {
+                true => format!("{file}?token=SECRET"),
+                false => file.to_owned(),
+            };
+            let answer = |url: &str, kind: &str, body: &str| {
+                let body = body.as_bytes().to_vec();
+                Ok(common::fetched(
+                    url.parse().unwrap(),
+                    200,
+                    kind.into(),
+                    body,
+                ))
+            };
+            let kind = match body.starts_with('{') {
+                true => "application/activity+json",
+                false => "text/calendar",
+            };
+            let answers = [
+                (format!("{page}:"), answer(page, "text/html", &html)),
+                (format!("{file}:"), answer(&ended, kind, body)),
+            ];
+            let egress = Egress::with_backends(
+                common::unpaced_egress_config(),
+                Arc::new(AdapterDns),
+                Arc::new(RecordedResponses(answers.into_iter().collect())),
+            );
+            let mut r = platform(&pool, EventConfig::default(), egress);
+            Arc::get_mut(r.web.events.as_mut().unwrap()).unwrap().osm = osm.clone();
+            let doc = match platform_route {
+                true => r.resolve(page).await,
+                false => r.web.resolve(page).await,
+            }
+            .unwrap();
+            let venue = doc
+                .event
+                .venue
+                .unwrap_or_else(|| panic!("no venue from {file}"));
+            assert!(!venue.text.is_empty() || venue.name.is_some(), "{file}");
+            let asked = hits.swap(0, Ordering::SeqCst);
+            assert_eq!(asked == 0, private, "{file}, private {private}: {asked}");
+        }
+    }
 }
 
 #[sqlx::test(migrations = "../../migrations")]

@@ -1717,9 +1717,9 @@ filters, together.
 Ingestion and every preview share one queue entry per normalized URI, with one TTL, retry
 schedule and dead-letter state. A link a catalogue card holds is answered with the card built from
 it at once (200), without a fetch. A resource that was only previewed, never referenced, is not a
-search result, no other card's `also_on` or `maybe_same` lists it, no group counts it, and it
-expires after `limits.preview_grace_hours` (a day). Its own card names the others. An operator's
-[curated group](#curation) lists it all the same.
+search result, no other card's `also_on` or `maybe_same` lists it, no group counts it, it lends
+other cards no image, key or episodes, and it expires after `limits.preview_grace_hours` (a day).
+Its own card names the others. An operator's [curated group](#curation) lists it all the same.
 
 ### Preview budgets
 
@@ -1778,9 +1778,10 @@ kept out of everything Pinakes stores or sends:
   (no user info, no key in its fragment).
 - It is never sent to another service: also-on lookups (the hubs, the Wayback Machine) and oEmbed
   providers skip it, and the MCP `social` tool leaves it out of what it asks Nexus.
-- No address read from it, such as a private calendar's venues, is sent to Nominatim. Its events
-  show their address, and a point only when the calendar gives one.
-- `GET /v1/resources/by-uri` with such a link, and a search with one in `q`, answer
+- No address read from it, such as a private calendar's venues, is sent to Nominatim, also when a
+  public page names it as its calendar file. Its events show their address, and a point only when
+  the calendar gives one.
+- `GET /v1/resources/by-uri` with such a link, known or not, and a search with one in `q`, answer
   `Cache-Control: no-store`, so no shared cache keeps the address. A proxy's log still may:
   send such a link in the body of `POST /v1/resources/lookup` instead.
 - It is never kept as another link's alias.

@@ -5,12 +5,12 @@
 SET LOCAL lock_timeout = '30s';
 
 -- Whether `link`, a resource's ID, was only ever previewed: it still has the orphan time it was
--- created with, and nothing else holds it, neither a reference (its own or an alias's), a page that
--- derived it, an event at it as a venue, nor an operator's group.
+-- created with, no open catalogue has its card, and nothing else holds it, neither a reference (its
+-- own or an alias's), a page that derived it, an event at it as a venue, nor an operator's group.
 CREATE FUNCTION only_previewed(link text) RETURNS boolean
     LANGUAGE sql STABLE
     AS $$
- SELECT EXISTS (SELECT 1 FROM resource r WHERE r.id=link AND r.orphaned_at=r.created_at
+ SELECT EXISTS (SELECT 1 FROM resource r WHERE r.id=link AND r.orphaned_at=r.created_at AND r.catalogue_card IS NULL
    AND NOT EXISTS (SELECT 1 FROM effective_reference f WHERE f.resource_id=r.id)
    AND NOT EXISTS (SELECT 1 FROM resource_derivation d WHERE d.child_id=r.id)
    AND NOT EXISTS (SELECT 1 FROM resource_alias a JOIN resource_derivation d ON d.child_id=a.alias_id WHERE a.root_id=r.id)

@@ -388,6 +388,7 @@ async fn a_place_without_a_type_path_lists_nothing(pool: PgPool) {
 /// lists the episodes of a member of its group that has them: the same show elsewhere.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_show_without_a_list_lists_a_group_members(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let feed = show(
         &pool,
         "https://feeds.example.org/show.xml",
@@ -706,6 +707,15 @@ async fn a_show_card_without_episodes_carries_its_groups(pool: PgPool) {
         card["episodes"], own["episodes"],
         "still the feed's: {card}"
     );
+    // A feed somebody only previewed lends its episodes to no other card.
+    common::make_preview(&pool, &feed).await;
+    let (_, card) = request(&app, &format!("/v1/resources/{apple}")).await;
+    assert!(
+        !card.to_string().contains("https://cdn.example.org/5.mp4"),
+        "{card}"
+    );
+    let (_, card) = request(&app, &format!("/v1/resources/{feed}")).await;
+    assert_eq!(card["episodes"], own["episodes"], "its own card: {card}");
     // Cleared after an error, the Apple card is no show: it carries nothing.
     pinakes_core::changes::clear(&pool, &apple, 0, "too_complex")
         .await
@@ -825,6 +835,7 @@ async fn the_route_pages_through_the_list_and_matches_names(pool: PgPool) {
 /// borrows the list says the same. A list shorter than that is the feed's whole list.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_show_keeps_a_thousand_episodes_and_says_when_its_feed_has_more(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let list: Vec<Episode> = (1..=1001).rev().map(|n| episode(n, n % 2 == 0)).collect();
     let id = show(&pool, "https://feeds.example.org/long.xml", Some(list)).await;
     assert_eq!(rows(&pool, &id).await, 1000);
@@ -2496,6 +2507,7 @@ async fn a_failed_read_on_keeps_the_longer_stored_list(pool: PgPool) {
 /// was kept (the same feed, read under an older bound) does not cut the show's list short.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_borrowed_list_is_the_longest_of_the_newest(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let a = show(&pool, "https://feeds.example.org/show.xml", None).await;
     let b = show(&pool, "https://podcastindex.org/podcast/1", None).await;
     let apple = show(

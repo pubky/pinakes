@@ -404,6 +404,25 @@ async fn an_image_is_borrowed_only_from_a_healthy_same_type_member_with_a_credit
     let v = read(&app, &borrower).await;
     assert_eq!(v["group"]["size"], 2, "{v}");
     assert!(v["image"].is_null() && !lent(&v), "a missing member: {v}");
+
+    // A member somebody only previewed lends neither its image nor its keys.
+    let borrower_uri = "https://example.com/borrow/previewed/track";
+    let donor_uri = "https://example.com/borrow/previewed/other";
+    let borrower = save(&pool, borrower_uri, "MusicRecording", false).await;
+    let donor = save(&pool, donor_uri, "MusicRecording", true).await;
+    grouped(&pool, &cfg, "isrc:NLH2L2500305", &[&borrower, &donor]).await;
+    sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) VALUES($1,'isrc:NLH2L2500306','deezer','deezer',now()+interval '1 day')")
+        .bind(&donor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let both = json!(["isrc:NLH2L2500305", "isrc:NLH2L2500306"]);
+    let v = read(&app, &borrower).await;
+    assert!(v["image"] == IMAGE && v["keys"] == both, "{v}");
+    common::make_preview(&pool, &donor).await;
+    let v = read(&app, &borrower).await;
+    assert!(v["image"].is_null() && !lent(&v), "{v}");
+    assert_eq!(v["keys"], json!(["isrc:NLH2L2500305"]), "{v}");
 }
 /// A solo artist's card is a `Person`: on MusicBrainz or a music service it takes its group's
 /// keys and image like any other music card. A `Person` page anywhere else takes neither.

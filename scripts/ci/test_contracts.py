@@ -30,8 +30,8 @@ MIGRATIONS = {
     # Released with 0.3.1.
     '0002_identifiers_and_images.sql': '47f3a37985eb6a6dbb6241dd9dcc20cb239a208d7fa386e130e945bec3b339a0'
                                        'b81703355249874768cb56679f84f30c',
-    '0003_previewed_links.sql': 'fd2fe13ed85ff71a13ab4eb4dc82c8de46bc0b8abb99815032673c774d2aab7c'
-                                '6ef7ebfee70b47376f746452e38fabae',
+    '0003_previewed_links.sql': '10e57f3041b3041425fc201002c11c5e5772e27c67fd01f4ad1bd9b070373964'
+                                '749d129222dfadbd22807b13fb0a70c1',
 }
 
 

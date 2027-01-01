@@ -6909,6 +6909,17 @@ pub async fn by_uri(
     State(state): State<AppState>,
     headers: HeaderMap,
     Query(q): Query<ByUri>,
+) -> Response {
+    let mut response = read_by_uri(&state, &headers, &q).await.into_response();
+    if crate::capability::is_capability(&q.uri) {
+        keep_uncached(&mut response);
+    }
+    response
+}
+async fn read_by_uri(
+    state: &AppState,
+    headers: &HeaderMap,
+    q: &ByUri,
 ) -> Result<Response, ApiError> {
     let id = model::identity(&q.uri)
         .map_err(|e| ApiError::bad(e.to_string()))?
@@ -6922,7 +6933,7 @@ pub async fn by_uri(
         }
     }
     match &detail {
-        Some(detail) => opened(&state, detail).await,
+        Some(detail) => opened(state, detail).await,
         // A catalogue card nobody shared, by its own link or the link's root.
         None => {
             detail = read_unshared(&state.pool, images, &id, &state.config).await?;
@@ -6936,11 +6947,7 @@ pub async fn by_uri(
     let mut detail =
         detail.ok_or_else(|| ApiError(StatusCode::NOT_FOUND, "link not known".into()))?;
     place_hints(&state.pool, &state.config, &mut detail).await?;
-    let mut response = tagged(&headers, &detail)?;
-    if crate::capability::is_capability(&q.uri) {
-        keep_uncached(&mut response);
-    }
-    Ok(response)
+    tagged(headers, &detail)
 }
 /// No cache keeps the answer: its request's own address holds a credential, and a cache keeps the
 /// address with it.

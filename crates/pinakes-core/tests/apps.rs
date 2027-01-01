@@ -294,22 +294,10 @@ async fn an_app_wikidata_lacks_is_only_possibly_the_same(pool: sqlx::PgPool) {
     assert_eq!(named(&read(&ids[1]).await), [ids[0].clone()]);
     assert!(named(&read(&ids[2]).await).is_empty());
     // One somebody only previewed is not named; its own card still names the other.
-    let previewed = |id: String, sql: &'static str| {
-        let pool = pool.clone();
-        async move { sqlx::query(sql).bind(id).execute(&pool).await.unwrap() }
-    };
-    previewed(
-        ids[1].clone(),
-        "UPDATE resource SET orphaned_at=created_at WHERE id=$1",
-    )
-    .await;
+    common::make_preview(&pool, &ids[1]).await;
     assert!(named(&read(&ids[0]).await).is_empty());
     assert_eq!(named(&read(&ids[1]).await), [ids[0].clone()]);
-    previewed(
-        ids[1].clone(),
-        "UPDATE resource SET orphaned_at=NULL WHERE id=$1",
-    )
-    .await;
+    common::nothing_is_a_preview(&pool).await;
     // The app hint goes with the same-event switch, whatever the same-recording one says.
     for (settings, hinted) in [
         ("[groups]\nsame_recording_hint = \"off\"\n", true),

@@ -980,6 +980,15 @@ async fn a_read_by_a_link_that_carries_a_credential_is_not_cached(pool: PgPool) 
             assert_eq!(response.headers()["cache-control"], cached, "{path}");
         }
     }
+    // One it does not know: a 404 may be cached too.
+    let path = "/v1/resources/by-uri?uri=https%3A%2F%2Fexample.org%2Fother%3Ftoken%3DSECRET";
+    let mut request = Request::builder().uri(path).body(Body::empty()).unwrap();
+    request.extensions_mut().insert(axum::extract::ConnectInfo(
+        "127.0.0.2:1234".parse::<SocketAddr>().unwrap(),
+    ));
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), 404);
+    assert_eq!(response.headers()["cache-control"], "no-store");
 }
 
 /// A key that only looks like a credential's (a public list's page cursor, a word holding

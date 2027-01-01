@@ -541,6 +541,14 @@ pub async fn nothing_is_a_preview(pool: &sqlx::PgPool) {
         sqlx::query(sql).execute(pool).await.unwrap();
     }
 }
+/// `id` counts as a link somebody only previewed (`only_previewed`), when nothing references it.
+pub async fn make_preview(pool: &sqlx::PgPool, id: &str) {
+    sqlx::query("UPDATE resource SET orphaned_at=created_at WHERE id=$1")
+        .bind(id)
+        .execute(pool)
+        .await
+        .unwrap();
+}
 /// Saves a card of type `kind` for `uri`, read as JSON-LD: the resource's id.
 pub async fn save_card(pool: &sqlx::PgPool, uri: &str, kind: &str) -> String {
     let id = pinakes_core::store::ensure_resource(pool, uri)
