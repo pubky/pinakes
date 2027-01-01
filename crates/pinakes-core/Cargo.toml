@@ -25,7 +25,7 @@ url.workspace = true
 utoipa.workspace = true
 utoipa-swagger-ui.workspace = true
 # Signed packets only: PKARR records come from relays through Egress (`resolver::pkarr_relays`).
-pkarr = { version = "8.1.0", default-features = false, features = ["signed_packet"] }
+pkarr = { version = "9.0.0", default-features = false, features = ["signed_packet"] }
 getrandom = "0.4"
 hmac = "0.13"
 # Page cursors as bytes (`collections`); already built for pubky-common.
