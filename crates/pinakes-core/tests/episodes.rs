@@ -631,6 +631,7 @@ async fn a_shows_card_carries_its_latest_episodes_with_audio(pool: PgPool) {
 /// error, carry none.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_show_card_without_episodes_carries_its_groups(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let feed = show(
         &pool,
         "https://feeds.example.org/show.xml",

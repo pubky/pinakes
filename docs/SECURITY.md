@@ -40,6 +40,7 @@ a file or address the operator names; their content is still checked, within cap
 | Secrets come from the configuration or the environment and print as redacted. Log lines name a link by its host only. | `SecretKey` in `event/adapters/mod.rs`; `log_host` and `redact` in `resolver/mod.rs` ([logs](operations.md#logs)) |
 | A provider's key goes only to that provider and never through a redirect. | `sensitive` requests in `resolver/egress.rs` |
 | A key that joins two links comes from a hub, a service's own record, a registry whose landing page confirms it, or an organiser's own calendar; never from a page's claim alone. | `group_keys.rs`, `groups.rs` ([keys and groups](design.md#keys-and-groups)) |
+| A link somebody only previewed is shown by its own card alone. | `only_previewed` in `migrations/` ([previews](api.md#resolution-and-status)) |
 | A post confirmed gone loses its text, image, facts and change history. | `changes.rs` ([social content](design.md#social-content)) |
 | Card text is plain text, and an embed address is `https` on a public name without a credential. | `resolver/html.rs`, `embed.rs` (`safe_src`) |
 | Requests are budgeted per client address, new previews per client and per instance; heavy searches wait for a turn. | `api/mod.rs`, `api/state.rs` ([budgets](operations.md#clients-and-budgets)) |

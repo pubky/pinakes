@@ -59,10 +59,10 @@ objects and never reads posts to find references: Nexus decides which references
 
 **Search lists only links with at least one public reference.** A post's own row keeps its card
 alive but does not count as a reference for search. A link someone only previewed
-(`POST /v1/resolve`, used while composing a post) gets a card but is not a search result. A link
-that was never referenced is deleted after `limits.preview_grace_hours` (24 hours). A link whose
-last reference is removed is deleted after `limits.grace_days` (7 days); a new reference in that
-time keeps it.
+(`POST /v1/resolve`, used while composing a post) gets a card but is not a search result, and no
+other card or group lists it. A link that was never referenced is deleted after
+`limits.preview_grace_hours` (24 hours). A link whose last reference is removed is deleted after
+`limits.grace_days` (7 days); a new reference in that time keeps it.
 
 ## Routes
 
@@ -282,7 +282,8 @@ Cards that describe a thing (a book, a song, a place) are never social content.
   start within 300 seconds. That join uses the date's calendar UID.
 - Two publishers' calendars never join on a UID. Events listed on several sites stay separate and
   may be linked as possibly the same event.
-- Event venues with a structured street address are geocoded through Nominatim.
+- Event venues with a structured street address are geocoded through Nominatim, except those read
+  from a link that carries a credential.
 
 Details: [Calendars and occurrences](api.md#calendars-and-occurrences) and
 [Calendars and events](operations.md#calendars-and-events).

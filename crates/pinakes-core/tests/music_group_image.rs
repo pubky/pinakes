@@ -76,6 +76,7 @@ async fn read(app: &axum::Router, id: &str) -> Value {
 }
 #[sqlx::test(migrations = "../../migrations")]
 async fn exact_chain_shares_image_credit_and_also_on_both_ways(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let cfg = Config::default();
     let a_uri = "https://musicbrainz.org/recording/3276d651-6f19-4e3b-bfb2-d136f823f620";
     let b_uri = "https://www.deezer.com/track/3507590481";
@@ -239,6 +240,7 @@ async fn committed_music_groups_are_logged_and_capped(pool: PgPool) {
 /// and a page a track's link names by the track's key joins that track.
 #[sqlx::test(migrations = "../../migrations")]
 async fn album_link_does_not_union_track_groups(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let cfg = Config::default();
     let release = "mb:release:2b4cd0d4-fe21-46ac-a4fc-ece7e990a9d4";
     let album_uri = "https://musicbrainz.org/release/2b4cd0d4-fe21-46ac-a4fc-ece7e990a9d4";
@@ -324,6 +326,7 @@ async fn album_link_does_not_union_track_groups(pool: PgPool) {
 async fn an_image_is_borrowed_only_from_a_healthy_same_type_member_with_a_credited_image(
     pool: PgPool,
 ) {
+    common::nothing_is_a_preview(&pool).await;
     let cfg = Config::default();
     let app = api::router(AppState::new(pool.clone(), cfg.clone()).unwrap());
     let lent = |v: &Value| {
@@ -406,6 +409,7 @@ async fn an_image_is_borrowed_only_from_a_healthy_same_type_member_with_a_credit
 /// keys and image like any other music card. A `Person` page anywhere else takes neither.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_solo_artists_card_takes_its_groups_keys_and_image(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let cfg = Config::default();
     let artist = "mb:artist:a74b1b7f-71a5-4011-9441-d0b5e4122711";
     let item = "wikidata:Q7259";

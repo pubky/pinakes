@@ -1034,6 +1034,7 @@ async fn the_deezer_source_off_calls_nothing_even_asked_directly() {
 /// derived links of both by service (never the other edition itself, a page of its own service).
 #[sqlx::test(migrations = "../../migrations")]
 async fn music_links_join_through_the_hubs_and_list_each_others_links(pool: sqlx::PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     use tower::ServiceExt;
     if !needs_also_on(&["musicbrainz", "wikidata"]) {
         return;
@@ -1273,6 +1274,7 @@ async fn wikipedia_editions_join_through_their_item(pool: sqlx::PgPool) {
         .await
         .unwrap();
     common::drain_groups(&pool, &Default::default()).await;
+    common::nothing_is_a_preview(&pool).await;
     let app = api::router(AppState::new(pool.clone(), config).unwrap());
     let mut request = axum::http::Request::builder()
         .uri(format!("/v1/resources/{}", ids[1]))
@@ -1490,6 +1492,7 @@ async fn editions_of_one_release_group_take_the_group(pool: sqlx::PgPool) {
 /// knows keeps its key and stays alone; one MusicBrainz gives to two recordings is no key.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_service_pages_own_isrc_joins_its_recording(pool: sqlx::PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     if !needs_also_on(&["service", "musicbrainz"]) {
         return;
     }

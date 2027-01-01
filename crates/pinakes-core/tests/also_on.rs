@@ -128,6 +128,7 @@ async fn drain(pool: &PgPool, cx: &Context, sources: &[Arc<dyn Source>]) {
 /// then the derived links of both, by service name, each URL once, never itself.
 #[sqlx::test(migrations = "../../migrations")]
 async fn hub_keys_join_and_derived_links_reach_the_cards(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let spotify = "https://open.spotify.com/track/abc";
     let deezer = "https://www.deezer.com/track/123";
     let a = page(&pool, spotify, "Song on Spotify").await;
@@ -1746,6 +1747,7 @@ async fn a_tagged_btc_map_link_joins_its_osm_object(pool: PgPool) {
 /// names takes that service's place; a tagged member of another site still shows.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_tagged_member_and_a_derived_link_of_one_service_show_once(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     if !needs_families(&["games", "apps"]) {
         return;
     }
@@ -1967,6 +1969,7 @@ async fn two_tagged_spellings_of_a_derived_link_show_once(pool: PgPool) {
 /// place: the derived link to the real service still shows.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_page_naming_itself_after_a_service_takes_no_slot(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     if !needs_families(&["apps"]) {
         return;
     }
@@ -2218,6 +2221,7 @@ async fn a_batch_that_outlives_its_lease_still_records_its_runs(pool: PgPool) {
 /// link of the service it names.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_music_typed_impostor_takes_no_slot_and_hides_nothing(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let tidal = "https://tidal.com/track/534050211";
     let impostor = "https://example.org/song";
     let spotify = "https://open.spotify.com/track/2OBofMJx94NryV2SK8p8Zf";
@@ -2270,6 +2274,7 @@ async fn a_music_typed_impostor_takes_no_slot_and_hides_nothing(pool: PgPool) {
 /// itself and the repository keeps GitHub's place.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_non_object_page_on_a_service_host_takes_no_slot(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     if !needs_families(&["packages"]) {
         return;
     }
@@ -2326,6 +2331,7 @@ async fn a_non_object_page_on_a_service_host_takes_no_slot(pool: PgPool) {
 /// listed beside it.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_shared_repository_link_with_a_tab_is_the_repository_once(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     if !needs_families(&["packages"]) {
         return;
     }

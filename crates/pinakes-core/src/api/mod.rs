@@ -1335,8 +1335,8 @@ async fn member_embeds(pool: &PgPool, cards: &mut [&mut Card]) -> Result<(), Api
 /// expressions): with `events`, the same-event hint for an event and, for an app's store card, up
 /// to `n` other store cards with its `app_match` fact (the same website host and name), each with
 /// score 1, by URI; with `recordings`, the same-recording hint for a recording
-/// ([`same_recording_sql`]); else `NULL`. An alias, a missing card and a member of the card's own
-/// group are never named.
+/// ([`same_recording_sql`]); else `NULL`. An alias, a missing card, a link somebody only previewed
+/// (`only_previewed`) and a member of the card's own group are never named.
 pub(crate) fn maybe_same_sql(
     unit: &str,
     type_path: &str,
@@ -1351,7 +1351,7 @@ pub(crate) fn maybe_same_sql(
          JOIN resource_fact same_g ON same_g.name='app_match' AND same_g.value=same_f.value AND same_g.resource_id<>same_f.resource_id AND same_g.expires_at>now() AND same_g.source NOT IN (SELECT source FROM also_on_source_off) \
          JOIN resource same_r ON same_r.id=same_g.resource_id \
          WHERE same_f.resource_id={unit} AND same_f.name='app_match' AND same_f.expires_at>now() AND same_f.source NOT IN (SELECT source FROM also_on_source_off) AND same_r.status<>'missing' \
-         AND NOT EXISTS (SELECT 1 FROM resource_alias same_alias WHERE same_alias.alias_id=same_r.id) \
+         AND NOT EXISTS (SELECT 1 FROM resource_alias same_alias WHERE same_alias.alias_id=same_r.id) AND NOT only_previewed(same_r.id) \
          AND NOT EXISTS (SELECT 1 FROM group_unit same_a JOIN group_unit same_b ON same_b.group_id=same_a.group_id WHERE same_a.unit_id={unit} AND same_b.unit_id=same_r.id AND same_a.group_id IS NOT NULL) \
          ORDER BY same_r.uri LIMIT {n}) same_app) END)"
     )
@@ -3916,7 +3916,8 @@ fn related_because(sql: &mut QueryBuilder<'_, Postgres>, item: &str, n: &str, au
 /// 17: `sort=recent` lists unreferenced catalogue cards after referenced units.
 /// 18: unfiltered `q=""` `facets.type` returns full stored catalogue counts merged with referenced links.
 /// 19: a catalogue card's image and links from other catalogues and open databases.
-pub const SEARCH_SHAPE: u32 = 19;
+/// 20: a link somebody only previewed is no other card's `also_on`, `maybe_same` or group member.
+pub const SEARCH_SHAPE: u32 = 20;
 /// The most taggers a related row's `because` names.
 pub const BECAUSE_TAGGERS: usize = 3;
 
@@ -8020,7 +8021,7 @@ async fn group_detail(
         return Ok(None);
     };
     let keys: Vec<String> = sqlx::query_scalar(
-        "SELECT k.key FROM resource_group k JOIN group_unit u USING(unit_id) WHERE u.group_id=$1 GROUP BY k.key HAVING count(DISTINCT k.unit_id)>1 ORDER BY k.key",
+        "SELECT k.key FROM resource_group k JOIN group_unit u USING(unit_id) WHERE u.group_id=$1 AND NOT only_previewed(u.resource_id) GROUP BY k.key HAVING count(DISTINCT k.unit_id)>1 ORDER BY k.key",
     )
     .bind(id)
     .fetch_all(pool)
@@ -8028,7 +8029,7 @@ async fn group_detail(
     let rows: Vec<Value> = sqlx::query_scalar(&[
             "SELECT to_jsonb(d)||jsonb_build_object('group',group_hint(d.unit_id),'maybe_same',",
             &maybe_same_sql("d.unit_id", "d.type_path", 3, "$2", "$3"),
-            ",'also_on',also_on(d.unit_id,d.unit_id,8,true)) FROM group_unit u CROSS JOIN LATERAL (SELECT * FROM group_member_document WHERE unit_id=u.unit_id OFFSET 0) d WHERE u.group_id=$1 ORDER BY d.id,d.unit_id",
+            ",'also_on',also_on(d.unit_id,d.unit_id,8,true)) FROM group_unit u CROSS JOIN LATERAL (SELECT * FROM group_member_document WHERE unit_id=u.unit_id OFFSET 0) d WHERE u.group_id=$1 AND NOT only_previewed(u.resource_id) ORDER BY d.id,d.unit_id",
         ]
         .concat(),
     )
@@ -8037,6 +8038,10 @@ async fn group_detail(
     .bind(hints.1)
     .fetch_all(pool)
     .await?;
+    // Links only previewed: no group to anybody yet.
+    if rows.is_empty() && !curated {
+        return Ok(None);
+    }
     let mut members = rows.iter().map(card).collect::<Result<Vec<_>, _>>()?;
     with_refs(pool, members.iter_mut()).await?;
     shown(members.iter_mut(), config);

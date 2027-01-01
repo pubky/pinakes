@@ -531,6 +531,16 @@ pub async fn get_from(app: &axum::Router, peer: &str, path: &str) -> (u16, Value
     }
     (status, value)
 }
+/// The resources there are, and those made from here on, count as ones somebody referenced, without
+/// the reference: not as links only previewed, which no other card lists (`only_previewed`).
+pub async fn nothing_is_a_preview(pool: &sqlx::PgPool) {
+    for sql in [
+        "ALTER TABLE resource ALTER COLUMN orphaned_at DROP DEFAULT",
+        "UPDATE resource SET orphaned_at=NULL",
+    ] {
+        sqlx::query(sql).execute(pool).await.unwrap();
+    }
+}
 /// Saves a card of type `kind` for `uri`, read as JSON-LD: the resource's id.
 pub async fn save_card(pool: &sqlx::PgPool, uri: &str, kind: &str) -> String {
     let id = pinakes_core::store::ensure_resource(pool, uri)

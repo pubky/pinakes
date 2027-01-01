@@ -830,6 +830,7 @@ fn examples(doc: &Value) -> BTreeMap<String, (String, String, Option<Value>)> {
 /// The schema behind a `$ref` into the document's components.
 #[sqlx::test(migrations = "../../migrations")]
 async fn every_named_example_returns_data(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     fixture(&pool).await;
     let (nexus_url, nexus) = mock_nexus().await;
     let app = api::router(

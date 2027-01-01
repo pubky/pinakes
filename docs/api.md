@@ -1717,7 +1717,9 @@ filters, together.
 Ingestion and every preview share one queue entry per normalized URI, with one TTL, retry
 schedule and dead-letter state. A link a catalogue card holds is answered with the card built from
 it at once (200), without a fetch. A resource that was only previewed, never referenced, is not a
-search result, and expires after `limits.preview_grace_hours` (a day).
+search result, no other card's `also_on` or `maybe_same` lists it, no group counts it, and it
+expires after `limits.preview_grace_hours` (a day). Its own card names the others. An operator's
+[curated group](#curation) lists it all the same.
 
 ### Preview budgets
 
