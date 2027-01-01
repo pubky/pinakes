@@ -459,7 +459,9 @@ impl WebResolver {
                 extracted.doc.end = None;
                 extracted.doc.event = Default::default();
             }
-            self.place_workplace(&mut extracted.doc, deadline).await;
+            if crate::event::service::may_geocode(uri, &fetched) {
+                self.place_workplace(&mut extracted.doc, deadline).await;
+            }
 
             if self
                 .events

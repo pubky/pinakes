@@ -76,6 +76,7 @@ async fn read(app: &axum::Router, id: &str) -> Value {
 }
 #[sqlx::test(migrations = "../../migrations")]
 async fn exact_chain_shares_image_credit_and_also_on_both_ways(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let cfg = Config::default();
     let a_uri = "https://musicbrainz.org/recording/3276d651-6f19-4e3b-bfb2-d136f823f620";
     let b_uri = "https://www.deezer.com/track/3507590481";
@@ -239,6 +240,7 @@ async fn committed_music_groups_are_logged_and_capped(pool: PgPool) {
 /// and a page a track's link names by the track's key joins that track.
 #[sqlx::test(migrations = "../../migrations")]
 async fn album_link_does_not_union_track_groups(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let cfg = Config::default();
     let release = "mb:release:2b4cd0d4-fe21-46ac-a4fc-ece7e990a9d4";
     let album_uri = "https://musicbrainz.org/release/2b4cd0d4-fe21-46ac-a4fc-ece7e990a9d4";
@@ -324,6 +326,7 @@ async fn album_link_does_not_union_track_groups(pool: PgPool) {
 async fn an_image_is_borrowed_only_from_a_healthy_same_type_member_with_a_credited_image(
     pool: PgPool,
 ) {
+    common::nothing_is_a_preview(&pool).await;
     let cfg = Config::default();
     let app = api::router(AppState::new(pool.clone(), cfg.clone()).unwrap());
     let lent = |v: &Value| {
@@ -401,11 +404,31 @@ async fn an_image_is_borrowed_only_from_a_healthy_same_type_member_with_a_credit
     let v = read(&app, &borrower).await;
     assert_eq!(v["group"]["size"], 2, "{v}");
     assert!(v["image"].is_null() && !lent(&v), "a missing member: {v}");
+
+    // A member somebody only previewed lends neither its image nor its keys.
+    let borrower_uri = "https://example.com/borrow/previewed/track";
+    let donor_uri = "https://example.com/borrow/previewed/other";
+    let borrower = save(&pool, borrower_uri, "MusicRecording", false).await;
+    let donor = save(&pool, donor_uri, "MusicRecording", true).await;
+    grouped(&pool, &cfg, "isrc:NLH2L2500305", &[&borrower, &donor]).await;
+    sqlx::query("INSERT INTO resource_key(resource_id,key,source,via,expires_at) VALUES($1,'isrc:NLH2L2500306','deezer','deezer',now()+interval '1 day')")
+        .bind(&donor)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let both = json!(["isrc:NLH2L2500305", "isrc:NLH2L2500306"]);
+    let v = read(&app, &borrower).await;
+    assert!(v["image"] == IMAGE && v["keys"] == both, "{v}");
+    common::make_preview(&pool, &donor).await;
+    let v = read(&app, &borrower).await;
+    assert!(v["image"].is_null() && !lent(&v), "{v}");
+    assert_eq!(v["keys"], json!(["isrc:NLH2L2500305"]), "{v}");
 }
 /// A solo artist's card is a `Person`: on MusicBrainz or a music service it takes its group's
 /// keys and image like any other music card. A `Person` page anywhere else takes neither.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_solo_artists_card_takes_its_groups_keys_and_image(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let cfg = Config::default();
     let artist = "mb:artist:a74b1b7f-71a5-4011-9441-d0b5e4122711";
     let item = "wikidata:Q7259";

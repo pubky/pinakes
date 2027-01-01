@@ -345,6 +345,36 @@ async fn recordings_nothing_exact_joins_name_the_ones_they_may_be(pool: PgPool) 
     assert_eq!(named(&card(&config, &pool, &mb).await), Vec::<&str>::new());
 }
 
+/// A recording somebody only previewed, which nobody references, is named by no other recording's
+/// card; its own card names the others.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_recording_only_previewed_is_not_named(pool: PgPool) {
+    let config = Config::default();
+    let mut ids = Vec::new();
+    for uri in ["https://example.org/song", "https://example.com/song"] {
+        ids.push(
+            recording(
+                &pool,
+                uri,
+                "Karma Police",
+                Some("Radiohead"),
+                Some("PT4M22S"),
+            )
+            .await,
+        );
+    }
+    pass(&pool, &config).await;
+    let (public, draft) = (&ids[0], &ids[1]);
+    assert_eq!(named(&card(&config, &pool, public).await), [draft.as_str()]);
+    sqlx::query("DELETE FROM reference WHERE resource_id=$1")
+        .bind(draft)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(named(&card(&config, &pool, public).await).is_empty());
+    assert_eq!(named(&card(&config, &pool, draft).await), [public.as_str()]);
+}
+
 /// Any page may copy a track's title, artist and length into its markup. Such a page never comes
 /// before a recording whose artist and length a source states, on a card or a search card,
 /// whatever their scores and addresses.

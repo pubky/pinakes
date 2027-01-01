@@ -1056,6 +1056,7 @@ async fn referenced_map_links_are_checked_first(pool: PgPool) {
         Some(referenced.as_str())
     );
     assert!(links.first().unwrap().referenced);
+    assert_eq!(links.len(), 1, "a link only previewed is none of them");
 }
 
 /// A full import's stamp of unchanged cards with points takes no lock and copies no row: it
@@ -1259,6 +1260,7 @@ async fn a_link_failing_the_filter_leaves_its_card_counted(pool: PgPool) {
 /// it, on either side.
 #[sqlx::test(migrations = "../../migrations")]
 async fn an_exact_join_leaves_no_maybe_beside_it(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     use pinakes_core::resolver::Resolver;
     import(&pool, &[engel()]).await;
     let config = pinakes_core::config::OsmConfig {

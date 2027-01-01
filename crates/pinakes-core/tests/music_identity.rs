@@ -36,6 +36,7 @@ async fn read(app: &axum::Router, id: &str) -> Value {
 }
 #[sqlx::test(migrations = "../../migrations")]
 async fn held_exact_edges_share_keys_in_both_directions(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let cfg = Config::default();
     let a = save(
         &pool,

@@ -254,6 +254,7 @@ impl PlatformResolver {
             }
             return Ok(extract_blocking(uri, &fetched, 3600).await?.doc);
         }
+        let mut geocode = crate::event::service::may_geocode(uri, &fetched);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
         let parsed: Result<ResourceMeta> = async {
             let mut doc = if d.parser == "wikidata" {
@@ -389,6 +390,11 @@ impl PlatformResolver {
                                                         calendar_blocking(uri, d, &feed, &local)
                                                             .await?
                                                     {
+                                                        geocode &=
+                                                            crate::event::service::may_geocode(
+                                                                url.as_str(),
+                                                                &feed,
+                                                            );
                                                         doc = calendar;
                                                     }
                                                 }
@@ -413,7 +419,14 @@ impl PlatformResolver {
                                         Err(error) => return Err(error),
                                     };
                                     if let Some(extra) = extra {
-                                        merge(&mut doc, &extra).map_err(parse_error)?;
+                                        let geocode =
+                                            crate::event::service::may_geocode(&target, &f);
+                                        crate::event::service::merge_read(
+                                            &mut doc,
+                                            geocode,
+                                            |doc| merge(doc, &extra),
+                                        )
+                                        .map_err(parse_error)?;
                                     }
                                 }
                             }
@@ -440,14 +453,15 @@ impl PlatformResolver {
                         .events
                         .as_ref()
                         .unwrap()
-                        .enrich_container(container, deadline)
+                        .enrich_container(container, geocode, deadline)
                         .await?;
                 }
             }
             if doc.type_path.contains(&"Event".into()) {
                 // API zones must replace coordinate-derived enrichment, not the other way around.
                 page::finalize(&mut doc, true);
-                if !probe && !doc.event.warnings.iter().any(|w| w == "venue_unavailable") {
+                if geocode && !probe && !doc.event.warnings.iter().any(|w| w == "venue_unavailable")
+                {
                     let events = self.web.events.as_ref().unwrap();
                     if !matches!(
                         tokio::time::timeout(Duration::from_secs(2), events.venue(&mut doc)).await,

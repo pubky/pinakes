@@ -1275,6 +1275,37 @@ async fn a_crowd_read_in_any_order_leaves_no_unit_without_a_hint(pool: PgPool) {
     assert_eq!(left, 0, "the refills settled");
 }
 
+/// An event somebody only previewed, which nobody references, is named by no other event's card;
+/// its own card names the others.
+#[sqlx::test(migrations = "../../migrations")]
+async fn an_event_only_previewed_is_not_named(pool: PgPool) {
+    let public = event(
+        &pool,
+        "https://example.org/meetup",
+        "Bitcoin Meetup Wattwil",
+        soon(),
+        Some(WATTWIL),
+    )
+    .await;
+    let draft = event(
+        &pool,
+        "https://example.com/meetup",
+        "Bitcoin Meetup Wattwil",
+        soon(),
+        Some(WATTWIL),
+    )
+    .await;
+    pass(&pool, &Config::default()).await;
+    assert_eq!(named(&card(&pool, &public).await), [draft.as_str()]);
+    sqlx::query("DELETE FROM reference WHERE resource_id=$1")
+        .bind(&draft)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(named(&card(&pool, &public).await).is_empty());
+    assert_eq!(named(&card(&pool, &draft).await), [public.as_str()]);
+}
+
 /// Resources deleted as orphans take their units and pairs with them (the cascade); the units that
 /// named them are marked before, and refill.
 #[sqlx::test(migrations = "../../migrations")]

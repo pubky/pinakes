@@ -722,6 +722,7 @@ async fn a_card_shows_each_services_link_on_its_own_release_or_the_original(pool
 /// original edition; a member placed on no release does not beat a placed derived link.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_tagged_member_wins_only_on_as_good_a_release(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let cfg = Config::default().also_on;
     let card = save(&pool, GET_LUCKY, "MusicRecording", Some("Spotify")).await;
     // Its canonical link: a storefront's spelling is an alias of it.
@@ -1456,6 +1457,7 @@ async fn an_album_card_with_nothing_to_place_derives_its_own_pages() {
 /// never cut before the per-service pick.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_placed_member_survives_the_cap(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     let cfg = Config::default().also_on;
     let card = save(&pool, GET_LUCKY, "MusicRecording", Some("Spotify")).await;
     let mut members = vec![];

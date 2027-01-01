@@ -15,6 +15,7 @@ pub(super) async fn keys(pool: &PgPool, detail: &mut ResourceDetail) -> Result<(
     let keys: Vec<String> = sqlx::query_scalar(
         "WITH owners AS (SELECT u.resource_id FROM group_unit own JOIN group_unit u USING(group_id) \
          JOIN resource r ON r.id=u.resource_id WHERE own.unit_id=$1 AND r.type=$2 \
+         AND (r.id=own.resource_id OR NOT only_previewed(r.id)) \
          AND r.status='ok' AND r.doc->>'status' IS DISTINCT FROM 'missing' \
          ORDER BY u.resource_id LIMIT 256), keys AS ( \
          SELECT k.key FROM resource_key k JOIN owners o USING(resource_id) \
@@ -22,6 +23,7 @@ pub(super) async fn keys(pool: &PgPool, detail: &mut ResourceDetail) -> Result<(
          UNION SELECT l.key FROM derived_link l JOIN owners o ON o.resource_id=l.link_id \
          JOIN resource issuer ON issuer.id=l.resource_id \
          WHERE issuer.status='ok' AND issuer.doc->>'status' IS DISTINCT FROM 'missing' \
+         AND (issuer.id=$1 OR NOT only_previewed(issuer.id)) \
          AND l.key IS NOT NULL AND l.kind IS DISTINCT FROM 'maybe' AND l.expires_at>now() \
          AND l.source NOT IN (SELECT source FROM also_on_source_off)) \
          SELECT key FROM keys ORDER BY key COLLATE \"C\" LIMIT 256",
@@ -57,6 +59,7 @@ pub(super) async fn images(pool: &PgPool, cards: &mut [&mut Card]) -> Result<(),
           SELECT r.doc FROM (SELECT resource_id FROM group_unit WHERE group_id=w.group_id \
             ORDER BY resource_id LIMIT 256) u JOIN resource r ON r.id=u.resource_id \
           WHERE r.type=w.type AND r.status='ok' AND r.doc->>'status' IS DISTINCT FROM 'missing' \
+          AND NOT only_previewed(r.id) \
           AND r.doc->>'image' IS NOT NULL AND ( \
             r.doc->'credits' @> '[{\"field\":\"image\",\"provider\":\"wikimedia_commons\"}]'::jsonb \
             OR r.doc->'credits' @> '[{\"field\":\"image\",\"provider\":\"cover_art_archive\"}]'::jsonb) \

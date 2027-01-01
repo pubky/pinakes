@@ -393,6 +393,7 @@ async fn a_date_page_joins_its_own_date_in_its_groups_calendar(pool: PgPool) {
         }]
     );
 
+    common::nothing_is_a_preview(&pool).await;
     let app = app(&pool);
     let card = by_uri(&app, &numeric()).await;
     assert_eq!(card["id"], token_id.as_str(), "{card}");

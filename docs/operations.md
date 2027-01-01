@@ -1401,7 +1401,8 @@ half its keys move.
 
 ### Geocoding
 
-Page coordinates win over geocoding, and online events aren't geocoded. A structured Nominatim search is
+Page coordinates win over geocoding, and online events aren't geocoded, nor is an address read from a
+[link that carries a credential](api.md#links-that-carry-a-credential). A structured Nominatim search is
 accepted only for one sufficiently matching address (`limits.geocode_score`). An OSM venue link also needs
 the name and full address to match. Geocoded facts stay in `osm_place`; documents store versioned
 references and compose coordinates at read time.

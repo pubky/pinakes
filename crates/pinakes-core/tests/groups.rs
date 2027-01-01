@@ -131,6 +131,91 @@ async fn tag(pool: &PgPool, id: &str, author: &str, label: &str) {
     tx.commit().await.unwrap();
 }
 
+/// A link somebody only previewed shows nowhere but on its own card: no member of its group lists
+/// or counts it, in a read, a search or the group, and a derived link to it shows as one
+/// nobody tagged. Its own card names the others. From its first reference on it is a member like
+/// any other, and it stays one while its references are gone and it waits for the cleanup.
+#[sqlx::test(migrations = "../../migrations")]
+async fn a_link_only_previewed_is_listed_by_no_other_card(pool: PgPool) {
+    let (public, draft) = pair(&pool, "draft", None).await;
+    let uri = "https://example.org/draft";
+    let group = gid(&pool, &public).await;
+    assert_eq!(gid(&pool, &draft).await, group, "one group");
+    let app = api::router(AppState::new(pool.clone(), Config::default()).unwrap());
+    let unshared = common::get_from(&app, "127.0.0.2:1234", &format!("/v1/groups/{group}")).await;
+    assert_eq!(unshared.0, 404, "a group of links only previewed");
+    tag(&pool, &public, &"y".repeat(52), "paper").await;
+    sqlx::query("INSERT INTO derived_link(resource_id,link_id,source,uri,site,via,expires_at) VALUES($1,$2,'crossref',$3,'Example','crossref',now()+interval '1 day')")
+        .bind(&public)
+        .bind(&draft)
+        .bind(uri)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let shown = || async {
+        let read = get(&app, &format!("/v1/resources/{public}")).await;
+        let found = get(&app, "/v1/search?tags=paper").await["items"][0].clone();
+        let members = get(&app, &format!("/v1/groups/{group}")).await["members"].clone();
+        let listed = |card: &Value| {
+            card["also_on"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|e| e["id"] == draft.as_str())
+        };
+        let members: Vec<String> = members
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap().to_owned())
+            .collect();
+        (
+            [listed(&read), listed(&found), members.contains(&draft)],
+            read,
+        )
+    };
+    let (listed, read) = shown().await;
+    assert_eq!(listed, [false; 3], "{read}");
+    assert_eq!(read["group"]["size"], 1, "{read}");
+    assert_eq!(read["also_on"][0]["uri"], uri, "{read}");
+    assert_eq!(read["also_on"][0]["derived"], true, "{read}");
+    let own = get(&app, &format!("/v1/resources/{draft}")).await;
+    assert_eq!(own["also_on"][0]["id"], public.as_str(), "{own}");
+    assert_eq!(own["group"]["size"], 2, "{own}");
+    // One built from an open catalogue's card is public without a reference.
+    for (card, previewed) in [(Some(1_i64), false), (None, true)] {
+        sqlx::query("UPDATE resource SET catalogue_card=$2 WHERE id=$1")
+            .bind(&draft)
+            .bind(card)
+            .execute(&pool)
+            .await
+            .unwrap();
+        let only: bool = sqlx::query_scalar("SELECT only_previewed($1)")
+            .bind(&draft)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(only, previewed, "{card:?}");
+    }
+
+    tag(&pool, &draft, &"y".repeat(52), "draft").await;
+    let (listed, read) = shown().await;
+    assert_eq!(listed, [true; 3], "{read}");
+    assert_eq!(read["group"]["size"], 2, "{read}");
+
+    sqlx::query("DELETE FROM reference WHERE resource_id=$1")
+        .bind(&draft)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    store::recompute_scores(&mut tx, std::slice::from_ref(&draft))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(shown().await.0, [true; 3], "no longer only previewed");
+}
+
 /// Exact group links carry the same referenced spellings as the member's own card, so a
 /// cold search page can join Nexus without first reading the group.
 #[sqlx::test(migrations = "../../migrations")]
@@ -1374,6 +1459,7 @@ async fn drain_groups_runs_a_deferred_grouping_again(pool: PgPool) {
 /// member asks.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_hint_names_eight_other_members_by_id(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     sqlx::query("INSERT INTO resource(id,uri,host,resolver,type,type_path,name,status,doc) SELECT md5('hint-'||i),'https://hint.example/'||i,'hint.example','web','WebPage',ARRAY['Thing','CreativeWork','WebPage'],'Hint '||i,'ok',jsonb_build_object('type','WebPage','name','Hint '||i,'source','web','url','https://hint.example/'||i,'status','ok','site','hint.example','fetched_at',0,'ttl_secs',3600,'attributes','{}'::jsonb) FROM generate_series(1,12) i").execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO \"group\"(id) VALUES(md5('hint-group'))")
         .execute(&pool)
@@ -1414,6 +1500,7 @@ async fn a_hint_names_eight_other_members_by_id(pool: PgPool) {
 /// `also_on` lists up to eight other resources, one entry each, before its own feed's siblings.
 #[sqlx::test(migrations = "../../migrations")]
 async fn a_hint_lists_other_resources_before_a_feeds_many_occurrences(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     sqlx::query("INSERT INTO resource(id,uri,host,resolver,type,type_path,name,status,doc) SELECT md5('multi-'||i),'https://multi.example/'||i,'multi.example','web','WebPage',ARRAY['Thing','CreativeWork','WebPage'],'Multi '||i,'ok',jsonb_build_object('type','WebPage','name','Multi '||i,'source','web','url','https://multi.example/'||i,'status','ok','site','multi.example','fetched_at',0,'ttl_secs',3600,'attributes','{}'::jsonb) FROM generate_series(0,10) i").execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO \"group\"(id) VALUES(md5('multi-group'))")
         .execute(&pool)
@@ -1719,6 +1806,7 @@ async fn page(pool: &PgPool, uri: &str, name: &str, claims: &[(&str, &str)]) -> 
 
 #[sqlx::test(migrations = "../../migrations")]
 async fn registry_landing_pages_group_publisher_pages_with_identifiers(pool: PgPool) {
+    common::nothing_is_a_preview(&pool).await;
     use pinakes_core::resolver::cards;
     let landing = "https://www.nature.com/articles/nature12373";
     let csl = recorded_json(
