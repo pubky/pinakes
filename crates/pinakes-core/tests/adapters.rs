@@ -793,6 +793,39 @@ async fn a_private_file_s_address_is_not_sent_to_nominatim(pool: PgPool) {
             assert_eq!(asked == 0, private, "{file}, private {private}: {asked}");
         }
     }
+    // A Luma calendar's page, whose events are all its feed's.
+    let page = "https://luma.com/fixture-calendar";
+    let api = "https://api.lu.ma/url?url=fixture-calendar";
+    let named = r#"{"kind":"calendar","data":{"calendar":{"api_id":"cal-fixture"}}}"#;
+    let feed = "https://api.lu.ma/ics/get?entity=calendar&id=cal-fixture";
+    for private in [true, false] {
+        let ended = match private {
+            true => format!("{feed}&token=SECRET"),
+            false => feed.to_owned(),
+        };
+        let answers = [
+            (page, page, "text/html", "<title>My calendar</title>"),
+            (api, api, "application/json", named),
+            (feed, &ended, "text/calendar", &calendar),
+        ]
+        .map(|(asked, url, kind, body)| {
+            let body = body.as_bytes().to_vec();
+            let read = common::fetched(url.parse().unwrap(), 200, kind.into(), body);
+            (format!("{asked}:"), Ok(read))
+        });
+        let egress = Egress::with_backends(
+            common::unpaced_egress_config(),
+            Arc::new(AdapterDns),
+            Arc::new(RecordedResponses(answers.into_iter().collect())),
+        );
+        let mut r = platform(&pool, EventConfig::default(), egress);
+        Arc::get_mut(r.web.events.as_mut().unwrap()).unwrap().osm = osm.clone();
+        let doc = r.resolve(page).await.unwrap();
+        let venue = doc.container.unwrap().occurrences.remove(0).doc.event.venue;
+        assert_eq!(venue.unwrap().address["street"], "Via Nassa 5");
+        let asked = hits.swap(0, Ordering::SeqCst);
+        assert_eq!(asked == 0, private, "{feed}, private {private}: {asked}");
+    }
 }
 
 #[sqlx::test(migrations = "../../migrations")]

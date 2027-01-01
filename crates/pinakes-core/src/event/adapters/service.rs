@@ -254,7 +254,7 @@ impl PlatformResolver {
             }
             return Ok(extract_blocking(uri, &fetched, 3600).await?.doc);
         }
-        let geocode = crate::event::service::may_geocode(uri, &fetched);
+        let mut geocode = crate::event::service::may_geocode(uri, &fetched);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(6);
         let parsed: Result<ResourceMeta> = async {
             let mut doc = if d.parser == "wikidata" {
@@ -390,6 +390,11 @@ impl PlatformResolver {
                                                         calendar_blocking(uri, d, &feed, &local)
                                                             .await?
                                                     {
+                                                        geocode &=
+                                                            crate::event::service::may_geocode(
+                                                                url.as_str(),
+                                                                &feed,
+                                                            );
                                                         doc = calendar;
                                                     }
                                                 }
