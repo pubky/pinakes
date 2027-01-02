@@ -316,6 +316,7 @@ pub fn strip_document(doc: &mut crate::model::ResourceMeta, own: &str) -> anyhow
             withheld: doc.withheld,
             shape_only: doc.shape_only,
             unread_item: doc.unread_item,
+            no_geocode: doc.no_geocode,
             refresh_by: doc.refresh_by,
             backoff: doc.backoff,
             backing: doc.backing,

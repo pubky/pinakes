@@ -1487,7 +1487,7 @@ pub fn spawn_with_egress(
             config.web.clone(),
         ));
     }
-    if let Some(events) = events.filter(|_| config.event.calendars) {
+    if let Some(events) = events.clone().filter(|_| config.event.calendars) {
         resolvers.push((
             Arc::new(crate::event::service::CalendarResolver {
                 web: WebResolver {
@@ -1503,14 +1503,17 @@ pub fn spawn_with_egress(
     }
     for kind in crate::resolver::cards::KINDS {
         if config.cards.resolver(kind).enabled {
-            resolvers.push((
-                Arc::new(crate::resolver::cards::CardResolver::new(
-                    kind,
-                    Arc::new(config.clone()),
-                    egress.clone(),
-                )),
-                config.cards.resolver(kind).clone(),
-            ));
+            let mut resolver = crate::resolver::cards::CardResolver::new(
+                kind,
+                Arc::new(config.clone()),
+                egress.clone(),
+            );
+            // Only the official route places job-board workplaces; the other card routes keep
+            // `events: None` so media/activitypub web fallbacks do not parse events or Wikipedia.
+            if kind == "official" {
+                resolver.web.events = events.clone();
+            }
+            resolvers.push((Arc::new(resolver), config.cards.resolver(kind).clone()));
         }
     }
     if config.pubky.enabled {

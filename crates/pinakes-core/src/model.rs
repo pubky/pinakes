@@ -599,6 +599,11 @@ pub struct ResourceMeta {
     #[serde(skip)]
     #[schema(ignore)]
     pub unread_item: bool,
+    /// Read from a link carrying a credential, or redirected to one: its workplace is not
+    /// geocoded (`event::service::may_geocode`). Never stored.
+    #[serde(skip)]
+    #[schema(ignore)]
+    pub no_geocode: bool,
     /// When the card changes by itself (an incident expires, an auction ends): its next fetch
     /// comes no later (`queue::refresh_by`). Never stored.
     #[serde(skip)]

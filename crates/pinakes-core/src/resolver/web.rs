@@ -160,7 +160,7 @@ impl WebResolver {
         let Some(events) = self
             .events
             .as_ref()
-            .filter(|_| crate::kinds::jobs::is_posting(doc))
+            .filter(|_| !doc.no_geocode && crate::kinds::jobs::is_posting(doc))
         else {
             return;
         };
