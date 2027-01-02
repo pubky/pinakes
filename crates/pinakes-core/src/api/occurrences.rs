@@ -59,7 +59,7 @@ impl OccurrenceCursor {
             .ok_or_else(|| ApiError::bad("invalid occurrence cursor"))
     }
 }
-#[utoipa::path(get,path="/v1/resources/{id}/occurrences",operation_id="list_occurrences",tag="Events",params(("id"=String,Path),OccurrenceQuery),responses((status=200,body=OccurrencePage,description="A page of calendar instances"),(status=400,description="Invalid window, limit or cursor"),(status=404,description="Resource not found"),(status=429,description="Over the per-client budget: a page costs one unit for each started 50 of its `limit`"),(status=503,description="No turn of `limits.search_plain_reads` within `limits.search_heavy_wait_ms`, or its client runs half of them while others wait",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))),description="Calendar instances ordered by start, UID and recurrence ID. Inclusive window, default limit 100, maximum 500. Superseded keys are omitted.")]
+#[utoipa::path(get,path="/v1/resources/{id}/occurrences",operation_id="list_occurrences",tag="Events",params(("id"=String,Path),OccurrenceQuery),responses((status=200,body=OccurrencePage,description="A page of calendar instances"),(status=400,description="Invalid window, limit or cursor"),(status=404,description="Resource not found"),(status=451,description="The item was taken down on this instance"),(status=429,description="Over the per-client budget: a page costs one unit for each started 50 of its `limit`"),(status=503,description="No turn of `limits.search_plain_reads` within `limits.search_heavy_wait_ms`, or its client runs half of them while others wait",headers(("Retry-After"=u64,description="Seconds to wait before asking again: 1")))),description="Calendar instances ordered by start, UID and recurrence ID. Inclusive window, default limit 100, maximum 500. Superseded keys are omitted.")]
 pub async fn list(
     axum::extract::State(state): axum::extract::State<AppState>,
     client: Option<axum::Extension<super::ClientAddr>>,
@@ -71,6 +71,7 @@ pub async fn list(
         return Err(ApiError::bad("invalid occurrence id or limit"));
     }
     let limit = page_limit(q.limit)?;
+    crate::suppression::refuse(&state.pool, &id).await?;
     // Its reads run under a batch lookup's turn (held to the end: a binding, not `_`).
     let _turn = match super::lookup_turn(&state, client.map(|c| c.0 .0), limit).await {
         Ok(turn) => turn,
@@ -127,6 +128,7 @@ pub async fn lookup(
         Ok(turn) => turn,
         Err(answer) => return Ok(*answer),
     };
+    let ids = crate::suppression::shown(&state.pool, ids).await?;
     let page = page(&state, &ids, None, query, limit).await?;
     Ok(axum::Json(page.unwrap_or(OccurrencePage {
         items: vec![],
@@ -157,7 +159,7 @@ async fn page(
         .as_deref()
         .map(|c| OccurrenceCursor::decode(c, &state.cursor_mac))
         .transpose()?;
-    let (mut roots, horizon): (Vec<String>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as("SELECT coalesce(array_agg(r.id),'{}'),min(e.horizon_start) FROM resource r LEFT JOIN event_fetch e ON e.resource_id=r.id WHERE r.id IN (SELECT DISTINCT coalesce(a.root_id,i) FROM unnest($1::text[]) i LEFT JOIN resource_alias a ON a.alias_id=i)").bind(ids).fetch_one(&state.pool).await?;
+    let (mut roots, horizon): (Vec<String>, Option<chrono::DateTime<chrono::Utc>>) = sqlx::query_as("SELECT coalesce(array_agg(r.id),'{}'),min(e.horizon_start) FROM resource r LEFT JOIN event_fetch e ON e.resource_id=r.id WHERE NOT r.suppressed AND r.id IN (SELECT DISTINCT coalesce(a.root_id,i) FROM unnest($1::text[]) i LEFT JOIN resource_alias a ON a.alias_id=i)").bind(ids).fetch_one(&state.pool).await?;
     if roots.is_empty() {
         return Ok(None);
     }

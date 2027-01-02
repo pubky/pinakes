@@ -101,6 +101,7 @@ moves to the front of the refresh queue; its TTL, backoff and final state still 
 | `GET /v1/info` | None | `{version, api_shape, user_agent, resolves, spelling_rules, limits, osm_licence, attributions?, catalogues}` ([Info](#info)) |
 | `GET /v1/map/clusters` | `bbox`, `zoom`, and search's `type`, `exclude_type`, `tags`, `match`, `author`, `reach`, `viewer`, `from`, `to`, `referenced` | `{zoom, cell_degrees, total, clusters: [{bbox, count, point, search}]}`: a count per map cell ([Map clusters](#map-clusters)) |
 | `GET /v1/dumps/osm_place.ndjson.gz` | None | The ODbL derivative database as a daily gzip file ([OpenStreetMap and locations](#openstreetmap-and-locations)) |
+| `GET /v1/suppressions/log` | Optional `limit`, `cursor` | `{lines: [{entry, action, source, reason, date}], cursor}`: what was taken down and why, never what it was; 404 unless `api.suppression_log` is on ([The public log](#the-public-log)) |
 | `GET /v1/openapi.json` | None | The OpenAPI 3.1 document |
 | `GET /swagger-ui` | None | Swagger UI, when `api.swagger_ui` is on |
 | `GET /` | None | The index for agents: links to the guide, the skill, the MCP endpoint, this API's document, `/v1/info` and nexus-scout ([Agents](#agents)) |
@@ -119,6 +120,10 @@ moves to the front of the refresh queue; its TTL, backoff and final state still 
 | `GET /v1/resources/{id}/document` | The stored document with its internal fields |
 | `PUT /v1/groups/{id}` | Replaces a group's members ([Curation](#curation)) |
 | `DELETE /v1/groups/{id}` | Undoes a curation |
+| `POST /v1/suppressions` | Takes an item down ([Suppressed items](#suppressed-items)) |
+| `GET /v1/suppressions` | The items that are down, with who holds each and every address it is down under |
+| `DELETE /v1/suppressions/{id}` | Lifts the operator's order on an item |
+| `GET /v1/suppressions/log` | Every order and lift, with its item |
 
 ### By URI
 
@@ -2654,6 +2659,74 @@ longer curated, so each member groups again by what its keys say. The group goes
 joins it again. It answers 204; 404 when the ID is no curated group; 400 for an invalid ID; 503
 with `Retry-After` while the group writer is busy, as for a curation.
 
+## Suppressed items
+
+An operator can take one item down on their instance ([how](operations.md#take-an-item-down)). An
+item is a link with its aliases and, when a catalogue holds it, the catalogue card with every link
+built from that card. While it is down:
+
+| Read | Answer |
+| --- | --- |
+| `GET /v1/resources/{id}`, `/v1/resources/by-uri`, a resource's `/occurrences`, `/episodes` and `/collections`, `POST /v1/resolve` | 451, `{"error": "this item was taken down on this instance"}`, for its ID or link in any spelling. Nothing is fetched or stored. |
+| Search, its facets, map clusters | Neither listed nor counted. `related=<its ID>` answers 451. |
+| The resource, change and occurrence lookups | Left out, as an unknown entry is |
+| Other cards | Not in `also_on`, `maybe_same`, `related`, `aliases`, `episodes` or a post's `quoted`; a value `credits` says came from it (a description, an image) goes with its credit; the group's `size` counts the members shown |
+| `GET /v1/groups/{id}` | Without it; 404 when every member is down |
+| The OSM dump | Without it once the file is next written, within minutes |
+
+The other members of its group stay, each with its own card. An answer already sent may be kept for
+its `max-age` (30 seconds). A lifted item is back in all of these.
+
+### Orders
+
+On the admin listener, `POST /v1/suppressions` takes an item down:
+
+```http
+POST /v1/suppressions
+Authorization: Bearer <admin-token>
+Content-Type: application/json
+
+{"uri":"https://example.org/page","reason":"copyright"}
+```
+
+- One of `uri` (any spelling, also of a link this instance never saw) or `id` (a resource ID; 404
+  when no link or catalogue card has it).
+- `reason`: `illegal`, `child_safety`, `copyright`, `personal_data`, `abuse`, `malware`, `spam` or
+  `other`.
+- `group` (default `false`): every member of the item's group too, each as an item of its own.
+
+It answers `{items: [{id, suppressed, orders: [{source, reason, suppressed_at}], uris}]}`, where
+`uris` are the addresses that are down with the item. The same order again changes nothing; one with
+another reason changes the reason. `DELETE /v1/suppressions/{id}` lifts the operator's order and
+answers with the item; 404 when the operator holds none on it.
+
+`source` is who holds the item down: `operator`, `moderation` or `nexus`. Each has its own order and
+never changes another's, so an item the operator lifts stays down (`suppressed: true`) while another
+source, or an order on another item, holds its address. These routes give and lift the operator's.
+
+`GET /v1/suppressions` lists the items by ID, `limit` (100, at most 500) at a time; `next` is the
+`after` of the next page. `GET /v1/suppressions/log` lists every order and lift, newest first, with
+`item_id`; `cursor` continues it. An order or lift that waits four seconds for other writers gets 503
+with `Retry-After` and has changed nothing.
+
+### The public log
+
+With `api.suppression_log` on (off by default), the public `GET /v1/suppressions/log` lists the same
+lines without the item:
+
+```json
+{"lines": [{"entry": "0b7e0f0e-5d0c-4b52-9d0e-6a1f4f3f2a11", "action": "suppressed", "source": "operator", "reason": "copyright", "date": "2026-12-27"}], "cursor": null}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `entry` | One order. The lines that change or lift it have the same. It is random, so it cannot be matched to a link. |
+| `action` | `suppressed` or `lifted`. A second `suppressed` line of an entry gives its new reason. |
+| `source`, `reason` | As in an order |
+| `date` | The day (UTC), not the time |
+
+It holds no link, ID, title, name or note, as those would point to what was taken down.
+
 ## Possibly the same event
 
 One meetup is often listed on several sites (Meetup, Luma, its organizer's page). These pages
@@ -3675,10 +3748,11 @@ text instead: the 405 of `GET /mcp`, and on the admin listener the 401, the 421 
 | 415 | A body not sent as `application/json` |
 | 422 | JSON of the wrong shape |
 | 429 | Over a budget; `Retry-After` says when to try again |
+| 451 | The item was taken down on this instance ([Suppressed items](#suppressed-items)) |
 | 500 | An internal error, without database details. A handler panic is answered 500 by a backstop layer (logged with its path, counted in `pinakes_api_panics_total`), never a dropped connection. |
 | 501 | `wot_2` on an instance whose Nexus serves no reach set |
 | 502 | Nexus failed while a search read a `reach` or `boost` set |
-| 503 | The hour's new previews are taken, or the OSM dump is not written yet, with `Retry-After`; on the admin listener, the group writer or the write order is busy ([Curation](#curation)) |
+| 503 | The hour's new previews are taken, or the OSM dump is not written yet, with `Retry-After`; on the admin listener, the group writer or the write order is busy ([Curation](#curation), [Suppressed items](#suppressed-items)) |
 | 504 | The request took longer than `limits.request_timeout_secs` (30 s) |
 
 ### Timeouts and database
@@ -3813,6 +3887,7 @@ to know.
 | `GET /v1/info` | The operator's state ([Admin info](#admin-info)) |
 | `GET /v1/resources/{id}/document` | The stored document with its internal fields |
 | `PUT /v1/groups/{id}`, `DELETE /v1/groups/{id}` | Group curation ([Curation](#curation)) |
+| `POST` and `GET /v1/suppressions`, `DELETE /v1/suppressions/{id}`, `GET /v1/suppressions/log` | Taking items down ([Suppressed items](#suppressed-items)) |
 
 **Authentication.** With `admin_token` (or `PINAKES__ADMIN_TOKEN`) set, every admin route but
 `GET /healthz` needs `Authorization: Bearer <admin-token>`, compared in constant time. A missing

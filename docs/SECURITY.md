@@ -41,6 +41,7 @@ a file or address the operator names; their content is still checked, within cap
 | A provider's key goes only to that provider and never through a redirect. | `sensitive` requests in `resolver/egress.rs` |
 | A key that joins two links comes from a hub, a service's own record, a registry whose landing page confirms it, or an organiser's own calendar; never from a page's claim alone. | `group_keys.rs`, `groups.rs` ([keys and groups](design.md#keys-and-groups)) |
 | A link somebody only previewed is shown by its own card alone. | `only_previewed` in `migrations/` ([previews](api.md#resolution-and-status)) |
+| An item the operator took down is in no public answer, stays down through imports and refreshes, and its link is not fetched. The public log names no link, ID or title. | `suppression.rs`, `migrations/0004_suppression.sql` ([suppressed items](api.md#suppressed-items)) |
 | A post confirmed gone loses its text, image, facts and change history. | `changes.rs` ([social content](design.md#social-content)) |
 | Card text is plain text, and an embed address is `https` on a public name without a credential. | `resolver/html.rs`, `embed.rs` (`safe_src`) |
 | Requests are budgeted per client address, new previews per client and per instance; heavy searches wait for a turn. | `api/mod.rs`, `api/state.rs` ([budgets](operations.md#clients-and-budgets)) |
@@ -66,6 +67,10 @@ The repository itself holds no secrets: tests refuse private calendar links
 - **A posted link that carries a credential is still read from its own site.** Its author made it
   public; Pinakes only keeps it from spreading further.
 - **A relay can withhold a record.** The object then gets no new card; it cannot get a false one.
+- **A 451 tells that an item was taken down.** Someone who already has its link or ID can learn that
+  this instance took it down, not why or by whom. The lookups answer as for an unknown link.
+- **An item that is down stays in the database**, so that it can be lifted. An operator who must delete
+  the data does that in the database.
 - **Advisories ignored in [`deny.toml`](../deny.toml)** each state their reason there.
 
 ## Not a problem here

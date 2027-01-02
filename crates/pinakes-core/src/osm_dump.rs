@@ -29,17 +29,17 @@ static WRITER: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 pub const OSM_DUMP_LINE: &str = "SELECT jsonb_build_object('osm_type',osm_type,'osm_id',osm_id,'name',name,'type',type,'type_path',type_path,'category',category,\
     'point',CASE WHEN point IS NULL THEN NULL ELSE jsonb_build_object('lat',ST_Y(point),'lon',ST_X(point)) END,\
     'bbox',bbox,'address',address,'tags',tags,'display_name',display_name,'status',status,'fetched_at',fetched_at,'versions',versions) \
-    FROM osm_place ORDER BY osm_type,osm_id";
+    FROM osm_place WHERE NOT EXISTS (SELECT 1 FROM suppression_address s WHERE s.uri='https://www.openstreetmap.org/'||osm_type||'/'||osm_id) ORDER BY osm_type,osm_id";
 /// An earlier name of an OSM object that has no imported place now (a removed card's renames),
 /// as a dump line.
 pub const OSM_DUMP_RENAME_LINE: &str = "SELECT jsonb_build_object('from','rename','osm_type',r.osm_type,'osm_id',r.osm_id,'name',r.old_name,'category',r.old_category,'new_name',r.new_name,'until',r.changed_at) \
-    FROM osm_rename r WHERE NOT EXISTS (SELECT 1 FROM catalogue_card c WHERE c.catalogue='osm' AND c.source_id=r.osm_type||'/'||r.osm_id) ORDER BY r.osm_type,r.osm_id,r.changed_at";
+    FROM osm_rename r WHERE NOT EXISTS (SELECT 1 FROM catalogue_card c WHERE c.catalogue='osm' AND c.source_id=r.osm_type||'/'||r.osm_id) AND NOT EXISTS (SELECT 1 FROM suppression_address s WHERE s.uri='https://www.openstreetmap.org/'||r.osm_type||'/'||r.osm_id) ORDER BY r.osm_type,r.osm_id,r.changed_at";
 /// A deleted OSM object's successor, as a dump line.
 pub const OSM_DUMP_SUCCESSOR_LINE: &str = "SELECT jsonb_build_object('from','successor','old_type',old_type,'old_id',old_id,'new_type',new_type,'new_id',new_id,'basis',basis,'found_at',found_at) \
-    FROM osm_successor ORDER BY old_type,old_id";
+    FROM osm_successor WHERE NOT EXISTS (SELECT 1 FROM suppression_address s WHERE s.uri='https://www.openstreetmap.org/'||old_type||'/'||old_id) AND NOT EXISTS (SELECT 1 FROM suppression_address s WHERE s.uri='https://www.openstreetmap.org/'||new_type||'/'||new_id) ORDER BY old_type,old_id";
 /// A named OSM object an update removed, as a dump line.
 pub const OSM_DUMP_REMOVED_LINE: &str = "SELECT jsonb_build_object('from','removed','osm_type',osm_type,'osm_id',osm_id,'name',name,'category',category,'point',jsonb_build_object('lat',ST_Y(point),'lon',ST_X(point)),'removed_at',removed_at) \
-    FROM osm_removed ORDER BY osm_type,osm_id";
+    FROM osm_removed WHERE NOT EXISTS (SELECT 1 FROM suppression_address s WHERE s.uri='https://www.openstreetmap.org/'||osm_type||'/'||osm_id) ORDER BY osm_type,osm_id";
 /// One imported place of the OSM catalogue as a dump line, in `OSM_DUMP_LINE`'s shape (its
 /// `type_path` filled in by the writer), with `from` `catalogue`, its other names and the renames
 /// an update saw (`replaced`).
@@ -254,10 +254,20 @@ async fn write_to(pool: &PgPool, tmp: &Path, catalogue: bool) -> Result<usize> {
     read
 }
 
+/// How often [`run`] looks whether a place in the file was taken down.
+const DOWN_CHECK: Duration = Duration::from_secs(60);
+/// Whether an OpenStreetMap object was taken down since `since`.
+pub async fn holds_suppressed(pool: &PgPool, since: DateTime<Utc>) -> Result<bool> {
+    Ok(sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM suppression o JOIN suppression_address s USING(item_id) WHERE o.suppressed_at>=$1 AND s.uri LIKE 'https://www.openstreetmap.org/%')")
+        .bind(since)
+        .fetch_one(pool)
+        .await?)
+}
 /// Keep the file current: write it when it is missing or stale (another daemon sharing the
-/// directory may have written it), checking again after `every`. A failed write is retried after
-/// five minutes. Shutdown cancels a write in progress: the previous file stays, and the next
-/// start (or the next writer) removes the temporary one.
+/// directory may have written it), checking again after `every`; and within a minute of a place
+/// in it being taken down. A failed write is retried after five minutes. Shutdown cancels a write
+/// in progress: the previous file stays, and the next start (or the next writer) removes the
+/// temporary one.
 pub async fn run(
     pool: PgPool,
     dir: PathBuf,
@@ -276,24 +286,36 @@ pub async fn run(
             tracing::warn!(error = %crate::resolver::log_error(&error), "could not remove leftover ODbL dump files")
         }
     }
-    let mut wait = due_in(&dir, every);
+    // An order from here on may be missing from the file: a write takes a while, and an order's
+    // time is when it began, a little before others see it.
+    let mut snapshot =
+        written_at(&dir).map(|at| DateTime::<Utc>::from(at) - chrono::Duration::hours(1));
+    let mut pause = due_in(&dir, every).min(DOWN_CHECK);
     loop {
-        tokio::select! { _=shutdown.changed()=>break, _=tokio::time::sleep(wait)=>{} }
+        tokio::select! { _=shutdown.changed()=>break, _=tokio::time::sleep(pause)=>{} }
         let due = due_in(&dir, every);
         if !due.is_zero() {
-            wait = due;
-            continue;
+            let stale = match snapshot {
+                Some(at) => holds_suppressed(&pool, at).await.unwrap_or(false),
+                None => false,
+            };
+            if !stale {
+                pause = due.min(DOWN_CHECK);
+                continue;
+            }
         }
+        let began = Utc::now();
         let started = std::time::Instant::now();
         let written =
             tokio::select! { _=shutdown.changed()=>break, r=write(&pool, &dir, catalogue)=>r };
         crate::telemetry::background_pass("osm_dump", &written);
-        wait = match written {
+        pause = match written {
             Ok(places) => {
                 // How long its one snapshot stayed open.
                 let elapsed_ms = started.elapsed().as_millis() as u64;
+                snapshot = Some(began - chrono::Duration::seconds(30));
                 tracing::info!(places, elapsed_ms, file=%path(&dir).display(), "ODbL dump written");
-                every
+                every.min(DOWN_CHECK)
             }
             Err(error) => {
                 tracing::warn!(error=%crate::resolver::log_error(&error), "ODbL dump failed; retrying in five minutes");

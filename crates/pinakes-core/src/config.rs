@@ -1008,6 +1008,9 @@ pub struct ApiConfig {
     pub swagger_ui: bool,
     /// Serve the MCP endpoint, `POST /mcp`, on the public listener (docs/api.md, Agents).
     pub mcp: bool,
+    /// Publish the suppression log, `GET /v1/suppressions/log`, on the public listener: what was
+    /// taken down when and why, without saying what it was (docs/api.md, Suppressed items).
+    pub suppression_log: bool,
     /// The reverse proxies in front of the public listener: addresses (`10.0.0.2`) or networks
     /// (`10.0.0.0/8`, `fd00::/8`). A request from one is counted under the right-most
     /// `X-Forwarded-For` entry that is not itself one of them (`api::client_address`). Empty,
@@ -1061,6 +1064,7 @@ impl Default for ApiConfig {
             cors_allow_origins: vec!["*".into()],
             swagger_ui: true,
             mcp: true,
+            suppression_log: false,
             trusted_proxies: vec![],
         }
     }

@@ -89,6 +89,10 @@ async fn described(pool: &PgPool) -> Vec<String> {
 /// cursor, and three catalogues: one read in full, one cut off in its second import and one off.
 async fn data_of_020(pool: &PgPool) {
     common::schema_of_020(pool).await;
+    data(pool).await;
+}
+/// The rows of [`data_of_020`], in the schema `pool` has.
+async fn data(pool: &PgPool) {
     let link = pinakes_core::store::ensure_resource(pool, "https://example.org/a")
         .await
         .unwrap();
@@ -121,7 +125,7 @@ async fn data_of_020(pool: &PgPool) {
 /// (a rewritten table or index has a new one).
 async fn kept(pool: &PgPool) -> Vec<String> {
     sqlx::query_scalar(
-        "SELECT 'resource '||to_jsonb(r)::text FROM resource r
+        "SELECT 'resource '||(to_jsonb(r)-'suppressed')::text FROM resource r
          UNION ALL SELECT 'unit '||to_jsonb(u)::text FROM group_unit u
          UNION ALL SELECT 'override '||to_jsonb(o)::text FROM group_override o
          UNION ALL SELECT 'change '||to_jsonb(c)::text FROM resource_change c
@@ -175,6 +179,55 @@ async fn a_database_of_020_is_upgraded_in_place(pool: PgPool) {
 
     let upgraded = described(&pool).await;
     assert!(upgraded.len() > 500, "{}", upgraded.len());
+    sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
+        .execute(&pool)
+        .await
+        .unwrap();
+    pool.close().await;
+    let pool = PgPool::connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    pinakes_core::migrate(&pool).await.unwrap();
+    assert_eq!(described(&pool).await, upgraded);
+    pool.close().await;
+}
+
+async fn upgrade_keeps_rows(pool: &PgPool) {
+    data(pool).await;
+    let before = kept(pool).await;
+    let files = || async {
+        sqlx::query_as::<_, (String, i64)>("SELECT relname::text,relfilenode::bigint FROM pg_class WHERE relname IN ('resource','catalogue_card','reference','resource_pkey','catalogue_card_pkey') ORDER BY 1")
+            .fetch_all(pool)
+            .await
+            .unwrap()
+    };
+    let on_disk = files().await;
+    pinakes_core::migrate(pool).await.unwrap();
+    assert_eq!(applied(pool).await, all());
+    assert_eq!(kept(pool).await, before);
+    assert_eq!(files().await, on_disk);
+    let down: i64 = sqlx::query_scalar("SELECT (SELECT count(*) FROM resource WHERE suppressed)+(SELECT count(*) FROM suppression)+(SELECT count(*) FROM suppressed_card)")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    assert_eq!(down, 0);
+}
+
+/// A database of 0.3.1 keeps every row in an upgrade, the card table and the link table as they lie
+/// on disk, and nothing in it is down.
+#[sqlx::test(migrations = false)]
+async fn a_database_of_031_keeps_its_rows(pool: PgPool) {
+    common::schema_of_031(&pool).await;
+    upgrade_keeps_rows(&pool).await;
+}
+
+/// A database at 0003 keeps every row in an upgrade, rewrites no table, leaves nothing down, and
+/// ends with the same schema as a new database.
+#[sqlx::test(migrations = false)]
+async fn a_database_at_0003_keeps_its_rows(pool: PgPool) {
+    common::schema_of_0003(&pool).await;
+    upgrade_keeps_rows(&pool).await;
+    let upgraded = described(&pool).await;
     sqlx::raw_sql("DROP SCHEMA public CASCADE; CREATE SCHEMA public")
         .execute(&pool)
         .await

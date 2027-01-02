@@ -90,13 +90,14 @@ pub fn place_name(name: &str) -> bool {
 }
 
 /// The map links within 50 m of a point, the referenced first (a link whose references are gone
-/// can't crowd them out), then the nearest; never one somebody only previewed (`only_previewed`).
+/// can't crowd them out), then the nearest; neither suppressed nor one somebody only previewed
+/// (`only_previewed`).
 pub async fn links_near(pool: &PgPool, lat: f64, lon: f64) -> Result<Vec<MapLink>> {
     let links: Vec<MapLink> = sqlx::query_as(
         "SELECT r.id,r.uri,r.name,r.doc->>'site' AS site,ST_Y(r.point) AS lat,ST_X(r.point) AS lon,\
          EXISTS(SELECT 1 FROM reference f WHERE f.resource_id=r.id) AS referenced FROM resource r \
          WHERE r.point IS NOT NULL AND r.name IS NOT NULL AND r.status='ok' AND r.doc->>'location_source'='uri' AND r.doc->>'source'=ANY($4) \
-         AND NOT EXISTS (SELECT 1 FROM resource_alias a WHERE a.alias_id=r.id) AND NOT only_previewed(r.id) \
+         AND NOT r.suppressed AND NOT EXISTS (SELECT 1 FROM resource_alias a WHERE a.alias_id=r.id) AND NOT only_previewed(r.id) \
          AND ST_DWithin(r.point::geography,ST_SetSRID(ST_MakePoint($2,$1),4326)::geography,$3) \
          ORDER BY EXISTS(SELECT 1 FROM reference f WHERE f.resource_id=r.id) DESC,r.point::geography <-> ST_SetSRID(ST_MakePoint($2,$1),4326)::geography,r.id LIMIT $5",
     )

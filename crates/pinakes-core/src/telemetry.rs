@@ -621,7 +621,7 @@ impl Metrics {
                 .with_label_values(&[queue])
                 .set(index_queues.try_get(queue)?);
         }
-        let backlog = sqlx::query("SELECT (SELECT count(*) FROM catalogue_join_due WHERE due_at<=now()) AS joins,(SELECT coalesce(extract(epoch FROM now()-min(due_at)),0)::bigint FROM catalogue_join_due WHERE due_at<=now()) AS joins_age,(SELECT count(*) FROM catalogue_extras WHERE due_at<=now()) AS extras,(SELECT coalesce(extract(epoch FROM now()-min(due_at)),0)::bigint FROM catalogue_extras WHERE due_at<=now()) AS extras_age,(SELECT count(*) FROM (SELECT 1 FROM catalogue_site WHERE due_at<=now() LIMIT 100000) due) AS homepages,(SELECT coalesce(extract(epoch FROM now()-min(due_at)),0)::bigint FROM catalogue_site WHERE due_at<=now()) AS homepages_age").fetch_one(pool).await?;
+        let backlog = sqlx::query("SELECT (SELECT count(*) FROM catalogue_join_due WHERE due_at<=now()) AS joins,(SELECT coalesce(extract(epoch FROM now()-min(due_at)),0)::bigint FROM catalogue_join_due WHERE due_at<=now()) AS joins_age,(SELECT count(*) FROM catalogue_extras e WHERE due_at<=now() AND NOT EXISTS(SELECT 1 FROM resource r WHERE r.id=e.resource_id AND r.suppressed)) AS extras,(SELECT coalesce(extract(epoch FROM now()-min(due_at)),0)::bigint FROM catalogue_extras e WHERE due_at<=now() AND NOT EXISTS(SELECT 1 FROM resource r WHERE r.id=e.resource_id AND r.suppressed)) AS extras_age,(SELECT count(*) FROM (SELECT 1 FROM catalogue_site s WHERE due_at<=now() AND NOT EXISTS(SELECT 1 FROM suppression_address a WHERE a.uri='https://'||s.host||'/') LIMIT 100000) due) AS homepages,(SELECT coalesce(extract(epoch FROM now()-min(due_at)),0)::bigint FROM (SELECT due_at FROM catalogue_site s WHERE due_at<=now() AND NOT EXISTS(SELECT 1 FROM suppression_address a WHERE a.uri='https://'||s.host||'/') ORDER BY due_at LIMIT 1) due) AS homepages_age").fetch_one(pool).await?;
         let previews: i64 = sqlx::query_scalar("SELECT count(*) FROM resource r WHERE r.orphaned_at IS NOT NULL AND r.orphaned_at=r.created_at AND NOT EXISTS(SELECT 1 FROM resource_derivation d WHERE d.child_id=r.id) AND NOT EXISTS(SELECT 1 FROM resource v WHERE v.venue_id=r.id) AND NOT EXISTS(SELECT 1 FROM occurrence o WHERE o.venue_id=r.id)")
             .fetch_one(pool)
             .await?;
@@ -789,7 +789,7 @@ pub(crate) static QUEUE_DEPTH: std::sync::LazyLock<String> = std::sync::LazyLock
         "SELECT resolver,count(*) FILTER(WHERE dead_letter) AS dead,\
          count(*) FILTER(WHERE NOT dead_letter AND lease_until>now()) AS leased,\
          count(*) FILTER(WHERE {}) AS pending,\
-         count(*) FILTER(WHERE NOT final AND NOT dead_letter AND refresh_at<now()) AS overdue \
+         count(*) FILTER(WHERE NOT final AND NOT dead_letter AND NOT suppressed AND refresh_at<now()) AS overdue \
          FROM resource WHERE resolver IS NOT NULL GROUP BY resolver",
         crate::queue::CLAIMABLE
     )
@@ -1301,6 +1301,7 @@ pub const BACKGROUND_LOOPS: &[&str] = &[
     "same_recording_sweep",
     "retention",
     "cleanup",
+    "suppression",
     "osm_prune",
     "also_on_prune",
     "catalogue_images_prune",

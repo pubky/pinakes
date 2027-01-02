@@ -196,7 +196,7 @@ pub async fn run_due(
         return Ok(0);
     }
     let due: Vec<Due> = sqlx::query_as(
-        "SELECT e.resource_id AS id,e.attempts,e.due_at,r.uri AS link,c.uri,c.details->>'wikipedia' AS named FROM catalogue_extras e JOIN resource r ON r.id=e.resource_id LEFT JOIN catalogue_card c ON c.id=r.catalogue_card WHERE e.due_at<=now() AND (c.id IS NULL OR c.catalogue=ANY($2)) ORDER BY e.due_at,e.resource_id LIMIT $1",
+        "SELECT e.resource_id AS id,e.attempts,e.due_at,r.uri AS link,c.uri,c.details->>'wikipedia' AS named FROM catalogue_extras e JOIN resource r ON r.id=e.resource_id LEFT JOIN catalogue_card c ON c.id=r.catalogue_card WHERE e.due_at<=now() AND NOT r.suppressed AND (c.id IS NULL OR c.catalogue=ANY($2)) ORDER BY e.due_at,e.resource_id LIMIT $1",
     )
     .bind(limit)
     .bind(catalogues)

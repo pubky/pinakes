@@ -11,8 +11,23 @@ use std::collections::BTreeSet;
 /// The schema as 0.2.0 made it (`migrations/0001_schema.sql` alone), on an empty database: what an
 /// upgrade starts from.
 pub async fn schema_of_020(pool: &sqlx::PgPool) {
+    schema_of(pool, 1).await;
+}
+/// The schema as 0.3.1 made it (the first two migrations), as [`schema_of_020`].
+#[allow(dead_code)]
+pub async fn schema_of_031(pool: &sqlx::PgPool) {
+    schema_of(pool, 2).await;
+}
+/// The schema at migration 0003 (`0003_previewed_links.sql`), as [`schema_of_020`].
+#[allow(dead_code)]
+pub async fn schema_of_0003(pool: &sqlx::PgPool) {
+    schema_of(pool, 3).await;
+}
+async fn schema_of(pool: &sqlx::PgPool, migrations: usize) {
     sqlx::migrate::Migrator {
-        migrations: pinakes_core::MIGRATOR.migrations[..1].to_vec().into(),
+        migrations: pinakes_core::MIGRATOR.migrations[..migrations]
+            .to_vec()
+            .into(),
         ..sqlx::migrate::Migrator::DEFAULT
     }
     .run(pool)

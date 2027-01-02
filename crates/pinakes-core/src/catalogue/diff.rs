@@ -163,6 +163,18 @@ impl Sink {
             }
             after = Some(last);
         }
+        // Those that are down too, or a lift would put back what the catalogue dropped.
+        let held: Vec<String> = sqlx::query_scalar(
+            "SELECT source_id FROM suppressed_card WHERE catalogue=$1 AND ($2::text IS NULL OR source=$2) AND upstream",
+        )
+        .bind(catalogue.name())
+        .bind(self.source.as_deref())
+        .fetch_all(&pool)
+        .await?;
+        let held: Vec<String> = held.into_iter().filter(|id| !self.was_seen(id)).collect();
+        if !held.is_empty() {
+            job.remove(&held, removing).await?;
+        }
         Ok(Finished::Removed(removed))
     }
     /// The scope's stored cards and how many of them were not read.

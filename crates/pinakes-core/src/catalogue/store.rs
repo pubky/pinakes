@@ -440,6 +440,14 @@ pub async fn remove(
                 .execute(&mut *tx)
                 .await?
                 .rows_affected();
+        // One that is down is not put back when it is lifted.
+        sqlx::query(
+            "UPDATE suppressed_card SET upstream=false WHERE catalogue=$1 AND source_id=ANY($2)",
+        )
+        .bind(catalogue.name())
+        .bind(part)
+        .execute(&mut *tx)
+        .await?;
         sqlx::query("UPDATE catalogue_state SET cards=greatest(cards-$2,0),cursor=coalesce($3,cursor),updated_at=now() WHERE catalogue=$1")
             .bind(catalogue.name())
             .bind(gone as i64)
@@ -588,7 +596,7 @@ pub async fn cards(
 pub async fn finish_import(pool: &PgPool, catalogue: Catalogue, generation: i64) -> Result<u64> {
     // `sweep` tells the total so far: each page's own count is counted.
     let mut counted = 0;
-    sweep(pool, catalogue, Some(generation), |total| {
+    let removed = sweep(pool, catalogue, Some(generation), |total| {
         crate::telemetry::catalogue_cards(
             catalogue.name(),
             WriteReport {
@@ -598,7 +606,16 @@ pub async fn finish_import(pool: &PgPool, catalogue: Catalogue, generation: i64)
         );
         counted = total;
     })
-    .await
+    .await?;
+    // One that is down is not put back when it is lifted.
+    sqlx::query(
+        "UPDATE suppressed_card SET upstream=false WHERE catalogue=$1 AND seen_generation<$2",
+    )
+    .bind(catalogue.name())
+    .bind(generation)
+    .execute(pool)
+    .await?;
+    Ok(removed)
 }
 
 /// Delete every card of `catalogue` and its state row (`pinakesd catalogue drop`), in
@@ -610,6 +627,11 @@ pub async fn drop_catalogue(
     progress: impl FnMut(u64),
 ) -> Result<u64> {
     let dropped = sweep(pool, catalogue, None, progress).await?;
+    // Its cards that are down go too; their items stay down (`suppression_address`).
+    sqlx::query("DELETE FROM suppressed_card WHERE catalogue=$1")
+        .bind(catalogue.name())
+        .execute(pool)
+        .await?;
     // Its map cells: the sweep's removals leave none, and this deletes any a count that drifted
     // left behind; under the cells' lock, as every cell writer.
     let mut tx = pool.begin().await?;

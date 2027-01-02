@@ -107,6 +107,7 @@ impl Failure {
             503 if self.error.contains("lookup is busy") => "the instance's whole reads are all taken (batch lookups share them with filtered searches): wait `retry_after_s` seconds and ask again",
             503 => "not available for now (the instance's new previews for this hour are taken): wait `retry_after_s` seconds; a link the index knows still reads",
             501 => "this instance does not serve that: for `wot_2`, use `following` or `friends`",
+            451 => "this instance took the item down: leave it out; asking again does not help",
             502 | 504 => "not answered in time (an upstream, or the request's own deadline): retry once",
             _ => "retry once",
         };
@@ -507,8 +508,14 @@ impl Tools {
 }
 
 /// For each of `uris`, whether this instance holds it: its ID (`model::identity`) is a stored
-/// card's or an alias's. A link that does not normalize is not held.
+/// card's or an alias's, and it is not down. A link that does not normalize is not held.
 async fn held_uris(pool: &sqlx::PgPool, uris: &[String]) -> Result<Vec<bool>, Failure> {
+    let unread = || Failure {
+        status: 500,
+        error: "the links could not be read".into(),
+        url: None,
+        retry_after: None,
+    };
     let ids: Vec<Option<String>> = uris
         .iter()
         .map(|uri| crate::model::identity(uri).ok().map(|(id, _, _)| id))
@@ -519,12 +526,10 @@ async fn held_uris(pool: &sqlx::PgPool, uris: &[String]) -> Result<Vec<bool>, Fa
     .bind(ids.iter().flatten().cloned().collect::<Vec<String>>())
     .fetch_all(pool)
     .await
-    .map_err(|_| Failure {
-        status: 500,
-        error: "the links could not be read".into(),
-        url: None,
-        retry_after: None,
-    })?;
+    .map_err(|_| unread())?;
+    let known = crate::suppression::shown(pool, known)
+        .await
+        .map_err(|_| unread())?;
     Ok(ids
         .iter()
         .map(|id| id.as_ref().is_some_and(|id| known.contains(id)))

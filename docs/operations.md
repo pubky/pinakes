@@ -158,6 +158,7 @@ Concurrency, rates and lifetimes are not keys of these sections; they are [limit
 | `api.cors_allow_origins` | `["*"]` | Browser origins allowed: `["*"]`, exact `scheme://host[:port]` origins, or `[]`. |
 | `api.swagger_ui` | `true` | Swagger UI at `/swagger-ui`. |
 | `api.mcp` | `true` | The MCP endpoint, `POST /mcp`. |
+| `api.suppression_log` | `false` | The public log of what was taken down and why, `GET /v1/suppressions/log` ([the public log](api.md#the-public-log)). |
 | `canary.enabled` | `true` | Periodic [canaries](#canaries). |
 | `search.index_dir` | `"search-index"` | The text index's directory, relative to the working directory ([text index](#text-index)). The container image sets `/var/lib/pinakes/search-index`. |
 
@@ -395,7 +396,7 @@ holds data keeps it.
   either.
 
 Don't drop a production database to upgrade it: a feed replay can't restore operator curation
-(`group_override`) or the change journal (`resource_change`). Only for a disposable local
+(`group_override`), what was taken down (`suppression`) or the change journal (`resource_change`). Only for a disposable local
 development database:
 
 ```sh
@@ -426,12 +427,17 @@ searched as before, but have no `ids`, so the daemon imports each catalogue in f
 itself, the large ones one after the other (Tranco has no identifiers and is not read again). The
 cards a new import does not read are removed when it has finished.
 
+#### What `0004_suppression.sql` changes
+
+It adds the tables of [items that are down](#take-an-item-down), a column on `resource`, and new
+versions of a few views and functions. It changes no stored row and rewrites no table.
+
 ### Move to a new database
 
 Where no migration leads from the old database to the target version (one that 0.3.0 or a
 development build created),
 use a new database of the target version. The index is rebuilt from the Nexus feed; you carry
-curation and the change journal over by hand.
+curation, what was taken down and the change journal over by hand.
 
 1. Stop the daemon and back the old database up (`pg_dump`).
 2. Save the curated groups from the old database, one row per member:
@@ -456,6 +462,11 @@ curation and the change journal over by hand.
    `scripts/pg-env` runs a command with libpq's `PG*` variables set from `DATABASE_URL`, so no URL
    or password stands on a command line. Setting `PGHOST`, `PGUSER`, `PGDATABASE` and a
    `PGPASSFILE` yourself does the same.
+
+   If the old database has the `suppression` tables, copy them the same way, also before the first
+   start, or every item that is down is back:
+   `--table=suppression --table=suppression_address --table=suppression_card
+   --table=suppression_log`.
 
 5. Start the daemon on the new database. It reads the feed from zero and reads every link again;
    each card gets a `created` line of its own.
@@ -597,11 +608,54 @@ UPDATE same_recording_unit SET fingerprint='';
 INSERT INTO same_recording_dirty(resource_id) SELECT resource_id FROM same_recording_unit ON CONFLICT DO NOTHING;
 ```
 
+### Take an item down
+
+One item (a link with its aliases and its catalogue card) is taken down, and brought back, on the
+admin listener ([fields and answers](api.md#suppressed-items)):
+
+```sh
+# The admin token in a file only you can read: a curl configuration of the one line
+#   header = "Authorization: Bearer <admin-token>"
+curl -K admin.curl -H 'Content-Type: application/json' http://127.0.0.1:9090/v1/suppressions \
+  -d '{"uri":"https://example.org/page","reason":"copyright"}'
+curl -K admin.curl http://127.0.0.1:9090/v1/suppressions          # what is down
+curl -K admin.curl -X DELETE http://127.0.0.1:9090/v1/suppressions/<id>
+```
+
+- **Check the answer's `uris`.** They are the addresses that are down. A link built from a catalogue
+  card shows that card, so the card and every link built from it go down together. The other members
+  of its group stay up; add `"group":true` to take them down too.
+- **It stays down.** An order holds the address, not a row: it outlasts imports, refreshes, `pinakesd
+  reextract`, a catalogue switched off or dropped, and a link that is deleted and shared again. A
+  catalogue card is also held by its place in its catalogue, so it stays down when an import gives it
+  another link. That link is not down itself: it may be another item's.
+- **Orders that meet.** Two orders can hold one address, say a catalogue card two links are built
+  from. It is back once neither holds it, so a lifted item may answer `"suppressed": true` with no
+  `orders` of its own.
+- **It is not deleted.** The stored rows stay in the database, and the admin
+  `GET /v1/resources/{id}/document` still shows them. The link is not fetched while it is down. A
+  lifted link is read again at once, and a lifted catalogue card is as its catalogue last gave it (or
+  gone, when the catalogue dropped it).
+- **What it does not cover.** The same content at another address that is no alias is another item.
+  An alias learned later goes down with its root; a new root of the page does not. Another card may
+  still ask Wikipedia, Wikidata or Commons for the article, item or file it takes a text or an image
+  from, also one that is down: what it gets is not shown. Nothing is
+  removed from Nexus or from the site itself, and an answer or a dump someone already has stays with
+  them.
+- **Busy.** 503 means other writers, such as an import or a `VACUUM` of `catalogue_card`, held the
+  order off for four seconds. Nothing changed: send it again.
+
+`suppression` holds the orders, `suppression_address` the addresses, `suppression_card` the places in
+their catalogues, `suppression_log` every order and lift, and `suppressed_card` the catalogue cards
+set apart, which an import writes again. The first four are not
+derived data: back them up. The minute's pass (`suppression` in the background metrics) takes down
+what was written at the same moment as an order.
+
 ### Maintenance
 
 | Every | What runs |
 | --- | --- |
-| Minute | The search revision's rows are folded. |
+| Minute | The search revision's rows are folded; what an order missed is taken down ([take an item down](#take-an-item-down)). |
 | Hour | Change lines past `limits.change_retention_days`, expired occurrences and unreferenced OSM versions are deleted; then orphans ([cleanup](#cleanup)), cached OSM objects nothing refers to, expired also-on rows; then cards lose values their sources' live facts don't give ([TMDB](#tmdb-posters)). |
 
 ## Deployment and egress
@@ -795,6 +849,8 @@ holds its imported places too, after the cached objects, each with `from: "catal
 - **One writer per directory.** A writer holds `osm_place.ndjson.gz.lock`, so daemons sharing the
   directory take turns. A writer, and the daemon at startup, remove temporary files an interrupted
   write left.
+- **Places taken down.** A place that is [down](#take-an-item-down) is left out, and an order on one
+  writes the file again within a minute. The previous file is served until then.
 - **Failure.** A failed or refused write keeps the previous file and is retried after five minutes.
   Shutdown cancels a write in progress; one already at its rename finishes it.
 - **Downloads.** They read the file only, `limits.osm_dump_downloads_per_hour` per address. `HEAD`, 304

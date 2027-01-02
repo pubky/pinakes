@@ -855,13 +855,14 @@ pub const ON_CARD: usize = 5;
 /// source)`: its own rows, else, when its flag is set (the resource is a show), those of the
 /// member of its group whose newest episode is the newest, of those the one whose list is the
 /// longest (a member read before a longer list was kept must not stand for the show), then by
-/// ID; never a member somebody only previewed (`only_previewed`). Whether a resource has a list is a
-/// look at its first row (a list is stored from position 0, [`replace`]): one key of the
-/// primary key, where a look for any row of it may scan the table for a card that has none.
+/// ID; never a member that is down or somebody only previewed (`only_previewed`). Whether a
+/// resource has a list is a look at its first row (a list is stored from position 0, [`replace`]):
+/// one key of the primary key, where a look for any row of it may scan the table for a card that
+/// has none.
 const CHOSEN: &str = "WITH asked AS (SELECT DISTINCT ON (id) id,borrow FROM unnest($1::text[],$2::bool[]) AS t(id,borrow) ORDER BY id,borrow DESC),\
      chosen AS (SELECT a.id AS card,coalesce(\
        (SELECT a.id WHERE EXISTS (SELECT 1 FROM podcast_episode e WHERE e.resource_id=a.id AND e.position=0)),\
-       (SELECT m.resource_id FROM group_unit u JOIN group_unit m ON m.group_id=u.group_id WHERE a.borrow AND u.unit_id=a.id AND u.group_id IS NOT NULL AND m.resource_id<>a.id AND m.occurrence_key='' AND NOT only_previewed(m.resource_id) AND EXISTS (SELECT 1 FROM podcast_episode e WHERE e.resource_id=m.resource_id AND e.position=0) ORDER BY (SELECT max(published_at) FROM podcast_episode e WHERE e.resource_id=m.resource_id) DESC NULLS LAST,(SELECT max(e.position) FROM podcast_episode e WHERE e.resource_id=m.resource_id) DESC,m.resource_id LIMIT 1)) AS source FROM asked a)";
+       (SELECT m.resource_id FROM group_unit u JOIN group_unit m ON m.group_id=u.group_id WHERE a.borrow AND u.unit_id=a.id AND u.group_id IS NOT NULL AND m.resource_id<>a.id AND m.occurrence_key='' AND NOT only_previewed(m.resource_id) AND NOT EXISTS (SELECT 1 FROM suppression_address s WHERE s.address_id=m.resource_id) AND EXISTS (SELECT 1 FROM podcast_episode e WHERE e.resource_id=m.resource_id AND e.position=0) ORDER BY (SELECT max(published_at) FROM podcast_episode e WHERE e.resource_id=m.resource_id) DESC NULLS LAST,(SELECT max(e.position) FROM podcast_episode e WHERE e.resource_id=m.resource_id) DESC,m.resource_id LIMIT 1)) AS source FROM asked a)";
 
 /// Each resource's stored list ([`CHOSEN`]), in order, from its `skip`th episode on, at most
 /// `limit` per resource, as `(resource ID, episode)`. With `playable`, only that list's episodes

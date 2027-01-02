@@ -273,12 +273,22 @@ Why: a type set by one user would change the card for everyone.
 ### The index is derived data
 
 The index can be rebuilt by replaying the Nexus feed and reading every link again. Operator group
-curation (`group_override`) and the change journal (`resource_change`) cannot, so they are the
-tables to back up. A production database is upgraded in place, never dropped
+curation (`group_override`), what was taken down (`suppression`) and the change journal
+(`resource_change`) cannot, so they are the tables to back up. A production database is upgraded in place, never dropped
 ([Database](operations.md#database)).
 
 Why: keeping the index derived means a new instance needs only the Nexus feed, and code never has
 to carry repairs for rows an older build stored.
+
+### An item is taken down by its address
+
+An order holds an item's address, not its row, and takes down that item alone: its aliases and the
+catalogue card it shows, not the other members of its group. A read of it answers 451, and the public
+log, off by default, never says what the item was.
+
+Why: rows and cards are deleted and made again by imports and cleanup, and the address stays. Group
+members are other pages, by other people, joined by a hint. A log that named the address would
+advertise what was taken down.
 
 ### The Nexus URL holds no secret
 

@@ -261,12 +261,7 @@ impl Tranco {
                 // A claim holds its sites for an hour, so another daemon (or a cut-off run)
                 // passes them over meanwhile.
                 // With whether the site was never read (the claim leaves `read_at` as it was).
-                let sites: Result<Vec<(String, i32, bool)>, sqlx::Error> = sqlx::query_as(
-                    "UPDATE catalogue_site s SET due_at=now()+interval '1 hour' FROM (SELECT host FROM catalogue_site WHERE due_at<=now() ORDER BY due_at,rank LIMIT $1 FOR UPDATE SKIP LOCKED) d WHERE s.host=d.host RETURNING s.host,s.rank,s.read_at IS NULL",
-                )
-                .bind(claim)
-                .fetch_all(&pool)
-                .await;
+                let sites = claim_due(&pool, claim).await;
                 match sites {
                     Err(error) => Some((Err(error.into()), None)),
                     Ok(sites) if sites.is_empty() => halt(Next::Nothing, None),
@@ -584,10 +579,7 @@ impl Tranco {
         crate::telemetry::homepage_reads_waiting(next == Next::Large);
         position["next"] = json!(next.name());
         // When the next site falls due: the plan wakes then ([`plan_after`]).
-        let next_due: Option<chrono::DateTime<chrono::Utc>> =
-            sqlx::query_scalar("SELECT min(due_at) FROM catalogue_site")
-                .fetch_one(job.pool())
-                .await?;
+        let next_due: Option<chrono::DateTime<chrono::Utc>> = next_due(job.pool()).await?;
         match next_due {
             Some(due) => position["next_due"] = json!(due.to_rfc3339()),
             None => {
@@ -671,6 +663,11 @@ async fn stamp(job: &mut Job<'_>) -> Result<()> {
     let pool = job.pool().clone();
     let generation = job.generation();
     let mut after = String::new();
+    // Those that are down too, or a lift would not put them back.
+    sqlx::query("UPDATE suppressed_card c SET seen_generation=$1 FROM catalogue_site s WHERE c.catalogue='tranco' AND s.host=c.source_id AND c.seen_generation<$1")
+        .bind(generation)
+        .execute(&pool)
+        .await?;
     loop {
         let last: Option<String> = sqlx::query_scalar(
             "WITH page AS (SELECT c.id,c.source_id FROM catalogue_card c JOIN catalogue_site s ON s.host=c.source_id \
@@ -935,6 +932,26 @@ pub fn rank_fame(rank: i32) -> f32 {
     (1.0 - (rank.max(1) as f64).ln() / (1_000_001_f64).ln()).clamp(0.0, 1.0) as f32
 }
 
+/// The next `limit` sites whose homepage is due, claimed for an hour: `(host, rank, never read)`.
+/// A site that is down (`suppression`) is not read; it is due once it is lifted.
+pub async fn claim_due(
+    pool: &sqlx::PgPool,
+    limit: i64,
+) -> Result<Vec<(String, i32, bool)>, sqlx::Error> {
+    sqlx::query_as("UPDATE catalogue_site s SET due_at=now()+interval '1 hour' FROM (SELECT c.host FROM catalogue_site c WHERE c.due_at<=now() AND NOT EXISTS(SELECT 1 FROM suppression_address a WHERE a.uri='https://'||c.host||'/') ORDER BY c.due_at,c.rank LIMIT $1 FOR UPDATE SKIP LOCKED) d WHERE s.host=d.host RETURNING s.host,s.rank,s.read_at IS NULL")
+        .bind(limit)
+        .fetch_all(pool)
+        .await
+}
+/// When the next site that is not down falls due.
+pub async fn next_due(
+    pool: &sqlx::PgPool,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, sqlx::Error> {
+    Ok(sqlx::query_scalar::<_, Option<chrono::DateTime<chrono::Utc>>>("SELECT c.due_at FROM catalogue_site c WHERE NOT EXISTS(SELECT 1 FROM suppression_address a WHERE a.uri='https://'||c.host||'/') ORDER BY c.due_at LIMIT 1")
+        .fetch_optional(pool)
+        .await?
+        .flatten())
+}
 /// What a homepage read found.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Homepage {
