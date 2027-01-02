@@ -232,6 +232,7 @@ async fn optional_fetch_policy_and_metrics() {
                     seen.clone(),
                 ),
             },
+            workplaces: None,
         };
         let metrics = pinakes_core::telemetry::Metrics::new().unwrap();
         let (doc, _) =
@@ -373,6 +374,7 @@ async fn the_media_route_never_sends_a_link_that_carries_a_credential_to_oembed(
                         seen.clone(),
                     ),
                 },
+                workplaces: None,
             };
             let card = r.resolve(link).await.unwrap();
             let requests = seen.0.lock().unwrap();
@@ -901,6 +903,7 @@ async fn recorded_youtube_head_and_oembed_survive_oversize_or_failed_page() {
             ),
             config: Default::default(),
         },
+        workplaces: None,
     };
     let uri = "https://www.youtube.com/watch?v=dQw4w9WgXcQ";
     let (doc, observations) = pinakes_core::telemetry::observe(
@@ -1147,6 +1150,7 @@ async fn oembed_first_keeps_rich_page_types_and_ap_denial_falls_back() {
                 Arc::new(Rich),
             ),
         },
+        workplaces: None,
     };
     let d = make("media")
         .resolve("https://test.wordpress.com/post")
@@ -1809,6 +1813,7 @@ async fn youtube_is_named_by_its_oembed_answer_not_a_regional_page() {
             ),
             config: Default::default(),
         },
+        workplaces: None,
     };
     // The regional page: a wall, so the card is the answer's, with no stray site description.
     let doc = resolver
@@ -1962,6 +1967,7 @@ async fn json_ld_names_the_object_unless_its_provider_names_the_link_exactly() {
             ),
             config: Default::default(),
         },
+        workplaces: None,
     };
     // audio.com's scheme (`https://audio.com/*`) names no path: the page's JSON-LD names it.
     let doc = resolver

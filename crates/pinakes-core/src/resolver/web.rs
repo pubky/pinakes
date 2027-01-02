@@ -149,31 +149,29 @@ impl Resolver for WebResolver {
         Duration::from_secs(doc.ttl_secs)
     }
 }
-impl WebResolver {
-    /// A job posting's workplace on the map (`EventService::workplace`), before `deadline`; a
-    /// slow or unavailable geocoder leaves the posting's own facts.
-    pub(crate) async fn place_workplace(
-        &self,
-        doc: &mut ResourceMeta,
-        deadline: tokio::time::Instant,
+/// A job posting's workplace on the map (`EventService::workplace`), before `deadline`; a
+/// slow or unavailable geocoder leaves the posting's own facts.
+pub(crate) async fn place_workplace(
+    events: Option<&crate::event::service::EventService>,
+    doc: &mut ResourceMeta,
+    deadline: tokio::time::Instant,
+) {
+    let Some(events) = events.filter(|_| !doc.no_geocode && crate::kinds::jobs::is_posting(doc))
+    else {
+        return;
+    };
+    let remaining = deadline
+        .saturating_duration_since(tokio::time::Instant::now())
+        .saturating_sub(Duration::from_millis(25));
+    if !matches!(
+        tokio::time::timeout(remaining, events.workplace(doc)).await,
+        Ok(Ok(()))
     ) {
-        let Some(events) = self
-            .events
-            .as_ref()
-            .filter(|_| !doc.no_geocode && crate::kinds::jobs::is_posting(doc))
-        else {
-            return;
-        };
-        let remaining = deadline
-            .saturating_duration_since(tokio::time::Instant::now())
-            .saturating_sub(Duration::from_millis(25));
-        if !matches!(
-            tokio::time::timeout(remaining, events.workplace(doc)).await,
-            Ok(Ok(()))
-        ) {
-            doc.event.warnings.push("venue_unavailable".into());
-        }
+        doc.event.warnings.push("venue_unavailable".into());
     }
+}
+
+impl WebResolver {
     /// A Wikipedia article's card from its REST summary, with what the Wikidata item the summary
     /// names adds (`wikipedia::apply_item`), read within `limits.music_enrichment_timeout_ms` and
     /// the card's own read (`RESOLVE_TIMEOUT`). An item read that fails or runs out of time leaves
@@ -460,7 +458,7 @@ impl WebResolver {
                 extracted.doc.event = Default::default();
             }
             if crate::event::service::may_geocode(uri, &fetched) {
-                self.place_workplace(&mut extracted.doc, deadline).await;
+                place_workplace(self.events.as_deref(), &mut extracted.doc, deadline).await;
             }
 
             if self

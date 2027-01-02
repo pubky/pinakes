@@ -1508,10 +1508,10 @@ pub fn spawn_with_egress(
                 Arc::new(config.clone()),
                 egress.clone(),
             );
-            // Only the official route places job-board workplaces; the other card routes keep
-            // `events: None` so media/activitypub web fallbacks do not parse events or Wikipedia.
+            // Only the official route places job-board workplaces; every card route keeps
+            // `web.events: None` so web fallbacks do not parse events or Wikipedia.
             if kind == "official" {
-                resolver.web.events = events.clone();
+                resolver.workplaces = events.clone();
             }
             resolvers.push((Arc::new(resolver), config.cards.resolver(kind).clone()));
         }

@@ -626,11 +626,11 @@ fn live(pool: &sqlx::PgPool) -> Result<Live> {
         Arc::new(PubkyResolver::new(cfg.pubky.clone(), egress.clone())?),
     ];
     for kind in pinakes_core::resolver::cards::KINDS {
-        resolvers.push(Arc::new(CardResolver {
-            kind,
-            config: cfg.clone(),
-            web: web(),
-        }));
+        let mut resolver = CardResolver::new(kind, cfg.clone(), egress.clone());
+        if kind == "official" && cfg.event.enabled {
+            resolver.workplaces = Some(events.clone());
+        }
+        resolvers.push(Arc::new(resolver));
     }
     Ok(Live {
         cfg,
