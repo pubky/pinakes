@@ -565,3 +565,458 @@ async fn a_one_line_place_is_compared_by_its_region_code_and_postcode(pool: PgPo
     }
     server.abort();
 }
+
+async fn run_greenhouse_queue(
+    pool: &PgPool,
+    redirect_to_credential: bool,
+    event_enabled: bool,
+    geocoding: bool,
+) -> (String, usize, Value) {
+    use pinakes_core::{queue, telemetry::Metrics};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let nominatim_calls = Arc::new(AtomicUsize::new(0));
+    let calls = nominatim_calls.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let nominatim = Router::new().route(
+        "/search",
+        get(move |Query(q): Query<HashMap<String, String>>| {
+            let calls = calls.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                assert_eq!(q["featureType"], "settlement");
+                assert_eq!(q.get("q").map(String::as_str), Some("Berlin, Germany"));
+                axum::Json(json!([settlement(12, "Berlin", "Germany", "de")]))
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, nominatim).await.unwrap() });
+
+    struct BoardApi {
+        redirect_to_credential: bool,
+        body: Vec<u8>,
+    }
+    #[async_trait::async_trait]
+    impl Transport for BoardApi {
+        async fn get(&self, url: &url::Url, a: &[SocketAddr]) -> anyhow::Result<Fetched> {
+            self.get_with(url, a, &FetchOptions::default()).await
+        }
+        async fn get_with(
+            &self,
+            url: &url::Url,
+            _: &[SocketAddr],
+            _: &FetchOptions,
+        ) -> anyhow::Result<Fetched> {
+            assert_eq!(url.host_str(), Some("boards-api.greenhouse.io"));
+            assert_eq!(url.path(), "/v1/boards/figma/jobs/5783812004");
+            if self.redirect_to_credential && url.query() == Some("pay_transparency=true") {
+                return Ok(Fetched {
+                    location: Some(
+                        "https://boards-api.greenhouse.io/v1/boards/figma/jobs/5783812004?token=test-secret"
+                            .into(),
+                    ),
+                    ..common::fetched(url.clone(), 302, "text/plain".into(), vec![])
+                });
+            }
+            Ok(common::fetched(
+                url.clone(),
+                200,
+                "application/json".into(),
+                self.body.clone(),
+            ))
+        }
+    }
+
+    let body = std::fs::read(format!(
+        "{}/tests/fixtures/sources/greenhouse/greenhouse-figma-5783812004.json",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let uri = "https://job-boards.greenhouse.io/figma/jobs/5783812004";
+    let id = store::ensure_resource(pool, uri).await.unwrap();
+    sqlx::query("UPDATE resource SET next_attempt_at=now()-interval '1 second' WHERE id=$1")
+        .bind(&id)
+        .execute(pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO reference(resource_id,author,kind,label,object_path,created_at) VALUES($1,$2,'tag','jobs',$3,now())")
+        .bind(&id)
+        .bind("a".repeat(52))
+        .bind(format!("/pub/app/tags/{id}"))
+        .execute(pool)
+        .await
+        .unwrap();
+
+    let mut config = Config::default();
+    config.pubky.enabled = false;
+    config.canary.enabled = false;
+    config.event.enabled = event_enabled;
+    config.event.geocoding = geocoding;
+    config.osm.nominatim_url = format!("http://{addr}").into();
+    config.osm.requests_per_second = 1000.0;
+    config.egress.host_requests_per_second = 1000.0;
+    let egress = Egress::with_backends(
+        config.egress.clone(),
+        Arc::new(PublicDns),
+        Arc::new(BoardApi {
+            redirect_to_credential,
+            body,
+        }),
+    );
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let mut workers = queue::spawn_with_egress(
+        pool.clone(),
+        config.clone(),
+        wake.clone(),
+        shutdown,
+        Arc::new(Metrics::new().unwrap()),
+        egress,
+    )
+    .unwrap();
+    wake.notify_waiters();
+    let started = std::time::Instant::now();
+    loop {
+        let status: String = sqlx::query_scalar("SELECT status FROM resource WHERE id=$1")
+            .bind(&id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+        if status != "pending" || started.elapsed() > std::time::Duration::from_secs(30) {
+            assert_eq!(status, "ok", "queue failed to resolve posting");
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    stop.send(true).unwrap();
+    while workers.join_next().await.is_some() {}
+    server.abort();
+
+    let app = api::router(AppState::new(pool.clone(), config).unwrap());
+    let (code, card) = call(&app, &format!("/v1/resources/{id}")).await;
+    assert_eq!(code, 200, "{card}");
+    (id, nominatim_calls.load(Ordering::SeqCst), card)
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn greenhouse_posting_is_placed_through_the_queue(pool: PgPool) {
+    if !pinakes_core::test_support::needs_sources(&["greenhouse"]) {
+        return;
+    }
+    let (id, calls, card) = run_greenhouse_queue(&pool, false, true, true).await;
+    assert_eq!(calls, 1, "mock Nominatim should be asked once");
+    assert_eq!(card["type"], "JobPosting");
+    assert_eq!(card["point"]["lat"], 51.5);
+    assert_eq!(card["point"]["lon"], -0.12);
+    assert!(card["attribution"]
+        .as_str()
+        .is_some_and(|a| a.contains("OpenStreetMap")));
+    assert_eq!(card["venue"]["name"], "Berlin, Germany");
+    let stored: Value = sqlx::query_scalar("SELECT doc FROM resource WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(stored.get("no_geocode").is_none());
+
+    let app = api::router(AppState::new(pool, Config::default()).unwrap());
+    let (code, search) = call(
+        &app,
+        "/v1/search?type=JobPosting&near=51.5,-0.12&radius=20000",
+    )
+    .await;
+    assert_eq!(code, 200, "{search}");
+    assert_eq!(ids(&search), [id]);
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn greenhouse_redirect_to_credential_is_not_geocoded(pool: PgPool) {
+    if !pinakes_core::test_support::needs_sources(&["greenhouse"]) {
+        return;
+    }
+    let (id, calls, card) = run_greenhouse_queue(&pool, true, true, true).await;
+    assert_eq!(
+        calls, 0,
+        "redirected credential URL must never be sent to Nominatim"
+    );
+    assert_eq!(card["type"], "JobPosting");
+    assert_eq!(card["point"], Value::Null);
+    assert_eq!(card["attribution"], Value::Null);
+    assert_eq!(card["venue"]["name"], "Berlin, Germany");
+    let stored: Value = sqlx::query_scalar("SELECT doc FROM resource WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(stored.get("no_geocode").is_none());
+    assert!(stored.get("warnings").is_none());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn greenhouse_posting_respects_geocoding_and_events_switches(pool: PgPool) {
+    if !pinakes_core::test_support::needs_sources(&["greenhouse"]) {
+        return;
+    }
+    let (id, calls, card) = run_greenhouse_queue(&pool, false, true, false).await;
+    assert_eq!(calls, 0, "geocoding=false must not call Nominatim");
+    assert_eq!(card["type"], "JobPosting");
+    assert_eq!(card["point"], Value::Null);
+    assert_eq!(card["attribution"], Value::Null);
+    assert_eq!(card["venue"]["name"], "Berlin, Germany");
+    let stored: Value = sqlx::query_scalar("SELECT doc FROM resource WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(stored.get("warnings").is_none());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn greenhouse_posting_is_not_geocoded_when_events_disabled(pool: PgPool) {
+    if !pinakes_core::test_support::needs_sources(&["greenhouse"]) {
+        return;
+    }
+    let (id, calls, card) = run_greenhouse_queue(&pool, false, false, true).await;
+    assert_eq!(calls, 0, "event.enabled=false must not call Nominatim");
+    assert_eq!(card["type"], "JobPosting");
+    assert_eq!(card["point"], Value::Null);
+    assert_eq!(card["attribution"], Value::Null);
+    assert_eq!(card["venue"]["name"], "Berlin, Germany");
+    let stored: Value = sqlx::query_scalar("SELECT doc FROM resource WHERE id=$1")
+        .bind(&id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert!(stored.get("warnings").is_none());
+}
+
+#[sqlx::test(migrations = "../../migrations")]
+async fn official_fallback_does_not_parse_events_or_geocode(pool: PgPool) {
+    if !pinakes_core::test_support::needs_sources(&["discourse"]) {
+        return;
+    }
+    Box::pin(run_official_fallback(pool)).await;
+}
+
+async fn run_official_fallback(pool: PgPool) {
+    use pinakes_core::{queue, telemetry::Metrics};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let nominatim_calls = Arc::new(AtomicUsize::new(0));
+    let calls = nominatim_calls.clone();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let nominatim = Router::new().route(
+        "/search",
+        get(move || {
+            let calls = calls.clone();
+            async move {
+                calls.fetch_add(1, Ordering::SeqCst);
+                axum::Json(json!([settlement(12, "Berlin", "Germany", "de")]))
+            }
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, nominatim).await.unwrap() });
+
+    struct DeclinedEventPage;
+    #[async_trait::async_trait]
+    impl Transport for DeclinedEventPage {
+        async fn get(&self, url: &url::Url, a: &[SocketAddr]) -> anyhow::Result<Fetched> {
+            self.get_with(url, a, &FetchOptions::default()).await
+        }
+        async fn get_with(
+            &self,
+            url: &url::Url,
+            _: &[SocketAddr],
+            _: &FetchOptions,
+        ) -> anyhow::Result<Fetched> {
+            assert_eq!(url.host_str(), Some("fallback-event.example.org"));
+            if url.path() == "/t/123.json" {
+                return Ok(common::fetched(
+                    url.clone(),
+                    404,
+                    "text/html".into(),
+                    b"not a forum".to_vec(),
+                ));
+            }
+            assert_eq!(url.path(), "/t/open-day/123");
+            let html = r#"<!doctype html><html><head><title>Open Day</title>
+<script type="application/ld+json">{
+  "@context": "https://schema.org",
+  "@type": "Event",
+  "name": "Open Day",
+  "startDate": "2027-06-01T10:00:00Z",
+  "location": {
+    "@type": "Place",
+    "name": "Berlin Hall",
+    "address": {
+      "@type": "PostalAddress",
+      "streetAddress": "1 Main St",
+      "addressLocality": "Berlin",
+      "addressCountry": "DE"
+    }
+  }
+}</script></head><body>Open Day</body></html>"#;
+            Ok(common::fetched(
+                url.clone(),
+                200,
+                "text/html".into(),
+                html.as_bytes().to_vec(),
+            ))
+        }
+    }
+
+    let uri = "https://fallback-event.example.org/t/open-day/123";
+    let id = store::ensure_resource(&pool, uri).await.unwrap();
+    sqlx::query("UPDATE resource SET next_attempt_at=now()-interval '1 second' WHERE id=$1")
+        .bind(&id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO reference(resource_id,author,kind,label,object_path,created_at) VALUES($1,$2,'tag','events',$3,now())")
+        .bind(&id)
+        .bind("a".repeat(52))
+        .bind(format!("/pub/app/tags/{id}"))
+        .execute(&pool)
+        .await
+        .unwrap();
+
+    let mut config = Config::default();
+    config.pubky.enabled = false;
+    config.canary.enabled = false;
+    config.event.enabled = true;
+    config.event.geocoding = true;
+    config.osm.nominatim_url = format!("http://{addr}").into();
+    config.osm.requests_per_second = 1000.0;
+    config.egress.host_requests_per_second = 1000.0;
+    let egress = Egress::with_backends(
+        config.egress.clone(),
+        Arc::new(PublicDns),
+        Arc::new(DeclinedEventPage),
+    );
+    let (stop, shutdown) = tokio::sync::watch::channel(false);
+    let wake = Arc::new(tokio::sync::Notify::new());
+    let mut workers = queue::spawn_with_egress(
+        pool.clone(),
+        config.clone(),
+        wake.clone(),
+        shutdown,
+        Arc::new(Metrics::new().unwrap()),
+        egress,
+    )
+    .unwrap();
+    wake.notify_waiters();
+    let started = std::time::Instant::now();
+    loop {
+        let status: String = sqlx::query_scalar("SELECT status FROM resource WHERE id=$1")
+            .bind(&id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        if status != "pending" || started.elapsed() > std::time::Duration::from_secs(30) {
+            assert_eq!(status, "ok", "queue failed to resolve fallback link");
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    stop.send(true).unwrap();
+    while workers.join_next().await.is_some() {}
+    server.abort();
+
+    let app = api::router(AppState::new(pool, config).unwrap());
+    let (code, card) = call(&app, &format!("/v1/resources/{id}")).await;
+    assert_eq!(code, 200, "{card}");
+    assert_eq!(
+        nominatim_calls.load(Ordering::SeqCst),
+        0,
+        "official web fallback must not reach Nominatim"
+    );
+    assert_eq!(card["type"], "WebPage");
+    assert_eq!(card["start"], Value::Null);
+    assert_eq!(card["point"], Value::Null);
+}
+
+/// A slow Nominatim lookup times out inside `place_workplace` and still returns the posting card.
+/// The `workplace_deadline` cap against the route's budget is unit-tested in `resolver::cards`.
+#[tokio::test(start_paused = true)]
+async fn slow_workplace_lookup_leaves_the_posting_card() {
+    if !pinakes_core::test_support::needs_sources(&["greenhouse"]) {
+        return;
+    }
+    use pinakes_core::{event::service::EventService, resolver::cards::CardResolver};
+    use std::time::Duration;
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let nominatim = Router::new().route(
+        "/search",
+        get(|| async {
+            std::future::pending::<()>().await;
+            axum::Json(json!([]))
+        }),
+    );
+    let server = tokio::spawn(async move { axum::serve(listener, nominatim).await.unwrap() });
+
+    struct SlowBoard(Vec<u8>);
+    #[async_trait::async_trait]
+    impl Transport for SlowBoard {
+        async fn get(&self, url: &url::Url, a: &[SocketAddr]) -> anyhow::Result<Fetched> {
+            self.get_with(url, a, &FetchOptions::default()).await
+        }
+        async fn get_with(
+            &self,
+            url: &url::Url,
+            _: &[SocketAddr],
+            _: &FetchOptions,
+        ) -> anyhow::Result<Fetched> {
+            tokio::time::sleep(Duration::from_secs(9)).await;
+            Ok(common::fetched(
+                url.clone(),
+                200,
+                "application/json".into(),
+                self.0.clone(),
+            ))
+        }
+    }
+
+    let body = std::fs::read(format!(
+        "{}/tests/fixtures/sources/greenhouse/greenhouse-figma-5783812004.json",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let mut config = Config::default();
+    config.event.enabled = true;
+    config.event.geocoding = true;
+    config.osm.nominatim_url = format!("http://{addr}").into();
+    config.osm.requests_per_second = 1000.0;
+    config.egress.host_requests_per_second = 1000.0;
+    let pool = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_lazy("postgresql://postgres@127.0.0.1/unused")
+        .unwrap();
+    let osm = Arc::new(OsmResolver::new(pool.clone(), config.osm.clone()).unwrap());
+    let events = Arc::new(EventService {
+        pool,
+        config: config.event.clone(),
+        osm,
+    });
+    let mut resolver = CardResolver::new(
+        "official",
+        Arc::new(config.clone()),
+        Egress::with_backends(
+            config.egress.clone(),
+            Arc::new(PublicDns),
+            Arc::new(SlowBoard(body)),
+        ),
+    );
+    resolver.workplaces = Some(events);
+
+    let doc = resolver
+        .resolve("https://job-boards.greenhouse.io/figma/jobs/5783812004")
+        .await
+        .expect("slow Nominatim must not drop the card");
+    server.abort();
+    assert_eq!(doc.type_name, "JobPosting");
+    assert_eq!(doc.event.warnings, vec!["venue_unavailable"]);
+}

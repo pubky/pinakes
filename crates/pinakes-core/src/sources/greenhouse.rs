@@ -170,12 +170,13 @@ impl Source for Greenhouse {
                 &FetchOptions::json(),
             )
             .await?;
+        let geocode = crate::event::service::may_geocode(uri, &f);
         let doc = cx.card(uri, self);
-        Ok(
-            crate::resolver::html::blocking(move || card(doc, id, f.status, &f.body))
-                .await??
-                .unwrap_or_else(|| cx.missing(uri, self)),
-        )
+        let mut doc = crate::resolver::html::blocking(move || card(doc, id, f.status, &f.body))
+            .await??
+            .unwrap_or_else(|| cx.missing(uri, self));
+        doc.no_geocode = !geocode;
+        Ok(doc)
     }
 }
 

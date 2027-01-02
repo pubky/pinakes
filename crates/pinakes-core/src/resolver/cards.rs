@@ -263,6 +263,9 @@ pub struct CardResolver {
     pub kind: &'static str,
     pub config: Arc<Config>,
     pub web: web::WebResolver,
+    /// Only `"official"` receives this handle, and only `place_workplace` uses it; `web.events`
+    /// stays `None` on every card route so fallbacks behave as on the plain web-disabled path.
+    pub workplaces: Option<Arc<crate::event::service::EventService>>,
 }
 impl CardResolver {
     /// A card route over `egress`. Its pages follow RSS alternates (podcast feed scanning) only
@@ -282,7 +285,12 @@ impl CardResolver {
                 ..config.web.clone()
             },
         };
-        Self { kind, config, web }
+        Self {
+            kind,
+            config,
+            web,
+            workplaces: None,
+        }
     }
 }
 #[async_trait]
@@ -316,7 +324,9 @@ impl Resolver for CardResolver {
     }
     async fn resolve(&self, uri: &str) -> Result<ResourceMeta> {
         let ttl = self.config.cards.resolver(self.kind).ttl_secs;
-        let result = tokio::time::timeout(budget(self.kind), async {
+        let started = tokio::time::Instant::now();
+        let route_budget = budget(self.kind);
+        let result = tokio::time::timeout(route_budget, async {
             match self.kind {
                 "isbn" => {
                     let Some(number) = isbn(uri) else { return Ok(missing(uri,"isbn",0)); };
@@ -358,9 +368,12 @@ impl Resolver for CardResolver {
                 "media" => self.media(uri,ttl).await,
                 "official" => match crate::sources::resolve(&self.web.egress, &self.config, uri, ttl).await? {
                     Some(mut doc) => {
-                        // A job board's posting is placed as a page's is.
-                        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
-                        self.web.place_workplace(&mut doc, deadline).await;
+                        let deadline = workplace_deadline(
+                            started,
+                            tokio::time::Instant::now(),
+                            route_budget,
+                        );
+                        web::place_workplace(self.workplaces.as_deref(), &mut doc, deadline).await;
                         Ok(doc)
                     }
                     // Queued before its source was switched off.
@@ -1631,6 +1644,17 @@ pub(crate) fn media_facts(d: &ResourceMeta) -> Option<std::collections::BTreeMap
     (!facts.is_empty()).then_some(facts)
 }
 
+/// A job board's workplace lookup gets at most 3 s, capped by the route's remaining budget
+/// less a small margin so a slow lookup never causes the route timeout to drop the card.
+fn workplace_deadline(
+    started: tokio::time::Instant,
+    now: tokio::time::Instant,
+    route_budget: Duration,
+) -> tokio::time::Instant {
+    let route_deadline = started + route_budget.saturating_sub(Duration::from_millis(250));
+    (now + Duration::from_secs(3)).min(route_deadline)
+}
+
 /// How long a resolver of this kind may take. Nostr and the official APIs leave their own fetch
 /// timeouts (10 seconds, slot wait included) room to answer first.
 fn budget(kind: &str) -> Duration {
@@ -1643,6 +1667,21 @@ fn budget(kind: &str) -> Duration {
 
 #[cfg(test)]
 mod tests {
+    /// A workplace lookup is capped by the route's remaining budget minus its margin.
+    #[test]
+    fn workplace_deadline_respects_route_budget() {
+        let started = tokio::time::Instant::now();
+        let route_budget = budget("official");
+        assert_eq!(
+            workplace_deadline(started, started + Duration::from_secs(1), route_budget),
+            started + Duration::from_secs(4)
+        );
+        assert_eq!(
+            workplace_deadline(started, started + Duration::from_secs(12), route_budget),
+            started + route_budget - Duration::from_millis(250)
+        );
+    }
+
     /// A DOI's title is plain text: Crossref's `<i>` around a species name is dropped.
     #[test]
     fn a_doi_title_with_markup_is_plain_text() {
